@@ -43,7 +43,11 @@ export function findRoot(start) {
 }
 
 export function stateFor(projectRoot) {
-  const key = crypto.createHash('sha1').update((process.platform === 'win32' ? projectRoot.toLowerCase() : projectRoot).replace(/[\\/]+/g, '/')).digest('hex').slice(0, 12)
+  // 与 MCP 工作区绑定一致。短路径、目录联接和符号链接都指向同一份门禁状态。
+  let root = path.resolve(projectRoot)
+  try { root = fs.realpathSync.native(root) } catch { /* 已移除的项目仍可按路径清理状态 */ }
+  const normalized = process.platform === 'win32' ? root.toLowerCase().replaceAll('\\', '/') : root
+  const key = crypto.createHash('sha1').update(normalized).digest('hex').slice(0, 12)
   const stateDir = path.join(os.tmpdir(), 'zcode-test-gate', key)
   return {
     key, stateDir,

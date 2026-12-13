@@ -1,11 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { cleanup, tmpProject } from '../harness/project.mjs'
 import { createProjectService, resourceUri } from '../../e2e-suite/mcp/project.mjs'
-import { runGate } from '../../e2e-suite/lib/gate-core.mjs'
+import { runGate, stateFor } from '../../e2e-suite/lib/gate-core.mjs'
 
 test('项目预览：同名项目隔离，两条会话共享项目偏好，换根时旧绑定失效', () => {
   const dir = tmpProject({ 'a/project/.keep': '', 'b/project/.keep': '' })
@@ -38,9 +39,14 @@ test('项目预览：同名项目隔离，两条会话共享项目偏好，换�
 })
 
 test('MCP：文本工具和 UI 资源可读取真实运行状态，根目录更新清除旧关联', () => {
-  const dir = tmpProject()
+  const parent = tmpProject({ 'project/.keep': '' })
+  const dir = path.join(parent, 'project')
+  const alias = path.join(parent, 'workspace-alias')
   try {
-    runGate(dir, { force: true, plan: { runner: 'mock', test: { cmd: process.execPath, args: ['-e', ''] } } })
+    fs.symlinkSync(dir, alias, process.platform === 'win32' ? 'junction' : 'dir')
+    assert.equal(stateFor(alias).stateDir, stateFor(dir).stateDir)
+    const run = runGate(alias, { force: true, plan: { runner: 'mock', test: { cmd: process.execPath, args: ['-e', ''] } } })
+    assert.equal(run.reason, 'green')
     const req = (id, method, params) => ({ jsonrpc: '2.0', id, method, params })
     const root = { uri: pathToFileURL(dir).href }
     const messages = [
@@ -62,11 +68,15 @@ test('MCP：文本工具和 UI 资源可读取真实运行状态，根目录更�
     const result = id => outs.find(p => p.id === id)?.result
     assert.ok(result(1).capabilities.resources)
     assert.equal(result(2).tools.find(t => t.name === 'project_overview')._meta.ui.resourceUri, resourceUri)
-    assert.equal(result(3).structuredContent.lastRun.reason, 'green')
+    assert.equal(result(3).structuredContent.lastRun?.reason, 'green', '工作区路径别名应共享最近运行记录')
     assert.deepEqual(JSON.parse(result(3).content[0].text), result(3).structuredContent)
     assert.match(result(4).contents[0].text, /ui\/initialize/)
     assert.equal(result(4).contents[0].mimeType, 'text/html;profile=mcp-app')
     assert.equal(outs.filter(p => p.method === 'roots/list').length, 2)
     assert.deepEqual(result(5).structuredContent.projects, [])
-  } finally { cleanup(dir) }
+  } finally {
+    if (fs.existsSync(alias)) fs.unlinkSync(alias)
+    cleanup(dir)
+    cleanup(parent)
+  }
 })
