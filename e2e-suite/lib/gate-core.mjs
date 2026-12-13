@@ -18,13 +18,14 @@
  * 状态目录 %TEMP%\zcode-test-gate\<项目路径哈希>，与全局版共享同一份基线。
  * 注意：本模块禁止顶层读取 stdin / 计算 cwd——stdin 归各薄壳自己管（MCP 用它传 JSON-RPC）。
  */
+import { observeNode, nodeFailures, nodeFailCount, checkEvidence, passedNames } from './evidence.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import crypto from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 
-const ANCHORS = ['package.json', 'pyproject.toml', 'setup.py', 'requirements.txt', 'Cargo.toml',
+const ANCHORS = ['package.json', 'pyproject.toml', 'setup.py', 'requirements.txt', 'pytest.ini', 'tox.ini', 'setup.cfg', 'Cargo.toml',
   'go.mod', 'CMakeLists.txt', 'Makefile', 'makefile', 'build.ninja', 'meson.build']
 
 export function findRoot(start) {
@@ -42,7 +43,7 @@ export function findRoot(start) {
 }
 
 export function stateFor(projectRoot) {
-  const key = crypto.createHash('sha1').update(projectRoot.toLowerCase().replace(/[\\/]+/g, '/')).digest('hex').slice(0, 12)
+  const key = crypto.createHash('sha1').update((process.platform === 'win32' ? projectRoot.toLowerCase() : projectRoot).replace(/[\\/]+/g, '/')).digest('hex').slice(0, 12)
   const stateDir = path.join(os.tmpdir(), 'zcode-test-gate', key)
   return {
     key, stateDir,
@@ -51,6 +52,7 @@ export function stateFor(projectRoot) {
     everGreenPath: path.join(stateDir, 'ever-green'),
     quarantinePath: path.join(stateDir, 'quarantine.json'),
     logPath: path.join(stateDir, 'gate.log'),
+    lastRunPath: path.join(stateDir, 'last-run.json'),
   }
 }
 
@@ -66,7 +68,7 @@ const CODE_EXT = new Set(['.c', '.cc', '.cpp', '.cxx', '.h', '.hpp', '.hxx', '.p
   '.ts', '.tsx', '.jsx', '.go', '.rs', '.cs', '.java', '.kt', '.rb', '.php', '.swift', '.scala',
   '.html', '.htm', '.css', '.scss', '.less', '.vue', '.svelte'])
 const MANIFEST = new Set(['package.json', 'Cargo.toml', 'CMakeLists.txt', 'go.mod', 'pyproject.toml',
-  'setup.py', 'requirements.txt', 'Makefile', 'meson.build', 'build.ninja'])
+  'setup.py', 'requirements.txt', 'pytest.ini', 'tox.ini', 'setup.cfg', 'Makefile', 'meson.build', 'build.ninja'])
 
 // ── 测试文件命名空间（规范见 skills/test-namespace/SKILL.md）──
 // 两类偏离，各一条警告（均不拦截；TEST_GATE_NS=0 整体关闭）：
@@ -218,11 +220,6 @@ function parseDotnet(out) {
 function parseUnitTests(out) {
   return [...out.matchAll(/^\[FAIL\]\s+(\S+)/gm)].map(m => ({ name: m[1] }))
 }
-// node --test（spec reporter）：`✖ alpha fails (1.82ms)` + 汇总 `failing tests:` 伪行
-function parseNodeTest(out) {
-  const names = [...out.matchAll(/^\s*[✖✗✕×]\s+(.+?)\s*$/gm)].map(m => cleanName(m[1]))
-  return names.filter(n => n && !/^(failing tests?:?|test[s]? failed|failing)$/i.test(n)).map(n => ({ name: n }))
-}
 // vitest：`FAIL  src/a.test.ts > suite > case`；`× case` 行在部分 reporter 出现
 function parseVitest(out) {
   const rows = []
@@ -281,12 +278,12 @@ export function detect(projectRoot) {
       else if (has('jest.config.js') || has('jest.config.ts') || has('jest.config.cjs') || pkg.jest) runner = 'jest'
       else if (has('vitest.config.js') || has('vitest.config.ts') || has('vitest.config.mjs')) runner = 'vitest'
       else if (has('.mocharc.json') || has('.mocharc.js') || has('.mocharc.yml')) runner = 'mocha'
-      const parser = { 'node-test': parseNodeTest, jest: parseJest, vitest: parseVitest, mocha: parseMocha, generic: parseGeneric }[runner]
+      const parser = { 'node-test': nodeFailures, jest: parseJest, vitest: parseVitest, mocha: parseMocha, generic: parseGeneric }[runner]
       return {
         runner,
         test: { cmd: pm, args: pm === 'npm' ? ['test', '--silent'] : ['run', 'test'] },
         parse: (o) => parser(stripAnsi(o)),
-        failCount: testCount,
+        failCount: runner === 'node-test' ? nodeFailCount : testCount,
       }
     }
   }
@@ -295,7 +292,7 @@ export function detect(projectRoot) {
     let hasTests = has('tests')
     try { hasTests = hasTests || fs.readdirSync(projectRoot).some(f => f.startsWith('test_') && f.endsWith('.py')) } catch {}
     if (hasTests) {
-      return { runner: 'pytest', test: { cmd: 'python', args: ['-m', 'pytest', '-q', '--no-header', '-rf'] },
+      return { runner: 'pytest', test: { cmd: 'python', args: ['-m', 'pytest', '-vv', '--no-header', '-rf'] },
         select: selectPytest(projectRoot),
         parse: (o) => parsePytest(stripAnsi(o)),
         failCount: testCount }
@@ -346,7 +343,8 @@ function selectPytest(projectRoot) {
         if (e.isDirectory()) { walk(full, depth + 1); continue }
         if (!/^(test_.*|.*_test)\.py$/.test(e.name)) continue
         const rel = path.relative(projectRoot, full).replace(/\\/g, '/')
-        if (!index.has(e.name)) index.set(e.name, rel)
+        if (!index.has(e.name)) index.set(e.name, [])
+        index.get(e.name).push(rel)
       }
     }
     for (const d of ['tests', 'test']) walk(path.join(projectRoot, d), 0)
@@ -359,17 +357,16 @@ function selectPytest(projectRoot) {
     const testDirs = ['tests', 'test']
     for (const f of dirtyFiles) {
       const base = f.split('/').pop() || ''
-      // 测试文件本身直接进目标
-      if (/^(test_.*|.*_test)\.py$/.test(base) || /\.py$/.test(base) && testDirs.includes(f.split('/')[0])) { targets.add(f); continue }
-      // 源文件 → 同名测试（test_<module>.py / <module>_test.py，任意层级）；找不到 → 全量兜底
-      if (/\.py$/.test(base)) {
-        const stem = base.replace(/\.py$/, '')
-        const found = testIndex.get(`test_${stem}.py`) || testIndex.get(`${stem}_test.py`)
-        if (found) targets.add(found); else return null
-      } else return null // 配置/数据类改动影响面不可靠 → 全量
+      if (base === 'conftest.py' || base === '__init__.py' || (NS_TEST_PY.test(base) && !fs.existsSync(path.join(projectRoot, f)))) return null
+      if (NS_TEST_PY.test(base)) { targets.add(f); continue }
+      if (!base.endsWith('.py') || testDirs.includes(f.split('/')[0])) return null
+      const stem = base.slice(0, -3)
+      const found = ['test_' + stem + '.py', stem + '_test.py'].flatMap(name => testIndex.get(name) || [])
+      if (!found.length) return null
+      for (const file of found) targets.add(file)
     }
     if (!targets.size) return null
-    return { args: ['-m', 'pytest', '-q', '--no-header', '-rf', ...[...targets].sort()], note: `${targets.size} 个映射目标` }
+    return { args: ['-m', 'pytest', '-vv', '--no-header', '-rf', ...[...targets].sort()], note: `${targets.size} 个映射目标` }
   }
 }
 function selectGo(projectRoot) {
@@ -422,6 +419,9 @@ export function runStep(projectRoot, s) {
     // 测试输出可能很大（失败堆栈/verbose reporter）；默认 1MB 会 ENOBUFS，被误判成"工具缺失"
     maxBuffer: 64 * 1024 * 1024,
   }
+  opts.env = { ...process.env, ...s.env }
+  // 嵌套 node --test 不能继承外层测试进程标识，否则子运行器可能直接跳过。
+  delete opts.env.NODE_TEST_CONTEXT
   if (isCmdShell) {
     const args = (s.args || []).map(a => /\s/.test(a) ? JSON.stringify(a) : a)
     return spawnSync([s.cmd, ...args].join(' '), { ...opts, shell: true })
@@ -439,37 +439,67 @@ function spawnFailure(r) {
   return { kind: 'spawn-error', message: `${code || 'unknown'}: ${r.error.message || r.error}` }
 }
 
-// 脏标记的兜底信号：PostToolUse 只覆盖 Edit/Write，Bash/sed/代码生成器改的文件不会记脏。
-// 无标记时看 git 工作区是否干净——非 git 仓库/无 git 时返回 false（退回原行为，不误判）。
-// 环境变量 TEST_GATE_GIT_CHECK=0 可关闭。
-function gitDirty(projectRoot) {
-  if (process.env.TEST_GATE_GIT_CHECK === '0') return false
-  const r = spawnSync('git', ['status', '--porcelain', '--untracked-files=no'],
-    { cwd: projectRoot, encoding: 'utf8', timeout: 10_000, windowsHide: true })
-  if (r.error || r.status !== 0) return false
-  return !!(r.stdout || '').trim()
+// -z 保留中文、空格等路径，限制到当前项目。与写时标记合并，覆盖外部新增文件。
+function gitChanges(projectRoot) {
+  if (process.env.TEST_GATE_GIT_CHECK === '0') return []
+  const r = spawnSync('git', ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames', '--', '.'],
+    { cwd: projectRoot, encoding: 'utf8', timeout: 10_000, windowsHide: true, maxBuffer: 8 * 1024 * 1024 })
+  if (r.error || r.status !== 0) return []
+  const rows = r.stdout.split('\0').filter(Boolean)
+  if (!rows.length) return []
+  const prefix = spawnSync('git', ['rev-parse', '--show-prefix'],
+    { cwd: projectRoot, encoding: 'utf8', timeout: 10_000, windowsHide: true }).stdout?.replace(/\r?\n$/, '') || ''
+  return rows.map(row => row.slice(3)).filter(f => f.startsWith(prefix)).map(f => f.slice(prefix.length)).filter(isCodePath)
 }
 
-/** 完整门禁判定。返回 { decision:'pass'|'block'|'unevaluated', reason, runner, failing?, fresh?, messages[], tail? }
- *  @param {{force?:boolean, skipDirtyCheck?:boolean, plan?:object}} opts  force=忽略脏标记直接跑；
- *         skipDirtyCheck=true 时即使有脏标记也当作"没改过"跳过（供外部显式调度）；
- *         plan=注入判定计划（测试用接缝，省略则按项目自动 detect）。 */
-export function runGate(projectRoot, { skipDirtyCheck = false, force = false, plan: injectedPlan } = {}) {
-  const st = stateFor(projectRoot)
-  let nsWarnings = []
-  const R = (decision, reason, extra = {}) => ({
-    decision, reason, ...extra,
-    // 命名空间警告随所有判定结果返回（去重、不拦截；TEST_GATE_NS=0 时为空）
-    ...(nsWarnings.length ? { nsWarnings } : {}),
+function dirtyPaths(root, st) {
+  let marked = []
+  try { marked = fs.readFileSync(st.markerPath, 'utf8').split('\n').filter(Boolean) } catch {}
+  return [...new Set([...marked, ...gitChanges(root)])]
+}
+
+function expectedTests(root, files, runner) {
+  if (!['node-test', 'pytest'].includes(runner)) return []
+  return files.filter(f => {
+    const name = path.basename(f)
+    if (!(runner === 'pytest' ? name.endsWith('.py') : /\.[cm]?[jt]sx?$/i.test(name))) return false
+    if (NS_EXEMPT.test(f) || (!NS_ROOT.test(f) && !NS_TEST_PY.test(name) && !NS_TEST_JS.test(name))) return false
+    const text = readSampleIfSource(path.join(root, f))
+    return text !== null && looksLikeTestContent(text, name)
   })
+}
+
+// 判定与测试结果分离。保留本地首红基线策略，CI 不接受失败、不改变本地基线。
+export function runGate(projectRoot, { skipDirtyCheck = false, force = false, ci = false, full = false, plan: injectedPlan } = {}) {
+  const st = stateFor(projectRoot)
+  let nsWarnings = [], selection = null, evidence = null
+  const R = (decision, reason, extra = {}) => {
+    const testResult = ['no-test-stack', 'skip-dirty-check', 'clean-turn', 'build-failed-first', 'build-failed'].includes(reason) ? 'not-run'
+      : decision === 'unevaluated' ? 'unknown'
+      : reason === 'green' || reason === 'subset-green' ? 'passed'
+      : reason === 'flaky-rerun-clear' ? 'flaky' : 'failed'
+    const scope = !evidence ? 'none' : selection ? 'subset' : 'full'
+    const result = { decision, reason, testResult, scope, ...extra,
+      ...(evidence ? { evidence } : {}), ...(nsWarnings.length ? { nsWarnings } : {}) }
+    if (extra.runner && !ci) {
+      try {
+        fs.mkdirSync(st.stateDir, { recursive: true })
+        fs.writeFileSync(st.lastRunPath, JSON.stringify({ at: new Date().toISOString(), runner: extra.runner,
+          decision, reason, testResult, scope }))
+      } catch (e) { log(st, '无法保存最近运行：' + e.message) }
+    }
+    return result
+  }
   const clearMarker = () => { try { fs.unlinkSync(st.markerPath) } catch {} }
 
   if (skipDirtyCheck) return R('pass', 'skip-dirty-check')
-  // 脏标记是主信号；但它只由 PostToolUse(Edit|Write) 写入——Bash/sed/生成器改的文件
-  // 不会记脏。因此无标记时再看一眼 git 工作区，避免把"外部写入"误判成 clean-turn。
-  if (!force && !fs.existsSync(st.markerPath) && !gitDirty(projectRoot)) return R('pass', 'clean-turn')
+  const dirtyFiles = dirtyPaths(projectRoot, st)
+  if (!ci && !force && !dirtyFiles.length) return R('pass', 'clean-turn')
   const plan = injectedPlan || detect(projectRoot)
-  if (!plan) { clearMarker(); return R('pass', 'no-test-stack') }
+  if (!plan) {
+    if (!ci) clearMarker()
+    return R(ci ? 'unevaluated' : 'pass', 'no-test-stack')
+  }
   log(st, `${force ? 'RUN' : 'STOP'} 门禁启动 runner=${plan.runner} root=${projectRoot}`)
 
   for (const b of plan.build || []) {
@@ -486,7 +516,7 @@ export function runGate(projectRoot, { skipDirtyCheck = false, force = false, pl
       // 首红登记、之后打回——与测试基线同一生命周期。原实现"首放"但从不登记，
       // 导致构建永远失败的项目每回合都命中"首次"分支、永久放行。
       // 脏标记保留：构建红不因"本回合没再改文件"而变成 clean-turn 放行。
-      if (!base0) {
+      if (!ci && !base0 && !fs.existsSync(st.everGreenPath)) {
         saveBaseline(st, projectRoot, { failing: [], buildOnly: true, signature: sig(String(r.status)) })
         log(st, '构建失败（首红）— 登记构建基线并放行一次，后续构建失败将打回')
         return R('pass', 'build-failed-first', { runner: plan.runner,
@@ -498,14 +528,11 @@ export function runGate(projectRoot, { skipDirtyCheck = false, force = false, pl
     }
   }
   // 构建成功：构建基线作废（否则测试红会被当成"新增"而无法建立测试基线）
-  if (loadBaseline(st)?.buildOnly) {
+  if (!ci && loadBaseline(st)?.buildOnly) {
     try { fs.unlinkSync(st.baselinePath) } catch {}
   }
 
-  // 读取本回合脏文件（供 TIA 选择性跑测 + 改动面分类 + 命名空间汇总）
-  const dirtyFiles = (() => {
-    try { return [...new Set(fs.readFileSync(st.markerPath, 'utf8').trim().split('\n').filter(Boolean))] } catch { return [] }
-  })()
+  const expected = expectedTests(projectRoot, dirtyFiles, plan.runner)
   nsWarnings = [...new Set(dirtyFiles.map(f => {
     const content = readSampleIfSource(path.join(projectRoot, f))
     return content === null ? checkNamespace(f) : checkNamespace(f, { content })
@@ -514,49 +541,52 @@ export function runGate(projectRoot, { skipDirtyCheck = false, force = false, pl
 
   // TIA：pytest/go 能把脏文件映射到测试目标；映射不全 → 安全侧全量（只多跑不漏跑）
   let testStep = plan.test
-  let selection = null
-  const selected = plan.select ? plan.select(projectRoot, dirtyFiles) : null
+  const selected = !ci && !full && plan.select ? plan.select(projectRoot, dirtyFiles) : null
   if (selected && selected.args) {
     testStep = { ...plan.test, args: selected.args }
     selection = selected
     log(st, `TIA 选择跑测：${selected.note}`)
   }
 
-  let t = runStep(projectRoot, testStep)
-  let tFail = spawnFailure(t)
-  if (tFail) {
-    log(st, `测试命令不可用(${plan.test.cmd}): ${tFail.message} — unevaluated`)
-    return R('unevaluated', 'test-tool-missing', { runner: plan.runner,
-      messages: [`测试命令不可用（${tFail.message}），本次无法评估测试状态`] })
+  // 首跑、补全和重跑使用相同的执行证据与异常检查。
+  function attempt(step) {
+    const execute = env => runStep(projectRoot, { ...step, env })
+    const result = plan.runner === 'node-test' ? observeNode(execute) : execute()
+    const out = (result.stdout || '') + '\n' + (result.stderr || '')
+    const failure = spawnFailure(result)
+    const { evidence: observed, issue } = checkEvidence(projectRoot, plan.runner, result, out, expected)
+    evidence = observed
+    const names = [...new Set((plan.parse?.(out) || []).map(x => x.name))]
+    const failedCount = plan.failCount?.(out) ?? null
+    const parseIncomplete = failedCount !== null && failedCount > names.length
+    const toolError = failure || result.signal || result.status === null ||
+      (plan.runner === 'pytest' && [2, 3, 4].includes(result.status))
+    const problem = failure ? 'test-tool-missing' : toolError ? 'runner-error' : issue ||
+      (result.status === 0 && (names.length || failedCount > 0) ? 'inconsistent-result' : null)
+    return { result, out, names, failedCount, parseIncomplete, problem, message: failure?.message }
   }
-  let out = (t.stdout || '') + (t.stderr || '')
-  let parsed = plan.parse ? plan.parse(out) : []
-  let names = parsed.map(x => x.name)
-  let failedCount = plan.failCount ? plan.failCount(out) : null
-  let parseIncomplete = failedCount !== null && failedCount > names.length
-  const q = loadQuarantine(st)
-
-  // 子集红 + 没有完整基线 → 子集结果不足以立基线（未跑的用例状态未知）。
-  // 退回全量跑测，用完整红盘建基线——否则下一轮跑到别的模块时，既有红会被判成新增。
+  const unknown = (run, reason = run.problem) => R('unevaluated', reason, {
+    runner: plan.runner, tail: run.out.slice(-3000),
+    messages: [run.message || '无法确认测试结果（' + reason + '）' +
+      (evidence.missing.length ? '，缺少执行证据：' + evidence.missing.join(', ') : '')] })
   const baseBefore = loadBaseline(st)
-  const needFullForBaseline = selection && t.status !== 0 && (!baseBefore || baseBefore.partial)
-  if (needFullForBaseline) {
-    log(st, 'TIA 子集为红且基线不完整 — 退回全量跑测以建立完整基线')
+  const incomplete = !baseBefore || baseBefore.partial || !baseBefore.failing?.length
+  let run = attempt(testStep)
+  if (run.problem) return unknown(run)
+  if (selection && run.result.status !== 0 && incomplete) {
+    log(st, '子集红且基线不完整，回退全量')
     selection = null
     testStep = plan.test
-    t = runStep(projectRoot, testStep)
-    tFail = spawnFailure(t)
-    if (tFail) {
-      log(st, `全量跑测无法执行(${tFail.message}) — unevaluated`)
-      return R('unevaluated', 'test-tool-missing', { runner: plan.runner,
-        messages: [`全量跑测无法执行（${tFail.message}），本次无法评估测试状态`] })
-    }
-    out = (t.stdout || '') + (t.stderr || '')
-    parsed = plan.parse ? plan.parse(out) : []
-    names = parsed.map(x => x.name)
-    failedCount = plan.failCount ? plan.failCount(out) : null
-    parseIncomplete = failedCount !== null && failedCount > names.length
+    run = attempt(testStep)
+    if (run.problem) return unknown(run)
   }
+  const { result: t, out, names, failedCount, parseIncomplete } = run
+  if (ci) {
+    if (t.status === 0) return R('pass', 'green', { runner: plan.runner })
+    if (!names.length || parseIncomplete) return unknown(run, 'unparsable')
+    return R('block', 'ci-failures', { runner: plan.runner, failing: names, tail: out.slice(-3000) })
+  }
+  const q = loadQuarantine(st)
 
   // 全绿
   if (t.status === 0) {
@@ -587,33 +617,8 @@ export function runGate(projectRoot, { skipDirtyCheck = false, force = false, pl
       messages: [had ? '全绿，基线已自动清除，门禁收紧为一红即拦' : '全绿', ...reintegrated.map(n => `抖动测试 ${n} 连续 ${REINTEGRATE_GREEN_STREAK} 绿，已回炉主集`)] })
   }
 
-  // 红但名字解析不全：签名兜底；仍无法确认 → unevaluated（不伪装成绿）
-  if (!names.length || parseIncomplete) {
-    const outSig = sig(out.replace(/\s+/g, ' ').trim())
-    const base0 = loadBaseline(st)
-    if (base0 && base0.signature === outSig) {
-      clearMarker()
-      log(st, '同一红盘签名 — 基线内放行')
-      return R('pass', 'same-red-signature', { runner: plan.runner })
-    }
-    if (!base0 && fs.existsSync(st.everGreenPath)) {
-      log(st, '有绿史且现红但无法解析用例名 — 回归，打回')
-      return R('block', 'regression-after-green', { runner: plan.runner, failing: [],
-        messages: ['本仓库曾全绿，现失败且无法解析用例名（回归）。TEST_GATE_RESET=1 或 reset 工具可重新宽容'],
-        tail: out.slice(-3000) })
-    }
-    if (!base0) {
-      saveBaseline(st, projectRoot, { failing: [], signature: outSig, failedCount, parseIncomplete })
-      clearMarker()
-      log(st, `基线登记（无可用失败名，记录输出签名；failedCount=${failedCount}）— 首放`)
-      return R('pass', 'baseline-created-unparsed', { runner: plan.runner,
-        messages: [`测试红但无法解析用例名（报告 ${failedCount ?? '?'} 个失败），已按输出签名登记基线；修复前输出变化即打回`] })
-    }
-    log(st, '红且无法解析用例名、签名变化 — unevaluated（保守不放行也不伪装绿）')
-    return R('unevaluated', 'unparsable-changed', { runner: plan.runner,
-      messages: ['测试红且无法解析用例名，输出与基线不一致，无法判定新增/既有失败'],
-      tail: out.slice(-3000) })
-  }
+  // 已有版本的签名基线仍可由全量结果补全。新的不可解析输出不能建立已知失败。
+  if (!names.length || parseIncomplete) return unknown(run, 'unparsable')
 
   const outSig = sig(out.replace(/\s+/g, ' ').trim())
   const base = loadBaseline(st)
@@ -624,7 +629,7 @@ export function runGate(projectRoot, { skipDirtyCheck = false, force = false, pl
         messages: ['本仓库曾全绿，现失败（回归）。TEST_GATE_RESET=1 或 reset 工具可重新宽容'],
         tail: out.slice(-3000) })
     }
-    // 全量跑测（needFullForBaseline 已在上面保证）→ 可安全建立完整基线
+    // 首次建立基线使用完整的项目测试入口。
     saveBaseline(st, projectRoot, { failing: names, signature: outSig, failedCount })
     clearMarker()
     log(st, `基线登记：${names.length} 个已知失败 — 首放`)
@@ -650,29 +655,25 @@ export function runGate(projectRoot, { skipDirtyCheck = false, force = false, pl
   // 基线外新增失败 → 先重跑一次甄别抖动（QAPractices 三信号里 hook 场景能做的：确定性复现）
   if (fresh.length) {
     log(st, `新增失败 ${fresh.length} 个 — 重跑一次甄别抖动`)
-    const t2 = runStep(projectRoot, testStep)
-    const t2Fail = spawnFailure(t2)
-    if (t2Fail) {
-      log(st, `重跑无法执行(${t2Fail.message}) — 无法甄别，保守打回`)
-      return R('block', 'rerun-tool-error', { runner: plan.runner, fresh,
-        messages: ['新增失败且重跑无法执行，无法甄别抖动，保守打回'], tail: out.slice(-3000) })
+    const second = attempt(testStep)
+    if (second.problem) return unknown(second, 'rerun-' + second.problem)
+    const still = second.names
+    if (second.result.status !== 0 && (!still.length || second.parseIncomplete)) {
+      return unknown(second, 'rerun-unparsable')
     }
-    const still = plan.parse ? plan.parse((t2.stdout || '') + (t2.stderr || '')).map(x => x.name) : []
-    const stillSet = new Set(still)
-    const recovered = fresh.filter(n => !stillSet.has(n))   // 重跑中不再失败 = 抖动
-    const realFresh = fresh.filter(n => stillSet.has(n))    // 重跑仍红且仍属新增 = 真回归
+    const realFresh = still.filter(n => !known.has(n) && !quarantined.has(n))
+    // 重跑仍红时不能从失败名消失推断恢复，更不能遗漏第二轮新出现的失败。
+    if (realFresh.length) return R('block', 'new-failures', { runner: plan.runner, failing: still,
+      fresh: realFresh, tail: second.out.slice(-3000), messages: ['重跑出现基线外失败：' + realFresh.join(', ')] })
+    const passed = passedNames(plan.runner, second.out)
+    if (!fresh.every(name => passed.has(name))) return unknown(second, 'rerun-inconclusive')
+    const recovered = fresh
     for (const n of recovered) {
       q[n] = q[n] || { flakyHits: 0, greenStreak: 0, quarantinedAt: null }
       q[n].flakyHits += 1
       if (q[n].flakyHits >= FLAKY_HITS_TO_QUARANTINE && !q[n].quarantinedAt) q[n].quarantinedAt = new Date().toISOString()
     }
     if (recovered.length) saveQuarantine(st, q)
-    if (realFresh.length) {
-      log(st, `重跑仍红的新增失败 ${realFresh.length} 个 — 真回归，打回`)
-      return R('block', 'new-failures', { runner: plan.runner, failing: still, fresh: realFresh,
-        messages: [`新增失败（基线外、重跑仍红）${realFresh.length} 个${recovered.length ? `；另有 ${recovered.length} 个重跑翻绿已记抖动` : ''}`], tail: ((t2.stdout || '') + (t2.stderr || '')).slice(-3000) })
-    }
-    // 无真回归：按剩余红盘走基线/隔离内放行
     if (recovered.length) {
       clearMarker()
       const nowQ = recovered.filter(n => q[n] && q[n].quarantinedAt)
@@ -683,11 +684,6 @@ export function runGate(projectRoot, { skipDirtyCheck = false, force = false, pl
   }
 
   clearMarker()
-  if (!names.length) {
-    saveBaseline(st, projectRoot, { ...base, signature: outSig, failedCount })
-    log(st, '同一红盘签名 — 基线内放行')
-    return R('pass', 'same-red-signature', { runner: plan.runner })
-  }
   log(st, `失败 ${names.length} 个均在基线/隔离内 — 放行`)
   return R('pass', 'known-failures', { runner: plan.runner, failing: names })
 }
@@ -725,7 +721,7 @@ export function status(projectRoot) {
 export function reset(projectRoot) {
   const st = stateFor(projectRoot)
   const removed = []
-  for (const [f, name] of [[st.baselinePath, 'baseline'], [st.everGreenPath, 'ever-green'], [st.markerPath, 'marker'], [st.quarantinePath, 'quarantine']]) {
+  for (const [f, name] of [[st.baselinePath, 'baseline'], [st.everGreenPath, 'ever-green'], [st.markerPath, 'marker'], [st.quarantinePath, 'quarantine'], [st.lastRunPath, 'last-run']]) {
     try { fs.unlinkSync(f); removed.push(name) } catch {}
   }
   log(st, 'RESET — 基线/绿史/脏标记/隔离区已清')

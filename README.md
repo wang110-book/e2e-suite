@@ -3,6 +3,8 @@
 前后端联动测试的**技能家族 + 测试门禁**，设计为可跨平台迁移的测试能力资产。
 本仓库同时是一个**插件市场**——客户端添加市场后可直接安装（一个整包，全功能）。
 
+规划中的[项目会话控制台与质量保障方案](docs/design/product.md)优先保护已有功能、核实测试执行范围、积累可复用的回归测试。独立模型总结列为[后期可选扩展](docs/design/roadmap.md#后期可选扩展)，不影响核心能力交付。以下使用说明对应已发布功能。
+
 ## 安装（推荐：插件市场）
 
 在 ZCode 客户端的 插件 → 市场 → 添加市场 中填入仓库地址：
@@ -11,7 +13,7 @@
 wang110-book/e2e-suite
 ```
 
-添加后安装 **e2e-suite** 一个插件即得全部功能（技能家族 + 测试门禁 hooks + MCP 四工具（含家族发现入口 family_skills））：
+添加后安装 **e2e-suite** 一个插件即得全部功能（技能家族 + 测试门禁 hooks + MCP 工具）：
 
 | 组成 | 内容 |
 |---|---|
@@ -104,18 +106,21 @@ zcode plugins update e2e-suite@e2e-suite   # 先刷新市场再拉新版本
 `e2e-suite/lib/gate-core.mjs` 是纯 Node 判定引擎（零宿主依赖），任何能跑 node 的地方：
 
 ```bash
-node e2e-suite/lib/gate-cli.mjs run /path/to/your-project    # 0=pass 1=block 3=unevaluated，stdout 为 JSON
+node e2e-suite/lib/gate-cli.mjs run /path/to/your-project --ci    # 0=pass 1=block 3=unevaluated，stdout 为 JSON
 ```
+
+CLI 的 `--ci`（或环境变量 `CI=true`）运行完整项目测试入口。它不会接受首红、更新开发基线或登记抖动。开发门禁区分放行决定、测试结果和执行范围。当前能核验 Node 与 pytest 改动测试文件的执行证据，范围以实际运行报告为准。
 
 自己接宿主薄壳（hooks/MCP）参考 `e2e-suite/hooks/gate-hook.mjs` 即可。
 
 ## 自测
 
 ```bash
-npm test          # 等价 node --test "tests/unit/**/*.test.mjs"
+npm test          # Node 自动发现单测与 Node/MCP 集成测试
+npm run test:pytest # 真实 pytest 集成测试，需先安装 pytest
 ```
 
-测试放在 `tests/unit/`（本项目自己的命名空间规范）；`npm test` 用通配符交给 runner 发现，不写死单个文件名。CI 在 Node 20/22 × Ubuntu/Windows 上跑同一套。
+单测位于 `tests/unit/`，真实运行器和 MCP 测试位于 `tests/integration/`。CI 在 Node 20/22 × Ubuntu/Windows 上执行两组测试，并独立检查版本一致性。
 
 覆盖：基线生命周期（含 partial 基线补全）、TIA 子集跑测、各运行器失败名解析、超时/输出溢出、构建失败、跨盘符脏标记、Bash 外部写入兜底、hook 容错、家族拓扑编排与成环检测。
 

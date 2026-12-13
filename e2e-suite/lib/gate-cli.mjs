@@ -18,17 +18,19 @@
 // stdout 输出 JSON（可被任意 CI 解析），stderr 输出人读摘要。
 import { findRoot, runGate, status, reset } from './gate-core.mjs'
 
-const [cmd, argRoot] = process.argv.slice(2)
+const args = process.argv.slice(2)
+const ci = args.includes('--ci') || /^(true|1)$/i.test(process.env.CI || '')
+const [cmd, argRoot] = args.filter(arg => arg !== '--ci')
 const root = argRoot ? findRoot(argRoot) : findRoot(process.cwd())
 
 if (!root || !['run', 'status', 'reset'].includes(cmd)) {
-  console.error('usage: node gate-cli.mjs <run|status|reset> [projectRoot]')
+  console.error('usage: node gate-cli.mjs <run|status|reset> [projectRoot] [--ci]')
   process.exit(2)
 }
 
 let out, code = 0
 if (cmd === 'run') {
-  const r = runGate(root, { force: true })
+  const r = runGate(root, { force: true, full: true, ci })
   out = r
   code = r.decision === 'pass' ? 0 : r.decision === 'block' ? 1 : 3
 } else if (cmd === 'reset') {

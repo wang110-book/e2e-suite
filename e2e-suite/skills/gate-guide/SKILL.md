@@ -24,7 +24,7 @@ description: 测试门禁（test-gate）使用与恢复指南。当被 [test-gat
 
 ## 抖动隔离与影响面选择（v0.2 新增，自动，无需配置）
 
-- **抖动隔离**：基线外新增失败时自动重跑一次甄别（确定性复现检验）；翻绿记 flaky、反复翻绿进隔离区。真回归（重跑仍红）照常打回。
+- **抖动隔离**：基线外新增失败时自动复验。只有找到同一用例的通过证据才累计抖动次数，目前支持 Node 和 pytest。重跑仍有新增失败会打回。重跑异常、缺少通过证据或输出不完整时报告无法评估。
 - **TIA 影响面选择**：pytest/go 项目会按本回合脏文件映射只跑受影响的测试/包（省 SMR 磁盘 I/O）；映射不可靠时自动退回全量——**安全侧只多跑、不漏跑**。子集跑测全绿时**不清基线、不立绿史**（未跑的用例状态未知）；子集跑测为红且基线不完整时**退回全量**再判定（否则下一轮跑到别的模块，既有红会被误判成新增）；jest/vitest/mocha/node --test/C++ 聚合 exe 暂为全量。
 - **按运行器解析失败名**：jest、vitest、mocha、`node --test`、pytest、cargo、go、dotnet、CMake `unit_tests` 各用各的解析器；解析不出的名字剔除耗时后缀后再比较，避免"每次重跑名字都不同 → 永远判抖动"。
 - 隔离区在 `test_gate_reset` 时一并清除。
@@ -32,7 +32,7 @@ description: 测试门禁（test-gate）使用与恢复指南。当被 [test-gat
 ## MCP 工具（主动查询/触发，不等 Stop）
 
 - `test_gate_status` — 只读。检测栈、脏文件、基线、隔离区（quarantine）、**changeSurface 改动面分类**（`jointE2eSuggested=true` 表示本回合前后端双侧都有改动，该做一轮 e2e-suite 联动回归——只提示不自动跑）、日志尾部。
-- `test_gate_run` — 立即完整跑一次门禁（构建+测试+抖动/基线判定）。gate-preflight 技能在联动开跑前用的就是它。
+- `test_gate_run` — 立即运行项目完整测试入口。分别读取 `decision`、`testResult`、`scope`，同时查看证据或缺失原因。这个调用会更新开发门禁状态。
 - `test_gate_reset` — 清基线+绿史+隔离区+脏标记，回到"首红重新立基线"的宽容态。**只在确实要重新宽容存量红时用**。
 
 ## 与 e2e-suite 家族的接合（gate-preflight，env 槽）

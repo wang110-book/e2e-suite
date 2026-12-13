@@ -1,0 +1,72 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import path from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { cleanup, tmpProject } from '../harness/project.mjs'
+import { createProjectService, resourceUri } from '../../e2e-suite/mcp/project.mjs'
+import { runGate } from '../../e2e-suite/lib/gate-core.mjs'
+
+test('项目预览：同名项目隔离，两条会话共享项目偏好，换根时旧绑定失效', () => {
+  const dir = tmpProject({ 'a/project/.keep': '', 'b/project/.keep': '' })
+  const a = path.join(dir, 'a', 'project')
+  const b = path.join(dir, 'b', 'project')
+  try {
+    const first = createProjectService()
+    const second = createProjectService()
+    assert.deepEqual(first.call('project_overview').projects, [])
+    first.bind([a, b])
+    const [one, two] = first.call('project_overview').projects
+    assert.equal(one.name, two.name)
+    second.bind([a])
+    const stale = second.call('project_overview')
+    const saved = first.call('project_settings', { binding: one.binding, revision: 0, autoRepair: true })
+    assert.equal(saved.autoRepair, true)
+    assert.equal(first.call('project_overview', { binding: two.binding }).autoRepair, false)
+    assert.equal(second.call('project_overview').autoRepair, true)
+    assert.throws(() => second.call('project_settings',
+      { binding: stale.project.binding, revision: stale.revision, autoRepair: false }), /已变化/)
+    first.bind([b])
+    assert.throws(() => first.call('project_settings', { binding: one.binding, revision: 1, autoRepair: false }), /已失效/)
+    assert.throws(() => first.call('project_overview', { project_root: a }), /工作区绑定/)
+    assert.equal(first.call('project_overview').project.binding === one.binding, false)
+  } finally {
+    cleanup(a)
+    cleanup(b)
+    cleanup(dir)
+  }
+})
+
+test('MCP：文本工具和 UI 资源可读取真实运行状态，根目录更新清除旧关联', () => {
+  const dir = tmpProject()
+  try {
+    runGate(dir, { force: true, plan: { runner: 'mock', test: { cmd: process.execPath, args: ['-e', ''] } } })
+    const req = (id, method, params) => ({ jsonrpc: '2.0', id, method, params })
+    const root = { uri: pathToFileURL(dir).href }
+    const messages = [
+      req(1, 'initialize', { capabilities: { roots: { listChanged: true } } }),
+      req(undefined, 'notifications/initialized'),
+      { jsonrpc: '2.0', id: 'roots-1', result: { roots: [root] } },
+      req(2, 'tools/list'),
+      req(3, 'tools/call', { name: 'project_overview' }),
+      req(4, 'resources/read', { uri: resourceUri }),
+      req(undefined, 'notifications/roots/list_changed'),
+      { jsonrpc: '2.0', id: 'roots-1', result: { roots: [root] } },
+      req(5, 'tools/call', { name: 'project_overview' }),
+    ]
+    const p = spawnSync(process.execPath, [fileURLToPath(new URL('../../e2e-suite/mcp/server.mjs', import.meta.url))], {
+      input: messages.map(x => JSON.stringify(x)).join('\n') + '\n', encoding: 'utf8',
+    })
+    assert.equal(p.status, 0, p.stderr)
+    const outs = p.stdout.trim().split('\n').map(line => JSON.parse(line))
+    const result = id => outs.find(p => p.id === id)?.result
+    assert.ok(result(1).capabilities.resources)
+    assert.equal(result(2).tools.find(t => t.name === 'project_overview')._meta.ui.resourceUri, resourceUri)
+    assert.equal(result(3).structuredContent.lastRun.reason, 'green')
+    assert.deepEqual(JSON.parse(result(3).content[0].text), result(3).structuredContent)
+    assert.match(result(4).contents[0].text, /ui\/initialize/)
+    assert.equal(result(4).contents[0].mimeType, 'text/html;profile=mcp-app')
+    assert.equal(outs.filter(p => p.method === 'roots/list').length, 2)
+    assert.deepEqual(result(5).structuredContent.projects, [])
+  } finally { cleanup(dir) }
+})
