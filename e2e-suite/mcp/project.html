@@ -56,10 +56,13 @@
   function rpc(method, params) {
     return new Promise((resolve, reject) => {
       const id = ++sequence
+      // 工具调用可能需要在会话里手动确认，宿主握手仍使用短超时。
+      const needsApproval = method === 'tools/call'
+      if (needsApproval) $('message').textContent = '正在等待项目服务，请留意会话中的权限提示。'
       const timer = setTimeout(() => {
         requests.delete(id)
-        reject(Error('宿主响应超时，请刷新重试'))
-      }, 7000)
+        reject(Error(needsApproval ? '等待超时，请刷新核对当前项目设置。' : '连接超时，请重新打开面板。'))
+      }, needsApproval ? 120000 : 7000)
       requests.set(id, response => {
         clearTimeout(timer)
         if (response.error) reject(Error(response.error.message))
