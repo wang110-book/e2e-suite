@@ -16,20 +16,7 @@ const PKG = path.join(REPO, 'e2e-suite')
 const CORE = await import(pathToFileURL(path.join(PKG, 'lib', 'gate-core.mjs')).href)
 const FAMILY = await import(pathToFileURL(path.join(PKG, 'lib', 'family.mjs')).href)
 
-function tmpProject(files = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-test-'))
-  for (const [name, content] of Object.entries(files)) {
-    const p = path.join(dir, name)
-    fs.mkdirSync(path.dirname(p), { recursive: true })
-    fs.writeFileSync(p, content)
-  }
-  return dir
-}
-function cleanup(dir) {
-  const st = CORE.stateFor(dir)
-  try { fs.rmSync(st.stateDir, { recursive: true, force: true }) } catch {}
-  try { fs.rmSync(dir, { recursive: true, force: true }) } catch {}
-}
+import { tmpProject, cleanup } from '../harness/project.mjs'
 
 // 用最小 npm 项目 + 可控 test.js 模拟任意运行器输出
 function npmProject(testScript, files = {}) {
@@ -114,36 +101,6 @@ test('node --test 的持续失败必须打回，不能被判成抖动', () => {
   } finally { cleanup(dir) }
 })
 
-test('TIA 子集跑测全绿不得清基线、不得写绿史', () => {
-  const dir = tmpProject({
-    'pytest.ini': '[pytest]\ntestpaths = tests\n',
-    'tests/test_a.py': 'def test_a():\n    assert False\n',
-    'tests/test_b.py': 'def test_b():\n    assert True\n',
-    'src/mod.py': 'x = 1\n',
-  })
-  try {
-    const r1 = CORE.runGate(dir, { force: true })
-    assert.equal(r1.reason, 'baseline-created')
-    assert.equal(r1.failing.length, 1)
-
-    // 只改 test_b.py → TIA 只跑 test_b
-    CORE.markEdit(dir, 'tests/test_b.py')
-    const r2 = CORE.runGate(dir, {})
-    assert.equal(r2.decision, 'pass')
-    assert.equal(r2.reason, 'subset-green')
-
-    const st = CORE.status(dir)
-    assert.ok(st.baseline, '子集绿不得清掉基线')
-    assert.equal(st.baseline.count, 1)
-    assert.equal(st.everGreen, null, '子集绿不得写绿史')
-
-    // 再跑全量：仍应是"基线内"，不是"回归"
-    const r3 = CORE.runGate(dir, { force: true })
-    assert.equal(r3.decision, 'pass')
-    assert.equal(r3.reason, 'known-failures')
-  } finally { cleanup(dir) }
-})
-
 test('TIA 子集为红且无完整基线时退回全量，不用子集结果立基线', () => {
   const dir = tmpProject({ 'package.json': '{}' })
   let calls = []
@@ -201,16 +158,13 @@ test('连续两轮 TIA 命中不同模块，既有红不得被判成新增失败
 })
 
 test('测试器缺失返回 unevaluated，不伪装成 pass', () => {
-  const dir = tmpProject({
-    'package.json': JSON.stringify({ name: 't', version: '1.0.0', scripts: { test: 'node test.js' } }),
-    'test.js': 'process.exit(0)',
-  })
+  const dir = tmpProject()
   try {
-    const dir2 = tmpProject({ 'Makefile': 'test:\n\tdefinitely-not-a-real-tool-xyz\n' })
-    const r = CORE.runGate(dir2, { force: true })
+    const plan = fakePlan()
+    plan.test = { cmd: path.join(dir, 'nonexistent-runner'), args: [] }
+    const r = CORE.runGate(dir, { force: true, plan })
     assert.equal(r.decision, 'unevaluated')
     assert.equal(r.reason, 'test-tool-missing')
-    cleanup(dir2)
   } finally { cleanup(dir) }
 })
 
@@ -273,36 +227,60 @@ test('跨盘符/项目外改动不记入脏标记', () => {
   } finally { cleanup(dir) }
 })
 
-test('输出不可解析：首红登记签名基线，签名变化后判 unevaluated', () => {
-  const dir = npmProject('console.log("boom: something broke"); process.exit(1)')
+test('不可解析的失败即使重复也不能建立基线或显示为绿', () => {
+  const dir = npmProject('console.log("boom"); process.exit(1)')
   try {
-    const r1 = CORE.runGate(dir, { force: true })
-    assert.equal(r1.decision, 'pass')
-    assert.equal(r1.reason, 'baseline-created-unparsed')
-    assert.match(r1.messages.join(' '), /无法解析用例名/)
-
-    const r2 = CORE.runGate(dir, { force: true })
-    assert.equal(r2.decision, 'pass')
-    assert.equal(r2.reason, 'same-red-signature')
-
-    fs.writeFileSync(path.join(dir, 'test.js'), 'console.log("boom: a different break"); process.exit(1)')
-    const r3 = CORE.runGate(dir, { force: true })
-    assert.equal(r3.decision, 'unevaluated', '签名变化且不可解析时不得报绿')
-    assert.equal(r3.reason, 'unparsable-changed')
+    for (const message of ['boom', 'boom', 'changed']) {
+      fs.writeFileSync(path.join(dir, 'test.js'), red([message]))
+      const r = CORE.runGate(dir, { force: true })
+      assert.equal(r.decision, 'unevaluated')
+      assert.equal(r.reason, 'unparsable')
+      assert.equal(CORE.status(dir).baseline, null)
+    }
   } finally { cleanup(dir) }
 })
 
-test('不可解析基线遇到可解析输出时，既有红不得被当成新增失败', () => {
-  const dir = npmProject('console.log("boom: cannot parse"); process.exit(1)')
+test('旧版签名基线遇到可解析子集红，必须使用全量补全', () => {
+  const dir = tmpProject()
   try {
-    const r1 = CORE.runGate(dir, { force: true })
-    assert.equal(r1.reason, 'baseline-created-unparsed')
+    CORE.markEdit(dir, 'src/a.py')
+    fs.writeFileSync(CORE.stateFor(dir).baselinePath, JSON.stringify({ failing: [], signature: 'legacy' }))
+    const plan = fakePlan({ testScript: red(['✕ old', '✕ other']), parse: parseCross,
+      select: () => ({ args: ['-e', red(['✕ old'])] }) })
+    const r = CORE.runGate(dir, { plan })
+    assert.equal(r.reason, 'baseline-completed')
+    assert.equal(r.scope, 'full')
+    assert.deepEqual(CORE.status(dir).baseline.failing, ['old', 'other'])
+  } finally { cleanup(dir) }
+})
 
-    // 输出格式变化（升级 reporter）后可以解析出既有失败
-    fs.writeFileSync(path.join(dir, 'test.js'), red(['✕ legacy preexisting failure']))
-    const r2 = CORE.runGate(dir, { force: true })
-    assert.notEqual(r2.decision, 'block', `既有红被当成新增：${JSON.stringify(r2.fresh || [])}`)
-    assert.ok(['unevaluated', 'pass'].includes(r2.decision))
+test('重跑崩溃、解析不全或出现另一条新失败，不登记抖动', () => {
+  for (const [output, expected] of [
+    [[], 'unevaluated'], [['✕ old', '2 failed'], 'unevaluated'], [['✕ other'], 'block']
+  ]) {
+    const dir = tmpProject()
+    try {
+      const plan = fakePlan({ testScript: red(['✕ old']), parse: parseCross,
+        failCount: out => out.includes('2 failed') ? 2 : null })
+      CORE.runGate(dir, { plan, force: true })
+      CORE.markEdit(dir, 'src/a.js')
+      plan.test.args = ['-e', "const fs=require('fs');if(fs.existsSync('once')){" + red(output) +
+        "}fs.writeFileSync('once','');" + red(['✕ new'])]
+      const r = CORE.runGate(dir, { plan })
+      assert.equal(r.decision, expected)
+      assert.equal(CORE.status(dir).quarantine, null)
+      assert.deepEqual(CORE.status(dir).dirty, ['src/a.js'])
+    } finally { cleanup(dir) }
+  }
+})
+
+test('没有标记的 git 新增测试也触发检查', () => {
+  const dir = tmpProject()
+  try {
+    assert.equal(spawnSync('git', ['init', '-q'], { cwd: dir }).status, 0)
+    fs.writeFileSync(path.join(dir, '新增 文件.test.js'), '')
+    const plan = fakePlan({ testScript: green() })
+    assert.equal(CORE.runGate(dir, { plan }).reason, 'green')
   } finally { cleanup(dir) }
 })
 

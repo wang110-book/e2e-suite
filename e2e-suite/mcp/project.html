@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>项目测试</title>
+<style>
+  :root { color-scheme: light dark; font: 14px/1.5 system-ui, sans-serif; color: CanvasText; background: Canvas }
+  * { box-sizing: border-box }
+  body { margin: 0; padding: 16px }
+  main { display: grid; gap: 14px; max-width: 600px; margin: 0 auto }
+  h1, h2, p { margin: 0 }
+  h1 { font-size: 21px; letter-spacing: -.015em }
+  h2 { font-size: 14px }
+  section, form { border: 1px solid color-mix(in srgb, CanvasText 22%, Canvas); border-radius: 12px; padding: 14px }
+  label { font-weight: 600 }
+  .muted { opacity: .75 }
+  #path { overflow-wrap: anywhere; margin-top: 3px; font-size: 12px }
+  button, select { font: inherit; border: 1px solid color-mix(in srgb, CanvasText 30%, Canvas); border-radius: 7px; padding: 5px 10px }
+  select { width: 100%; margin-top: 6px }
+  button { cursor: pointer }
+  button:disabled { cursor: default }
+  form p, section p { margin-top: 6px }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap }
+  .actions { margin-top: 10px }
+  [hidden] { display: none !important }
+</style>
+<main>
+  <header class="row">
+    <h1 id="title">项目测试</h1>
+    <button id="refresh" type="button" disabled>刷新</button>
+  </header>
+  <p id="path" class="muted" hidden></p>
+  <p id="message" role="status">正在连接项目服务…</p>
+  <section id="selection" hidden>
+    <label for="projects">选择工作区</label>
+    <select id="projects"></select>
+  </section>
+  <section id="recent" hidden>
+    <h2>最近运行</h2>
+    <p id="result"></p>
+    <p id="details" class="muted"></p>
+  </section>
+  <form id="settings" hidden>
+    <label><input id="repair" type="checkbox"> 自动修复偏好</label>
+    <p class="muted">原型设置保存在本机当前项目，自动修复功能尚未接入。</p>
+    <div class="row actions"><button id="save" type="button" disabled>保存偏好</button></div>
+  </form>
+</main>
+<script>
+  const $ = id => document.getElementById(id)
+  const requests = new Map()
+  let sequence = 0, current, ready = false, busy = false
+  function send(message) {
+    window.parent.postMessage({ jsonrpc: '2.0', ...message }, '*')
+  }
+  function rpc(method, params) {
+    return new Promise((resolve, reject) => {
+      const id = ++sequence
+      // 工具调用可能需要在会话里手动确认，宿主握手仍使用短超时。
+      const needsApproval = method === 'tools/call'
+      if (needsApproval) $('message').textContent = '正在等待项目服务，请留意会话中的权限提示。'
+      const timer = setTimeout(() => {
+        requests.delete(id)
+        reject(Error(needsApproval ? '等待超时，请刷新核对当前项目设置。' : '连接超时，请重新打开面板。'))
+      }, needsApproval ? 120000 : 7000)
+      requests.set(id, response => {
+        clearTimeout(timer)
+        if (response.error) reject(Error(response.error.message))
+        else resolve(response.result)
+      })
+      send({ id, method, params })
+    })
+  }
+  window.addEventListener('message', event => {
+    if (event.source !== window.parent || event.data?.jsonrpc !== '2.0') return
+    const m = event.data
+    if ('result' in m || 'error' in m) {
+      const resolve = requests.get(m.id)
+      requests.delete(m.id)
+      resolve?.(m)
+    } else if (m.method === 'ping' || m.method === 'ui/resource-teardown') {
+      if (m.id !== undefined) send({ id: m.id, result: {} })
+    }
+  })
+  async function tool(name, args = {}) {
+    const r = await rpc('tools/call', { name, arguments: args })
+    if (r.isError) throw Error(r.content?.[0]?.text || '工具调用失败')
+    return r.structuredContent || JSON.parse(r.content[0].text)
+  }
+  function render(value) {
+    current = value.project ? value : undefined
+    $('title').textContent = current?.project.name || '项目测试'
+    $('path').textContent = current?.project.root || ''
+    $('path').hidden = !current
+    $('message').textContent = value.message || ''
+    $('selection').hidden = !value.projects?.length
+    const options = value.projects?.map(p => new Option(p.name + ' · ' + p.root, p.binding)) || []
+    $('projects').replaceChildren(new Option('请选择…', ''), ...options)
+    $('recent').hidden = $('settings').hidden = !current
+    if (!current) return
+    const run = current.lastRun
+    const decisions = { pass: '放行', block: '已拦截', unevaluated: '无法评估' }
+    const results = { passed: '测试通过', failed: '测试有失败', flaky: '重跑恢复', unknown: '结果未知', 'not-run': '未运行' }
+    $('result').textContent = run ? decisions[run.decision] + ' · ' + results[run.testResult] : '本机暂无运行记录'
+    $('details').textContent = run ? [new Date(run.at).toLocaleString(), run.runner, run.scope, run.reason].join(' · ') : ''
+    $('repair').checked = current.autoRepair
+  }
+  async function perform(action) {
+    if (busy || !ready) return
+    busy = true
+    for (const id of ['refresh', 'save', 'repair', 'projects']) $(id).disabled = true
+    try { render(await action()) }
+    catch (e) { $('message').textContent = e.message }
+    finally {
+      busy = false
+      for (const id of ['refresh', 'save', 'repair', 'projects']) $(id).disabled = false
+    }
+  }
+  $('refresh').onclick = () => perform(() => tool('project_overview'))
+  $('projects').onchange = () => {
+    if ($('projects').value) perform(() => tool('project_overview', { binding: $('projects').value }))
+  }
+  $('save').onclick = () => {
+    if (current) perform(() => tool('project_settings', {
+      binding: current.project.binding, revision: current.revision, autoRepair: $('repair').checked
+    }))
+  }
+  async function start() {
+    try {
+      await rpc('ui/initialize', { protocolVersion: '2026-01-26', appInfo: { name: 'e2e-suite', version: '1.0.0' },
+        appCapabilities: { availableDisplayModes: ['inline', 'fullscreen'] } })
+      send({ method: 'ui/notifications/initialized' })
+      ready = true
+      if (typeof ResizeObserver === 'function') new ResizeObserver(() => {
+        send({ method: 'ui/notifications/size-changed', params: { height: Math.ceil(document.body.getBoundingClientRect().height) } })
+      }).observe(document.body)
+      await perform(() => tool('project_overview'))
+    } catch (e) { $('message').textContent = e.message }
+  }
+  start()
+</script>
+</html>

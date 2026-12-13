@@ -1,0 +1,67 @@
+// 显式运行 npm run test:pytest，依赖 Python 和 pytest。
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import * as CORE from '../../e2e-suite/lib/gate-core.mjs'
+import { tmpProject, cleanup } from '../harness/project.mjs'
+
+test('TIA 子集跑测全绿不得清基线、不得写绿史', () => {
+  const dir = tmpProject({
+    'pytest.ini': '[pytest]\ntestpaths = tests\n',
+    'tests/test_a.py': 'def test_a():\n    assert False\n',
+    'tests/test_b.py': 'def test_b():\n    assert True\n',
+    'src/mod.py': 'x = 1\n',
+  })
+  try {
+    const r1 = CORE.runGate(dir, { force: true })
+    assert.equal(r1.reason, 'baseline-created')
+    assert.equal(r1.failing.length, 1)
+
+    // 只改 test_b.py → TIA 只跑 test_b
+    CORE.markEdit(dir, 'tests/test_b.py')
+    const r2 = CORE.runGate(dir, {})
+    assert.equal(r2.decision, 'pass')
+    assert.equal(r2.reason, 'subset-green')
+
+    const st = CORE.status(dir)
+    assert.ok(st.baseline, '子集绿不得清掉基线')
+    assert.equal(st.baseline.count, 1)
+    assert.equal(st.everGreen, null, '子集绿不得写绿史')
+
+    // 再跑全量：仍应是"基线内"，不是"回归"
+    const r3 = CORE.runGate(dir, { force: true })
+    assert.equal(r3.decision, 'pass')
+    assert.equal(r3.reason, 'known-failures')
+  } finally { cleanup(dir) }
+})
+
+test('pytest 实跑：分层同名和双命名目标都参与，公共夹具回退全量', () => {
+  const dir = tmpProject({
+    'pytest.ini': '[pytest]\n',
+    'src/order.py': 'flag = False',
+    'tests/api/__init__.py': '', 'tests/unit/__init__.py': '',
+    'tests/api/test_order.py': 'def test_ok(): assert True',
+    'tests/unit/test_order.py': 'def test_bad(): assert False',
+    'tests/unit/order_test.py': 'def test_also(): assert True'
+  })
+  try {
+    const plan = CORE.detect(dir)
+    assert.equal(plan.select(dir, ['tests/conftest.py']), null)
+    assert.equal(plan.select(dir, ['tests/helpers.py']), null)
+    assert.deepEqual(plan.select(dir, ['src/order.py']).args.slice(-3),
+      ['tests/api/test_order.py', 'tests/unit/order_test.py', 'tests/unit/test_order.py'])
+    CORE.markEdit(dir, 'src/order.py')
+    const r = CORE.runGate(dir)
+    assert.equal(r.reason, 'baseline-created', JSON.stringify(r))
+    assert.equal(r.evidence.total, 3)
+    assert.deepEqual(r.failing, ['tests/unit/test_order.py::test_bad'])
+  } finally { cleanup(dir) }
+})
+
+test('pytest 实跑：未收集到测试不能建立失败基线', () => {
+  const dir = tmpProject({ 'pytest.ini': '[pytest]\n', 'tests/test_empty.py': '' })
+  try {
+    const r = CORE.runGate(dir, { force: true })
+    assert.equal(r.reason, 'no-tests-executed', JSON.stringify(r))
+    assert.equal(CORE.status(dir).baseline, null)
+  } finally { cleanup(dir) }
+})
