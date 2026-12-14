@@ -2,7 +2,26 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import * as CORE from '../../e2e-suite/lib/gate-core.mjs'
-import { tmpProject, cleanup } from '../harness/project.mjs'
+import { tmpProject, cleanup, commitFixture } from '../harness/project.mjs'
+import fs from 'node:fs'
+import path from 'node:path'
+
+test('pytest 修改前基线按文件与用例名保护，严格检查拒绝删除旧用例', () => {
+  const dir = tmpProject({ 'pytest.ini': '[pytest]\n', 'tests/test_cart.py': 'def test_checkout(): assert True\ndef test_add(): assert True\n' })
+  try {
+    commitFixture(dir)
+    const ready = CORE.runGate(dir, { prepare: true })
+    assert.equal(ready.reason, 'green', JSON.stringify(ready))
+    fs.writeFileSync(path.join(dir, 'tests/test_cart.py'), 'def test_checkout(): assert True\n')
+    CORE.markEdit(dir, 'tests/test_cart.py')
+    const subset = CORE.runGate(dir)
+    assert.equal(subset.scope, 'subset')
+    assert.equal(subset.reason, 'coverage-reduced')
+    const r = CORE.runGate(dir, { ci: true })
+    assert.equal(r.reason, 'coverage-reduced', JSON.stringify(r))
+    assert.deepEqual(r.missingCases, ['tests/test_cart.py::test_add'])
+  } finally { cleanup(dir) }
+})
 
 test('TIA 子集跑测全绿不得清基线、不得写绿史', () => {
   const dir = tmpProject({
@@ -51,7 +70,10 @@ test('pytest 实跑：分层同名和双命名目标都参与，公共夹具回�
       ['tests/api/test_order.py', 'tests/unit/order_test.py', 'tests/unit/test_order.py'])
     CORE.markEdit(dir, 'src/order.py')
     const r = CORE.runGate(dir)
-    assert.equal(r.reason, 'baseline-created', JSON.stringify(r))
+    assert.equal(r.reason, 'baseline-unknown', JSON.stringify(r))
+    assert.equal(r.decision, 'unevaluated')
+    assert.equal(CORE.status(dir).baseline, null)
+    assert.equal(r.schedule.reason, 'subset-fallback')
     assert.equal(r.evidence.total, 3)
     assert.deepEqual(r.failing, ['tests/unit/test_order.py::test_bad'])
   } finally { cleanup(dir) }

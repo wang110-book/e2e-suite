@@ -52,6 +52,10 @@ if (event === 'Stop') {
     process.stderr.write(`[test-gate] ⚠ 本次门禁无法评估（内部异常：${e?.message || e}）——未通过把关，请手动确认测试状态\n`)
     process.exit(0)
   }
+  if (r.repeatOf) {
+    process.stderr.write(`[test-gate] 重复问题（${r.reason}）· ${r.decision === 'block' ? '仍拦截' : r.pending ? '未通过验证' : '仍有已知失败'}，详见运行记录 ${r.runId}\n`)
+    process.exit(r.decision === 'block' ? 2 : 0)
+  }
   for (const m of r.messages || []) process.stderr.write(`[test-gate] ${m}\n`)
   for (const w of r.nsWarnings || []) {
     process.stderr.write(`[test-gate][namespace] ${w.msg}\n  → ${w.fix}\n`)

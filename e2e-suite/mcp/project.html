@@ -58,10 +58,21 @@
     <nav><button data-tab="overview">总览</button><button data-tab="settings">设置</button><button data-tab="history">运行记录</button></nav>
     <section id="overview">
       <article><small>最近运行</small><p id="result"></p><p class="muted" id="details"></p></article>
+      <p id="pending" role="status"></p>
+      <button id="resume" hidden>后台完整复验当前代码</button>
       <div class="row"><h2>当前策略</h2><button id="configure">调整设置</button></div>
       <p id="summary"></p>
       <p id="limits" class="muted"></p>
       <div class="actions row"><button class="primary" id="run">立即完整验证</button><button id="custom">只用一次</button></div>
+      <h2>修改前保护</h2>
+      <p id="protection"></p>
+      <details id="prepareOptions">
+        <summary>准备基线</summary>
+        <p class="muted">请在修改前使用。将对干净的 Git 提交运行完整的 Node 或 pytest 测试。</p>
+        <div class="actions row"><input id="requirement" maxlength="500" placeholder="要保护的行为（可选）" aria-label="要保护的行为">
+          <button id="prepare">运行并建立基线</button></div>
+      </details>
+      <details><summary>质量指标 · 最近 50 次运行</summary><div id="quality"></div></details>
     </section>
     <section id="settings" hidden>
       <div class="row"><label for="scope">应用范围</label><select id="scope">
@@ -104,7 +115,7 @@
       const timer = setTimeout(() => {
         requests.delete(id)
         reject(Error(needsApproval ? '等待超时，请刷新核对当前项目设置。' : '连接超时，请重新打开面板。'))
-      }, params.name === 'project_run' ? 1200000 : needsApproval ? 120000 : 7000)
+      }, ['project_run','baseline_prepare'].includes(params.name) ? 1200000 : needsApproval ? 120000 : 7000)
       requests.set(id, response => {
         clearTimeout(timer)
         if (response.error) reject(Error(response.error.message))
@@ -138,6 +149,7 @@
   const fields = {
     level:['自主等级', ['关闭','建议','自动测试','主动补测','自主修复','持续进化'].map((v,i)=>'L'+i+' · '+v)],
     mode:['运行模式', modes], profile:['检查强度', profiles],
+    testScope:['收工检查范围', {affected:'受影响范围优先',full:'完整入口'}],
     foregroundBudgetMs:['前台预算（秒）'], namespaceWarnings:['命名提醒', { true:'开启', false:'关闭' }],
   }
   let next, draftId, selectedTab = 'overview'
@@ -174,11 +186,16 @@
     return line
   }
   const reasons = {
+    'baseline-unknown':'缺少修改前证据', 'prepared-failures':'已记录修改前失败', 'coverage-reduced':'受保护用例减少',
+    'runner-changed':'测试入口已变化', 'clean-revision-required':'需要干净的 Git 提交', 'already-prepared':'已有基线',
+    'unrelated-baseline':'无法确认基线所属分支', 'incomplete-case-evidence':'用例标识不完整或重复',
+    'ambiguous-test-identity':'无法唯一识别用例', 'retry-pending':'待复验',
+    'unsupported-protection':'不支持采集基线', 'workspace-changed':'采集期间项目有改动',
     'green':'通过', 'subset-green':'选中用例通过', 'baseline-created':'首次登记失败',
     'known-failures':'已有失败', 'no-test-stack':'未检测到测试入口',
     'test-timeout':'超过测试预算', 'strict-failures':'严格检查失败',
     'tests-not-discovered':'缺少文件执行证据', 'no-tests-executed':'无用例执行',
-    'new-failures':'新增失败', 'retry-pending':'待复验', 'regression-after-green':'出现回归'
+    'new-failures':'新增失败', 'regression-after-green':'出现回归'
   }
   function outcome(r) { return decisions[r.decision] + ' · ' + results[r.testResult] }
   function info(r) {
@@ -265,6 +282,10 @@
     $('preview').textContent = changed.length ? '预计生效 · '+changed.join('，') : ''
   }
   function populate(value) {
+    if (current?.project.binding !== value.project?.binding) {
+      $('requirement').value = ''
+      $('prepareOptions').open = false
+    }
     current = value.project ? value : undefined
     $('console').hidden = !current
     $('title').textContent = current?.project.name || '项目测试'
@@ -280,6 +301,16 @@
     $('result').textContent = r ? outcome(r) : '暂无运行记录'
     $('result').classList.toggle('failed',r?.testResult==='failed')
     $('details').textContent = r ? info(r) : ''
+    const b = value.protection, q = value.quality, bg = value.background
+    $('pending').textContent = bg?.active ? '后台复验中，稍后刷新查看结果。' : bg?.error || (r?.pending ? '验证未完成' : '')
+    $('resume').hidden = !!bg?.active || !r?.pending || r.module !== '.' || r.trigger==='background' || !/(?:-timeout|^retry-pending)$/.test(r.reason)
+    $('protection').textContent = b ? [b.commit.slice(0,10), b.total+' 项', b.skipped+' 跳过', b.failing+' 项历史失败未确认恢复', b.requirement].filter(Boolean).join(' · ') : '尚未建立修改前基线'
+    $('prepareOptions').hidden = !!b || !['node-test','pytest'].includes(value.runner)
+    if (q) $('quality').replaceChildren(
+      stat('收工等待 P95', q.p95Ms==null ? '暂无数据' : q.p95Ms+' 毫秒 · '+q.stopSamples+' 次'),
+      stat('误拦 / 已复核', q.reviewed ? q.falseBlocks+' / '+q.reviewed+' · '+(100*q.falseBlockRate).toFixed(1)+'%' : '暂无数据'),
+      stat('未复核拦截', q.samples ? q.unreviewed : '暂无数据'),
+      stat('已报告漏测 / 假绿', q.missed+q.falseGreen ? q.missed+' / '+q.falseGreen : '暂无数据'))
     $('summary').textContent = ['请求 L'+v.level+' / 可用 L'+c.level, modes[v.mode],profiles[v.profile], v.foregroundBudgetMs/1000+' 秒', c.automatic?'收工自动检查':'手动检查'].join(' · ')
     $('limits').textContent = c.reasons.join('。')
     $('scope').querySelector('[value=session]').disabled = !value.sessionAvailable
@@ -307,9 +338,21 @@
         const run = await bound('run_detail',{id:r.id})
         const panel = $('detail')
         panel.replaceChildren(el('h2','运行详情'),el('p',info(run)),
-          stat('触发方式', {manual:'手动',stop:'收工',ci:'CI'}[run.trigger]),
+          stat('触发方式', {manual:'手动',stop:'收工',ci:'CI',prepare:'准备基线',background:'后台复验'}[run.trigger]),
           stat('耗时', (run.durationMs/1000).toFixed(2)+' 秒'), stat('模块',run.module))
         if (run.commit) panel.append(stat('运行前 HEAD',run.commit.slice(0,12)))
+        if (run.protection) {
+          panel.append(stat('保护基线',run.protection.commit.slice(0,12)))
+          if (run.protection.requirement) panel.append(stat('要保护的行为',run.protection.requirement))
+        }
+        if (run.schedule) panel.append(stat('选择依据',({
+          prepare:'采集修改前基线',strict:'严格全量',affected:'受影响目标',unmapped:'无法完整映射，检查全部',
+          'full-requested':'指定全量','shared-config':'配置或依赖变化','shared-code':'公共代码变化',
+          'large-change':'大范围改动','subset-fallback':'子集失败，回退全量'
+        })[run.schedule.reason] || run.schedule.reason))
+        if (run.repeatOf) panel.append(stat('重复问题',run.repeatOf))
+        if (run.parentRunId) panel.append(stat('复验来源',run.parentRunId))
+        for (const name of run.missingCases || []) panel.append(stat('缺少受保护用例',name))
         for (const [index,attempt] of run.attempts.entries()) {
           panel.append(el('h2',(attempt.stage==='build'?'构建':'测试')+' · '+(index+1)),
             stat('退出码',attempt.status ?? '未知'))
@@ -330,6 +373,23 @@
           files.append(el('summary','改动文件 · '+run.changedFiles.length))
           for (const file of run.changedFiles) files.append(el('p',file))
           panel.append(files)
+        }
+        const verdicts = { confirmed:'确认拦截', 'false-block':'误拦', missed:'漏测', 'false-green':'假绿' }
+        if (run.review) panel.append(stat('复核结果',verdicts[run.review.verdict]),el('p',run.review.note))
+        else {
+          const review = el('details'), verdict = el('select'), note = el('input'), submit = el('button','提交复核')
+          const options = run.decision==='block' ? ['confirmed','false-block'] : run.testResult==='passed' ? ['missed','false-green'] : ['missed']
+          verdict.append(new Option('选择结论',''),...options.map(k=>new Option(verdicts[k],k)))
+          note.maxLength = 500
+          note.placeholder = '备注（可选）'
+          review.append(el('summary','复核本次运行'),el('p','提交后将保留本次结论，不能重复修改。'),verdict,note,submit)
+          submit.onclick = () => perform(async()=>{
+            if (!verdict.value) return notify('请选择复核结论',true)
+            await bound('run_review',{id:r.id,verdict:verdict.value,note:note.value})
+            populate(await bound('project_overview',{}))
+            notify('复核已记录')
+          })
+          panel.append(review)
         }
         panel.scrollIntoView({block:'start'})
         panel.focus()
@@ -389,6 +449,17 @@
   }
   for (const button of document.querySelectorAll('[data-tab]')) button.onclick=()=>tab(button.dataset.tab)
   $('run').onclick=()=>run({})
+  $('prepare').onclick=()=>perform(async()=>{
+    const r = await bound('baseline_prepare',{requirement:$('requirement').value})
+    populate(await bound('project_overview',{}))
+    notify(r.messages?.join(' ') || reasons[r.reason] || outcome(r),r.decision!=='pass')
+  })
+  $('resume').onclick=()=>perform(async()=>{
+    await bound('project_resume',{id:current.lastRun.id})
+    $('resume').hidden=true
+    notify('')
+    $('pending').textContent='后台复验中，稍后刷新查看结果。'
+  })
   $('configure').onclick=()=>tab('settings')
   $('custom').onclick=()=>{ $('scope').value='once';editor();tab('settings') }
   $('more').onclick=()=>loadRecords(next)

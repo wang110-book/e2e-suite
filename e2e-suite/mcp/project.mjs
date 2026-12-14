@@ -2,8 +2,10 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
+import { Worker } from 'node:worker_threads'
 import { runGate, stateFor, detect } from '../lib/gate-core.mjs'
-import { capabilities, settingsFor, changeSettings, fields, hostSession, listRuns, runDetail } from '../lib/project-store.mjs'
+import { capabilities, settingsFor, changeSettings, fields, hostSession, listRuns, runDetail,
+  protectionFor, qualitySummary, reviewRun } from '../lib/project-store.mjs'
 
 export const resourceUri = 'ui://e2e-suite/project.html'
 export const mimeType = 'text/html;profile=mcp-app'
@@ -29,6 +31,13 @@ export const projectTools = [
     decision: { enum: ['pass', 'block', 'unevaluated'] }, sessionOnly: { type: 'boolean' } }, ['binding'], true),
   tool('run_detail', '查看运行时策略、失败用例和每次尝试的证据。', { binding, id: { type: 'string' } }, ['binding', 'id'], true),
   tool('project_run', '用户要求立即验证时运行完整测试入口。once 只覆盖本次运行。', { binding, once: object(fields) }, ['binding']),
+  tool('baseline_prepare', '改动前在干净的 Git 提交上运行完整 Node 或 pytest 测试，保存保护基线。已有基线不会被覆盖。',
+    { binding, requirement: { type: 'string', maxLength: 500 } }, ['binding']),
+  tool('run_review', '按用户明确反馈复核某次运行。拦截可标记确认或误拦，漏测和假绿按实际报告记录。',
+    { binding, id: { type: 'string' }, verdict: { enum: ['confirmed', 'false-block', 'missed', 'false-green'] },
+      note: { type: 'string', maxLength: 500 } }, ['binding', 'id', 'verdict']),
+  tool('project_resume', '用户要求时对最近超时或待复验的项目根目录在后台重新完整检查当前代码。结果另存，不替代原始证据。',
+    { binding, id: { type: 'string' } }, ['binding', 'id']),
   tool('project_settings', '兼容旧面板，仅保存自动修复偏好。', {
     binding, revision: { type: ['integer', 'string'] }, autoRepair: { type: 'boolean' },
   }, ['binding', 'revision', 'autoRepair']),
@@ -43,6 +52,28 @@ export function fromRoots(roots) {
 function legacy(root, file) {
   try { return JSON.parse(fs.readFileSync(path.join(stateFor(root).stateDir, file), 'utf8')) }
   catch { return null }
+}
+
+const background = new Map()
+function resume(root, session, id) {
+  const last = listRuns(root, { limit: 1 }).items[0]
+  if (!last || last.id !== id || last.module !== '.' || !last.pending || last.trigger === 'background' ||
+      !/(?:-timeout|^retry-pending)$/.test(last.reason)) throw Error('只能复验最近超时或待复验的项目根目录运行')
+  if (background.get(root)?.active) return background.get(root)
+  const job = { active: true, parentRunId: id }
+  const worker = new Worker(new URL('../lib/background.mjs', import.meta.url), {
+    workerData: { root, session, id }, execArgv: [] })
+  background.set(root, job)
+  worker.once('message', result => {
+    if (!result.runId) job.error = '后台验证未能生成记录：' + result.reason
+  })
+  worker.once('error', error => { job.error = error.message })
+  worker.once('exit', code => {
+    job.active = false
+    if (code && !job.error) job.error = '后台验证中断'
+    if (!job.error) background.delete(root)
+  })
+  return job
 }
 
 export function createProjectService(session = hostSession()) {
@@ -78,6 +109,9 @@ export function createProjectService(session = hostSession()) {
       return listRuns(root, { ...args, session: args.sessionOnly ? session : undefined })
     }
     if (name === 'run_detail') return runDetail(root, args.id)
+    if (name === 'run_review') return reviewRun(root, args.id, args.verdict, args.note)
+    if (name === 'project_resume') return resume(root, session, args.id)
+    if (name === 'baseline_prepare') return runGate(root, { prepare: true, session, requirement: args.requirement })
     if (name === 'project_run') return runGate(root, { force: true, full: true, session, once: args.once })
 
     let change
@@ -94,9 +128,14 @@ export function createProjectService(session = hostSession()) {
     config.capabilities = capabilities(config.values, !!runner)
     config.runner = runner
     if (name === 'settings_get') return { project, ...config, sessionAvailable: !!session }
-    const runs = listRuns(root)
+    const window = listRuns(root, { limit: 50 })
+    const runs = window.items.length > 10 ? listRuns(root) : window
+    const baseline = protectionFor(root)
+    const protection = baseline && { id: baseline.id, at: baseline.at, commit: baseline.commit, requirement: baseline.requirement,
+      total: baseline.total, failing: baseline.failing.length, skipped: baseline.skipped }
     const old = !config.changes.project.length && legacy(root, 'preview.json')
-    return { project, ...config, change, runs, sessionAvailable: !!session,
+    return { project, ...config, change, runs, sessionAvailable: !!session, quality: qualitySummary(window),
+      protection, background: background.get(root) || null,
       autoRepair: old?.autoRepair ?? config.values.autoRepair,
       lastRun: runs.items[0] || legacy(root, 'last-run.json'),
       message: change ? '设置已保存，下次调度生效。' : runs.unreadable ? '部分历史记录无法读取。' : '' }

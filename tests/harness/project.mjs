@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import * as CORE from '../../e2e-suite/lib/gate-core.mjs'
 import { after } from 'node:test'
+import { execFileSync } from 'node:child_process'
 
 // 各测试文件使用独立数据目录，子进程继承，避免读写真实用户设置。
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'suite-data-'))
@@ -23,4 +24,12 @@ export function cleanup(dir) {
   const st = CORE.stateFor(dir)
   try { fs.rmSync(st.stateDir, { recursive: true, force: true }) } catch {}
   try { fs.rmSync(dir, { recursive: true, force: true }) } catch {}
+}
+
+export function commitFixture(dir) {
+  const git = (...args) => execFileSync('git', args, { cwd: dir, windowsHide: true, encoding: 'utf8' }).trim()
+  if (!fs.existsSync(path.join(dir, '.git'))) git('init', '-q')
+  git('add', '.')
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'before')
+  return git('rev-parse', 'HEAD')
 }

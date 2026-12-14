@@ -122,11 +122,15 @@ test('TIA 子集为红且无完整基线时退回全量，不用子集结果立�
   try {
     CORE.markEdit(dir, 'src/a.py')
     const r = CORE.runGate(dir, { plan })
-    // 子集红但无基线 → 必须退回全量，基线必须覆盖 alpha + beta
-    assert.equal(r.reason, 'baseline-created')
+    // 修改后子集红仍须补跑全量。没有修改前记录，不能把 alpha + beta 当作原有失败。
+    assert.equal(r.reason, 'baseline-unknown')
+    assert.equal(r.decision, 'unevaluated')
+    assert.equal(r.scope, 'full')
+    assert.equal(r.schedule.reason, 'subset-fallback')
     assert.deepEqual([...r.failing].sort(), ['alpha fails', 'beta fails'], '基线必须来自全量跑测')
     const st = CORE.status(dir)
-    assert.equal(st.baseline.partial, false, '不得再建立 partial 基线')
+    assert.equal(st.baseline, null)
+    assert.deepEqual(st.dirty, ['src/a.py'])
   } finally { cleanup(dir) }
 })
 
@@ -146,11 +150,12 @@ test('连续两轮 TIA 命中不同模块，既有红不得被判成新增失败
     },
   })
   try {
-    CORE.markEdit(dir, 'src/a.py')
-    const r1 = CORE.runGate(dir, { plan })
+    const r1 = CORE.runGate(dir, { plan, force: true, full: true })
     assert.equal(r1.reason, 'baseline-created')
     assert.deepEqual([...r1.failing].sort(), ['alpha fails', 'beta fails'])
 
+    CORE.markEdit(dir, 'src/a.py')
+    assert.equal(CORE.runGate(dir, { plan }).reason, 'known-failures')
     CORE.markEdit(dir, 'src/b.py')
     const r2 = CORE.runGate(dir, { plan })
     assert.equal(r2.decision, 'pass', `既有红不得假回归打回：${r2.reason} ${JSON.stringify(r2.fresh || [])}`)
@@ -248,8 +253,12 @@ test('旧版签名基线遇到可解析子集红，必须使用全量补全', ()
     const plan = fakePlan({ testScript: red(['✕ old', '✕ other']), parse: parseCross,
       select: () => ({ args: ['-e', red(['✕ old'])] }) })
     const r = CORE.runGate(dir, { plan })
-    assert.equal(r.reason, 'baseline-completed')
+    assert.equal(r.reason, 'baseline-unknown')
     assert.equal(r.scope, 'full')
+    assert.deepEqual(r.failing, ['old', 'other'])
+    assert.deepEqual(CORE.status(dir).baseline.failing, [])
+    fs.unlinkSync(CORE.stateFor(dir).markerPath)
+    assert.equal(CORE.runGate(dir, { plan, force: true, full: true }).reason, 'baseline-completed')
     assert.deepEqual(CORE.status(dir).baseline.failing, ['old', 'other'])
   } finally { cleanup(dir) }
 })
