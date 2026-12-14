@@ -31,7 +31,7 @@
 
 protectedFiles 来自任务的冻结清单，涵盖起点测试、特征测试和已生成的补测。它和 protectedCases 分别表示文件保护和需保持通过的用例。历史失败文件仍冻结。不要在冻结文件末尾追加测试，改用独立文件。新增需求不自动扩大实现文件的修复范围。手工编写的测试仍须执行和核验。
 
-建任务前的 `task_assets` 返回 testFiles 和 recommendedTestFile。它们仅说明已有测试与可用路径。带任务 id 查询时查看 guidance，任务总览的 protectedFiles 也可用于侧栏展示。只读的 `task_get` 只传 binding 和 id，写操作另传最新 revision。
+建任务前的 `task_assets` 返回 testFiles 和 recommendedTestFile。它们仅说明已有测试与可用路径。省略 query 或传入空字符串、单行空白时，按默认上限列出未过滤结果。带任务 id 查询时查看 guidance，任务总览的 protectedFiles 也可用于侧栏展示。只读的 `task_get` 只传 binding 和 id，写操作另传最新 revision。
 
 若 canBackfill 为 false，先读取 reason。characterization-required 表示缺少原始保护，level-required 表示当前能力不支持自动模板，no-pure-method 表示没有适用的已声明方法。no-missing-check 表示没有仍需自动补测的条件，no-target 表示本轮没有可推荐路径。建议无法计算时返回 guidance-unavailable，保留任务和原始记录。候选名只做有限次尝试，不保证找到仓库中所有可能的空闲路径。
 

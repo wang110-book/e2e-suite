@@ -54,6 +54,15 @@ test('S1 标准 MCP 请求可重试并预览；旧模板纠错先红后绿、过
     return JSON.parse((await lines.next()).value).result
   }
   const {binding}=(await call('project_overview')).structuredContent.project
+  const unfiltered = (await call('task_assets',{binding})).structuredContent
+  for (const query of ['', '  ', '\t']) {
+    const listed = await call('task_assets',{binding,query})
+    assert.equal(listed.isError,false)
+    assert.deepEqual(listed.structuredContent,unfiltered)
+  }
+  for (const query of [false,'\n','x'.repeat(301)]) {
+    assert.equal((await call('task_assets',{binding,query})).isError,true)
+  }
   const started=(await call('task_start',{binding,...spec})).structuredContent
   const ref={binding,id:started.id,revision:started.revision}
   const excess=await call('task_get',ref)

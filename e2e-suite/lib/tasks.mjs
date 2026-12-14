@@ -501,7 +501,8 @@ export function callTask(root, session, name, args) {
   if (name === 'task_assets') {
     const assets = inventory(root)
     const { tests, methods } = assets
-    const query = (args.query == null ? '' : required(args.query)).toLowerCase()
+    const blank = typeof args.query === 'string' && /^[ \t]{0,300}$/.test(args.query)
+    const query = args.query == null || blank ? '' : required(args.query).toLowerCase()
     const match = value => JSON.stringify(value).toLowerCase().includes(query)
     const hints = task ? { id: task.id, revision: task.revision, guidance: currentGuidance(root, session, task, assets) }
       : projectHints(root, assets, detect(root, { allowEmpty: true })?.runner)
