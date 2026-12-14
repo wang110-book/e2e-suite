@@ -9,6 +9,7 @@
 //
 // Usage:
 //   node gate-cli.mjs run   [projectRoot]   # 完整判定（等价 MCP test_gate_run）
+//   node gate-cli.mjs prepare [projectRoot] [需求说明]   # 在干净的 Git 提交上采集完整基线
 //   node gate-cli.mjs status [projectRoot]  # 只读状态（等价 test_gate_status）
 //   node gate-cli.mjs reset  [projectRoot]  # 清基线（等价 test_gate_reset）
 //   projectRoot 省略 = 当前目录（向上锚定由 gate-core 处理）
@@ -20,17 +21,17 @@ import { findRoot, runGate, status, reset } from './gate-core.mjs'
 
 const args = process.argv.slice(2)
 const ci = args.includes('--ci') || /^(true|1)$/i.test(process.env.CI || '')
-const [cmd, argRoot] = args.filter(arg => arg !== '--ci')
+const [cmd, argRoot, requirement] = args.filter(arg => arg !== '--ci')
 const root = argRoot ? findRoot(argRoot) : findRoot(process.cwd())
 
-if (!root || !['run', 'status', 'reset'].includes(cmd)) {
-  console.error('usage: node gate-cli.mjs <run|status|reset> [projectRoot] [--ci]')
+if (!root || !['run', 'prepare', 'status', 'reset'].includes(cmd)) {
+  console.error('usage: node gate-cli.mjs <run|prepare|status|reset> [projectRoot] [--ci]')
   process.exit(2)
 }
 
 let out, code = 0
-if (cmd === 'run') {
-  const r = runGate(root, { force: true, full: true, ci })
+if (cmd === 'run' || cmd === 'prepare') {
+  const r = runGate(root, { force: true, full: true, ci, prepare: cmd === 'prepare', requirement })
   out = r
   code = r.decision === 'pass' ? 0 : r.decision === 'block' ? 1 : 3
 } else if (cmd === 'reset') {
@@ -39,7 +40,7 @@ if (cmd === 'run') {
   out = status(root)
 }
 console.log(JSON.stringify(out, null, 2))
-console.error(cmd === 'run'
+console.error(cmd === 'run' || cmd === 'prepare'
   ? `gate: ${out.decision} (${out.reason})`
   : `gate: ${cmd} done`)
 process.exit(code)

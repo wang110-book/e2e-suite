@@ -42,7 +42,7 @@ const TOOLS = [
   },
   {
     name: 'test_gate_reset',
-    description: '清除该项目门禁状态：基线、绿史、脏标记全部删除（回到"首红重新立基线"的宽容态）。仅当你确实想重新宽容存量红时用。',
+    description: '清除该项目的修改前保护基线、观察基线、绿史与脏标记。仅在用户明确要求重置时使用，不能用来消除回归。',
     inputSchema: { type: 'object', properties: { project_root: { type: 'string' } }, additionalProperties: false },
   },
   {

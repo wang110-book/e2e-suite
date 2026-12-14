@@ -5,13 +5,14 @@ import { createHash, randomUUID } from 'node:crypto'
 
 export const defaults = {
   level: 3, mode: 'automatic', profile: 'balanced', foregroundBudgetMs: 30000,
-  namespaceWarnings: true, autoRepair: false,
+  namespaceWarnings: true, autoRepair: false, testScope: 'affected',
 }
 
 export const fields = {
   level: { type: 'integer', minimum: 0, maximum: 5 },
   mode: { enum: ['assisted', 'automatic', 'autonomous'] },
   profile: { enum: ['light', 'balanced', 'strict'] },
+  testScope: { enum: ['affected', 'full'] },
   foregroundBudgetMs: { type: 'integer', minimum: 1, maximum: 1200000 },
   namespaceWarnings: { type: 'boolean' },
   autoRepair: { type: 'boolean' },
@@ -79,7 +80,7 @@ function sharedSettings(root) {
   const doc = read(file, undefined)
   if (doc === undefined) return {}
   if (doc?.schemaVersion !== 1) throw Error('项目共享配置 schemaVersion 必须为 1')
-  const groups = { autonomy: ['level', 'mode'], gate: ['profile', 'foregroundBudgetMs', 'namespaceWarnings'] }
+  const groups = { autonomy: ['level', 'mode'], gate: ['profile', 'foregroundBudgetMs', 'namespaceWarnings', 'testScope'] }
   const values = {}
   for (const [group, section] of Object.entries(doc)) {
     if (group === 'schemaVersion') continue
@@ -192,11 +193,42 @@ export function appendRun(root, session, run) {
   return record
 }
 
+// 预先采集的证据独立于临时门禁状态。重复准备必须显式重置，不能用新红覆盖旧基线。
+const protectionPath = root => path.join(projectDir(root), 'protection.json')
+export function protectionFor(root) {
+  const data = read(protectionPath(root), null)
+  if (data === null && !fs.existsSync(protectionPath(root))) return null
+  if (!data) throw Error('保护基线格式异常')
+  if (data.schemaVersion !== 1 || !/^[a-f0-9-]{36}$/.test(data.id) || !Array.isArray(data.cases) || !Array.isArray(data.failing) ||
+      !data.commit || !data.runner || !(data.total > 0)) throw Error('保护基线格式异常')
+  const recovered = new Set(list(path.join(projectDir(root), 'recovered', data.id), /^[a-f0-9]{64}$/))
+  return { ...data, failing: data.failing.filter(name => !recovered.has(digest(name))) }
+}
+
+export function publishProtection(root, data) {
+  publish(projectDir(root), 'protection.json', { ...data, schemaVersion: 1, id: randomUUID(), at: new Date().toISOString() })
+}
+
+export function recordRecoveries(root, protection, passed) {
+  const dir = path.join(projectDir(root), 'recovered', protection.id)
+  for (const name of protection.failing) {
+    if (!passed.has(name)) continue
+    try { publish(dir, digest(name), { at: new Date().toISOString() }) }
+    catch (e) { if (!fs.existsSync(path.join(dir, digest(name)))) throw e }
+  }
+}
+
+export function resetProtection(root) {
+  try { fs.unlinkSync(protectionPath(root)); return true }
+  catch (e) { if (e.code !== 'ENOENT') throw e; return false }
+}
+
 export function runDetail(root, id) {
   if (typeof id !== 'string' || !/^\d{13}-[0-9a-f-]{36}$/.test(id)) throw Error('运行 ID 无效')
   const record = read(path.join(projectDir(root), 'runs', id + '.json'))
   if (!record || record.id !== id) throw Error('当前项目中找不到这次运行')
-  return record
+  const review = read(path.join(projectDir(root), 'reviews', id + '.json'), null)
+  return review ? { ...record, review } : record
 }
 
 export function listRuns(root, { session, offset = 0, limit = 10, decision, module, from, until } = {}) {
@@ -222,7 +254,37 @@ export function listRuns(root, { session, offset = 0, limit = 10, decision, modu
     const atMs = Date.parse(record.at)
     if (atMs < from || atMs >= until) continue
     const { id, at, runner, reason, testResult, scope, durationMs } = record
-    items.push({ id, at, runner, reason, testResult, scope, durationMs, decision: record.decision, module: record.module })
+    items.push({ id, at, runner, reason, testResult, scope, durationMs, decision: record.decision, module: record.module,
+      pending: record.pending, trigger: record.trigger, issue: record.issue, review: record.review })
   }
   return { items, next: index < files.length ? index : null, unreadable }
+}
+
+export function reviewRun(root, id, verdict, note = '') {
+  const run = runDetail(root, id)
+  const allowed = run.decision === 'block' ? ['confirmed', 'false-block']
+    : run.testResult === 'passed' ? ['missed', 'false-green'] : ['missed']
+  if (!allowed.includes(verdict) || typeof note !== 'string' || note.length > 500) throw Error('复核结论或备注无效')
+  if (run.review) {
+    if (run.review.verdict === verdict && run.review.note === note) return run.review
+    throw Error('该次运行已有复核结论')
+  }
+  const review = { verdict, note, at: new Date().toISOString() }
+  publish(path.join(projectDir(root), 'reviews'), id + '.json', review)
+  return review
+}
+
+// 固定最近 50 次运行的窗口；分母只包含实际有复核结论的拦截。
+export function qualitySummary(page) {
+  const runs = page.items
+  const waits = runs.filter(r => r.trigger === 'stop' && Number.isFinite(r.durationMs))
+    .map(r => r.durationMs).sort((a, b) => a - b)
+  const blocks = runs.filter(r => r.decision === 'block')
+  const reviewed = blocks.filter(r => r.review)
+  const count = verdict => runs.filter(r => r.review?.verdict === verdict).length
+  return { samples: runs.length, unreadable: page.unreadable, stopSamples: waits.length,
+    p95Ms: waits[Math.ceil(waits.length * 0.95) - 1] ?? null,
+    reviewed: reviewed.length, unreviewed: blocks.length - reviewed.length,
+    falseBlocks: count('false-block'), falseBlockRate: reviewed.length ? count('false-block') / reviewed.length : null,
+    missed: count('missed'), falseGreen: count('false-green') }
 }
