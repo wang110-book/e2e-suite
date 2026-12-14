@@ -2,58 +2,37 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
-import { stateFor } from '../lib/gate-core.mjs'
+import { runGate, stateFor, detect } from '../lib/gate-core.mjs'
+import { capabilities, settingsFor, changeSettings, fields, hostSession, listRuns, runDetail } from '../lib/project-store.mjs'
 
 export const resourceUri = 'ui://e2e-suite/project.html'
 export const mimeType = 'text/html;profile=mcp-app'
-const binding = { type: 'string', description: '从 project_overview 取得的当前工作区绑定' }
+const binding = { type: 'string', description: '从 project_overview 获取的工作区绑定' }
+const scope = { enum: ['project', 'global', 'session'], default: 'project' }
+const write = { binding, scope, revision: { type: 'string' }, operationId: { type: 'string' } }
+const patchFields = Object.fromEntries(Object.entries(fields).map(([k, spec]) => [k, { anyOf: [spec, { type: 'null' }] }]))
+const object = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false })
+function tool(name, description, properties, required, readOnly = false) {
+  return { name, description, inputSchema: object(properties, required), annotations: { readOnlyHint: readOnly } }
+}
+
 export const projectTools = [
-  {
-    name: 'project_overview',
-    description: '打开当前项目的测试控制台，查看最近运行和自动修复偏好（预览）。多根时按返回的 binding 选择项目。只读。',
-    inputSchema: { type: 'object', properties: { binding }, additionalProperties: false },
-    annotations: { readOnlyHint: true },
-    _meta: { ui: { resourceUri, surface: 'project', visibility: ['model', 'app'] } },
-  },
-  {
-    name: 'project_settings',
-    description: '仅在用户要求时修改当前项目的自动修复预览偏好。仅保存在本机临时目录，不会启动或执行修复。',
-    inputSchema: {
-      type: 'object', additionalProperties: false, required: ['binding', 'revision', 'autoRepair'],
-      properties: { binding, revision: { type: 'integer', minimum: 0 }, autoRepair: { type: 'boolean' } },
-    },
-  },
+  { ...tool('project_overview', '打开项目控制台。读取配置、生效来源、可用能力和最近运行，多根时按 binding 选择。', { binding }, [], true),
+    _meta: { ui: { resourceUri, surface: 'project', visibility: ['model', 'app'] } } },
+  tool('settings_get', '只读配置、版本号、作用域和近期变更。', { binding }, ['binding'], true),
+  tool('settings_update', '按用户要求更新指定作用域。默认当前项目，字段为 null 时恢复继承。操作 ID 在重试时复用。',
+    { ...write, patch: object(patchFields) }, ['binding', 'revision', 'operationId', 'patch']),
+  tool('settings_revert', '撤销该作用域最近一次设置变更，传入其 id。', { ...write, changeId: { type: 'string' } },
+    ['binding', 'revision', 'operationId', 'changeId']),
+  tool('runs_list', '按当前项目分页读取运行记录。', { binding, offset: { type: 'integer' }, limit: { type: 'integer' },
+    module: { type: 'string' }, from: { type: 'integer' }, until: { type: 'integer' },
+    decision: { enum: ['pass', 'block', 'unevaluated'] }, sessionOnly: { type: 'boolean' } }, ['binding'], true),
+  tool('run_detail', '查看运行时策略、失败用例和每次尝试的证据。', { binding, id: { type: 'string' } }, ['binding', 'id'], true),
+  tool('project_run', '用户要求立即验证时运行完整测试入口。once 只覆盖本次运行。', { binding, once: object(fields) }, ['binding']),
+  tool('project_settings', '兼容旧面板，仅保存自动修复偏好。', {
+    binding, revision: { type: ['integer', 'string'] }, autoRepair: { type: 'boolean' },
+  }, ['binding', 'revision', 'autoRepair']),
 ]
-
-function readJson(file, fallback) {
-  try { return JSON.parse(fs.readFileSync(file, 'utf8')) }
-  catch (e) { if (e.code === 'ENOENT') return fallback; throw e }
-}
-
-function readPreference(st) {
-  const value = readJson(path.join(st.stateDir, 'preview.json'), { revision: 0, autoRepair: false })
-  if (!Number.isSafeInteger(value.revision) || typeof value.autoRepair !== 'boolean') throw Error('预览配置损坏')
-  return value
-}
-
-// 各宿主进程共享同一项目的预览值，锁内重新校验版本，旧面板不能覆盖新值。
-function save(st, { revision, autoRepair }) {
-  if (!Number.isSafeInteger(revision) || typeof autoRepair !== 'boolean') throw Error('缺少配置版本或布尔值')
-  fs.mkdirSync(st.stateDir, { recursive: true })
-  const file = path.join(st.stateDir, 'preview.json')
-  const lock = file + '.lock'
-  const fd = fs.openSync(lock, 'wx')
-  try {
-    if (readPreference(st).revision !== revision) throw Error('设置已变化，请刷新后重试')
-    const updated = { autoRepair, revision: revision + 1 }
-    fs.writeFileSync(file + '.tmp', JSON.stringify(updated))
-    fs.renameSync(file + '.tmp', file)
-    return updated
-  } finally {
-    fs.closeSync(fd)
-    fs.unlinkSync(lock)
-  }
-}
 
 export function fromRoots(roots) {
   return roots.flatMap(root => {
@@ -61,7 +40,12 @@ export function fromRoots(roots) {
   })
 }
 
-export function createProjectService() {
+function legacy(root, file) {
+  try { return JSON.parse(fs.readFileSync(path.join(stateFor(root).stateDir, file), 'utf8')) }
+  catch { return null }
+}
+
+export function createProjectService(session = hostSession()) {
   let projects = []
   function bind(paths) {
     const roots = new Set()
@@ -69,27 +53,53 @@ export function createProjectService() {
       if (!p || !path.isAbsolute(p)) continue
       try {
         if (fs.statSync(p).isDirectory()) roots.add(fs.realpathSync.native(p))
-      } catch { /* 缺失的根不允许作为写入目标 */ }
+      } catch { /* 仅绑定可用的本地根 */ }
     }
     projects = [...roots].map(root => ({ root, name: path.basename(root) || root, binding: randomUUID() }))
   }
+
   function call(name, args = {}) {
-    const write = name === 'project_settings'
-    const keys = write ? ['binding', 'revision', 'autoRepair'] : ['binding']
-    if (Object.keys(args).some(key => !keys.includes(key))) throw Error('只能使用宿主提供的工作区绑定')
+    const schema = projectTools.find(t => t.name === name)?.inputSchema
+    if (!schema || Object.keys(args).some(k => !Object.hasOwn(schema.properties, k))) throw Error('只能使用宿主提供的工作区绑定与声明的字段')
+    const missing = schema.required.find(k => args[k] === undefined)
+    if (missing) throw Error('缺少参数 ' + missing)
     const project = projects.find(p => p.binding === args.binding)
-      || (!write && args.binding === undefined && projects.length === 1 ? projects[0] : null)
+      || (name === 'project_overview' && args.binding === undefined && projects.length === 1 ? projects[0] : null)
     if (!project) {
-      if (write || args.binding !== undefined) throw Error('工作区绑定已失效，请重新打开控制台')
+      if (name !== 'project_overview' || args.binding !== undefined) throw Error('工作区绑定已失效，请重新打开控制台')
       return { projects, message: projects.length ? '请选择当前项目' : '尚未绑定本地项目，已禁用写入' }
     }
-    if (fs.realpathSync.native(project.root) !== project.root) throw Error('项目路径已变化')
-    const st = stateFor(project.root)
-    let lastRun = null
-    try { lastRun = readJson(st.lastRunPath, null) } catch { /* 并发更新或旧记录损坏时，仍可访问配置 */ }
-    const preferences = write ? save(st, args) : readPreference(st)
-    return { project, ...preferences, lastRun, preview: true,
-      message: (write ? '已保存到本项目的临时预览配置。' : '') + '自动修复尚未接入，不会修改代码。' }
+    const { root } = project
+    if (fs.realpathSync.native(root) !== root) throw Error('项目路径已变化')
+    if (name === 'runs_list') {
+      if (args.sessionOnly !== undefined && typeof args.sessionOnly !== 'boolean') throw Error('sessionOnly 必须是布尔值')
+      if (args.decision !== undefined && !['pass', 'block', 'unevaluated'].includes(args.decision)) throw Error('未知判定')
+      if (args.sessionOnly && !session) throw Error('当前宿主未提供会话标识')
+      return listRuns(root, { ...args, session: args.sessionOnly ? session : undefined })
+    }
+    if (name === 'run_detail') return runDetail(root, args.id)
+    if (name === 'project_run') return runGate(root, { force: true, full: true, session, once: args.once })
+
+    let change
+    if (name === 'settings_update' || name === 'settings_revert') change = changeSettings(root, session, args)
+    if (name === 'project_settings') {
+      const config = settingsFor(root, session)
+      const old = legacy(root, 'preview.json')
+      const oldVersion = !config.changes.project.length && args.revision === (old?.revision ?? 0)
+      change = changeSettings(root, session, { revision: oldVersion ? config.revision : args.revision,
+        operationId: randomUUID(), patch: { autoRepair: args.autoRepair } })
+    }
+    const config = settingsFor(root, session, {}, true)
+    const runner = detect(root)?.runner || null
+    config.capabilities = capabilities(config.values, !!runner)
+    config.runner = runner
+    if (name === 'settings_get') return { project, ...config, sessionAvailable: !!session }
+    const runs = listRuns(root)
+    const old = !config.changes.project.length && legacy(root, 'preview.json')
+    return { project, ...config, change, runs, sessionAvailable: !!session,
+      autoRepair: old?.autoRepair ?? config.values.autoRepair,
+      lastRun: runs.items[0] || legacy(root, 'last-run.json'),
+      message: change ? '设置已保存，下次调度生效。' : runs.unreadable ? '部分历史记录无法读取。' : '' }
   }
   return { bind, call }
 }

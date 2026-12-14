@@ -60,7 +60,13 @@ const TOOLS = [
 ]
 
 function resolveRoot(args) {
-  return findRoot(args?.project_root || process.env.ZCODE_PROJECT_DIR || process.env.CLAUDE_PROJECT_DIR || process.cwd())
+  if (args?.project_root) return findRoot(args.project_root)
+  if (useRoots) {
+    const { project } = projects.call('project_overview')
+    if (!project) throw Error('请先选择工作区，并指定 project_root')
+    return project.root
+  }
+  return envRoot || findRoot(process.cwd())
 }
 
 function callTool(name, args) {
