@@ -56,6 +56,18 @@ test('S1 标准 MCP 请求可重试并预览；旧模板纠错先红后绿、过
   const {binding}=(await call('project_overview')).structuredContent.project
   const started=(await call('task_start',{binding,...spec})).structuredContent
   const ref={binding,id:started.id,revision:started.revision}
+  const excess=await call('task_get',ref)
+  assert.equal(excess.structuredContent.code,'unexpected-fields')
+  assert.deepEqual(excess.structuredContent.recovery.allowed,['binding','id'])
+  assert.equal((await call('task_get',{binding,id:ref.id})).structuredContent.revision,ref.revision)
+  const badMethod=await call('task_backfill',{...ref,...example,method:'quote'})
+  assert.equal(badMethod.isError,true)
+  assert.deepEqual(badMethod.structuredContent.recovery.methodIds,[example.method])
+  assert.match(badMethod.content[0].text,/task_get/)
+  assert.match(badMethod.content[0].text,/cart\.mjs#quote/)
+  const fresh=(await call('task_assets',{binding,id:ref.id})).structuredContent
+  assert.equal(fresh.revision,ref.revision)
+  assert.deepEqual(fresh.guidance,started.guidance)
   const rejected=await call('task_backfill',{...ref,...example})
   assert.equal(rejected.isError,true)
   assert.equal(rejected.structuredContent.retryable,true)

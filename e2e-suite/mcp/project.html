@@ -323,6 +323,12 @@
     list.append(el('summary','原有保护 · '+task.protectedCases.length+' 项'))
     for (const name of task.protectedCases) list.append(el('p',name))
     view.append(list)
+    if (task.protectedFiles?.length) {
+      const files = el('details')
+      files.append(el('summary','冻结文件 · '+task.protectedFiles.length+' 个'))
+      for (const file of task.protectedFiles) files.append(el('p',file))
+      view.append(files,el('small','请将新增用例放到独立文件，勿向冻结文件追加或覆盖。'))
+    }
     view.append(stat('任务起点',task.commit.slice(0,12)))
     if (task.files.length) view.append(stat('允许修复',task.files.join('、')))
     for (const m of task.methods) {

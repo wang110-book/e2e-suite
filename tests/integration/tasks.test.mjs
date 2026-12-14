@@ -29,12 +29,86 @@ function fixture(t, policy = {}) {
   const write = (value, file = 'price.mjs') => fs.writeFileSync(path.join(root, file), value)
   let task
   const step = (name, args) => {
+    if (name === 'get') return call('task_get', { id: task.id })
     const ref = task ? { id: task.id, revision: task.revision } : {}
     task = call('task_' + name, { ...ref, ...args })
     return task
   }
   return { root, call, write, step, update }
 }
+
+test('S3/S4/S8 依据建议调整方法、目标文件和验收条件，拒绝不写文件或增加版本', t => {
+  const {root,call,step,write}=fixture(t)
+  const found=call('task_assets',{query:'total'})
+  assert.deepEqual(found.testFiles,['tests/old.test.mjs'])
+  assert.equal(found.recommendedTestFile,'tests/example.test.mjs')
+  assert.throws(()=>step('start',{...spec,methods:[{...method,id:'price.mjs#future'}]}),
+    e=>e.details.code==='unknown-method' && e.details.recovery.tool==='task_assets')
+  assert.equal(call('project_overview').task,null)
+  const start=step('start',{...spec,checks:[...spec.checks,{test:'regular',behavior:'保留原价'}]})
+  const g=start.guidance
+  assert.deepEqual(g.protectedFiles,found.testFiles)
+  assert.equal(g.canBackfill,true)
+  assert.deepEqual(g.eligibleChecks,['bulk'])
+  assert.deepEqual(g.methodIds,[method.id])
+  assert.deepEqual(g.recommendations,[{test:'bulk',file:'tests/bulk.test.mjs'}])
+  assert.deepEqual(call('task_assets',{id:start.id,query:'missing'}).guidance,g)
+  assert.throws(()=>step('backfill',{...example,method:'total'}),
+    e=>e.details.recovery.methodIds[0]===method.id)
+  assert.throws(()=>step('backfill',{...example,file:'price.mjs'}),
+    e=>e.details.recovery.file==='tests/bulk.test.mjs')
+  for(const test of ['regular','unknown']) {
+    assert.throws(()=>step('backfill',{...example,test}),
+      e=>e.details.code==='ineligible-check' && e.details.recovery.eligibleChecks.join()==='bulk')
+  }
+  assert.equal(step('get').revision,start.revision)
+  assert.equal(fs.readFileSync(path.join(root,'price.mjs'),'utf8'),source)
+  assert.deepEqual(fs.readdirSync(path.join(root,'tests')),['old.test.mjs'])
+  const added=step('backfill',{...g.recommendations[0],method:g.methodIds[0],args:[3],expected:75})
+  assert.equal(added.guidance.canBackfill,false)
+  assert.deepEqual(added.guidance.protectedFiles,['tests/old.test.mjs','tests/bulk.test.mjs'])
+  write(source.replace('qty * 30',green))
+  assert.equal(step('verify').state,'verified')
+})
+
+test('忽略规则、文件抢占、手写同名测试和权限降级都会更新提示，旧建议不能越权', t => {
+  const {root,step,write,update}=fixture(t)
+  write('tests/bulk.test.mjs\n','.gitignore')
+  commitFixture(root)
+  const task=step('start',spec)
+  const target=task.guidance.recommendations[0].file
+  assert.equal(target,'tests/bulk-2.test.mjs')
+  assert.throws(()=>step('backfill',{...example,file:'tests/bulk.test.mjs'}),/忽略文件/)
+  write('// 占用',target)
+  assert.throws(()=>step('backfill',{...example,file:target}),
+    e=>e.details.recovery.file==='tests/bulk-3.test.mjs')
+  assert.equal(fs.readFileSync(path.join(root,target),'utf8'),'// 占用')
+  update({level:2})
+  assert.equal(step('get').guidance.reason,'level-required')
+  assert.throws(()=>step('backfill',example),e=>e.details.retryable===false && e.details.recovery.action==='stop-writing')
+  update({level:4})
+  write(original.replace('regular','bulk'),'tests/manual.test.mjs')
+  assert.equal(step('get').guidance.canBackfill,false)
+  assert.throws(()=>step('backfill',example),/已有同名/)
+  assert.equal(step('get').revision,task.revision)
+})
+
+test('S5 旧文件追加仍会拦截，读取任务保留差异和预算，不自动还原', t => {
+  const {root,step,write}=fixture(t)
+  const task=step('start',spec)
+  const contents=original+"test('extra',()=>{})"
+  write(contents,'tests/old.test.mjs')
+  assert.throws(()=>step('verify'),e=>e.details.code==='protected-file-changed' &&
+    e.details.recovery.file==='tests/old.test.mjs' && !e.details.retryable)
+  const current=step('get')
+  assert.equal(current.revision,task.revision)
+  assert.equal(current.used,0)
+  assert.equal(current.guidance.canBackfill,false)
+  assert.equal(current.guidance.reason,'protected-file-changed')
+  assert.deepEqual(current.guidance.protectedFiles,['tests/old.test.mjs'])
+  assert.deepEqual(current.guidance.recommendations,[])
+  assert.equal(fs.readFileSync(path.join(root,'tests/old.test.mjs'),'utf8'),contents)
+})
 
 test('两个功能共用计价方法，补测通过但原价回归，限定补丁后两者通过且旧断言不变', t => {
   const { root, call, write, step } = fixture(t)
@@ -86,6 +160,8 @@ test('L3 补测受限，未执行的验收项、缺失清理证据与被改动�
   const start = step('start', { ...spec, checks: [...spec.checks,{behavior:'清理缓存',test:'cache cleared'}],
     methods: [{ ...method, sideEffects: '写入缓存', cleanup: 'cache cleared', cleanupNote:'退出进程释放缓存' }] })
   assert.equal(start.level, 3)
+  assert.equal(start.guidance.reason,'no-pure-method')
+  assert.deepEqual(start.guidance.methodIds,[])
   assert.equal(call('project_overview').capabilities.autoRepair, false)
   assert.throws(() => step('backfill', example), /副作用/)
   const pending = step('verify')
@@ -108,6 +184,7 @@ test('连续两次无改善停止，预算耗尽不能通过多次验证重置',
   const b = step('repair', { ...fix, before: '25 + 0', after: '25 - 0' })
   assert.equal(b.reason, 'no-improvement')
   assert.equal(b.attempts, 2)
+  assert.throws(() => step('repair', fix), e=>!e.details.retryable && e.details.recovery.action==='stop-writing')
   assert.throws(() => step('repair', fix), /预算/)
   assert.equal(step('verify').reason, 'no-improvement')
 })
@@ -153,6 +230,7 @@ test('修复前复核源文件和最新配置，次数封顶，跨会话与跨�
   other.bind([root])
   const { binding } = other.call('project_overview').project
   assert.throws(() => other.call('task_get', { binding, id: task.id }), /会话/)
+  assert.throws(() => other.call('task_assets', { binding, id: task.id }), /会话/)
   assert.throws(() => fixture(t).call('task_get', { id: task.id }))
   step('backfill', example)
   write(source.replace('qty * 30', 'qty * 25'))
@@ -162,6 +240,8 @@ test('修复前复核源文件和最新配置，次数封顶，跨会话与跨�
   update({ taskRepair: true, repairLimit: 5 })
   write(source)
   assert.throws(() => step('repair', fix), /源码已变化/)
+  assert.throws(() => step('repair', fix), e=>e.details.recovery.tool==='task_verify' && e.details.retryable)
+  assert.equal(step('get').used,0)
   write(source.replace('qty * 30', 'qty * 25'))
   assert.equal(step('repair', { ...fix, after: 'qty * 25 + 0' }).reason, 'budget-exhausted')
   assert.throws(() => step('repair', fix), /预算/)

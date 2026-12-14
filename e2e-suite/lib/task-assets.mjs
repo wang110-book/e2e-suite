@@ -14,6 +14,21 @@ export function git(root, ...args) {
     encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
 }
 
+// 一次检查整批路径。退出码 1 表示没有匹配的忽略规则。
+export function ignoredFiles(root, paths) {
+  if (!paths.length) return new Set()
+  try {
+    const out = execFileSync('git', ['check-ignore', '-z', '--stdin'], {
+      cwd: root, windowsHide: true, timeout: 8000, encoding: 'utf8', stdio: 'pipe',
+      input: paths.join('\0') + '\0'
+    })
+    return new Set(out.split('\0').filter(Boolean))
+  } catch (e) {
+    if (e.status === 1) return new Set()
+    throw e
+  }
+}
+
 // 所有写入限定在项目真实目录内，不跟随链接，不原地改写硬链接。
 export function localFile(root, file, create = false) {
   if (typeof file !== 'string' || !source.test(file) || /[\\:\0\r\n]/.test(file) ||
@@ -75,10 +90,24 @@ export function inventory(root) {
   return { tests, methods, hashes }
 }
 
+export function newTestFile(root, file) {
+  return isTest(file) && /^(?:tests?|spec|__tests__)\//.test(file) && !fs.existsSync(localFile(root, file, true))
+}
+
+export function templateMethod(runner, entry) {
+  return runner === 'node-test' ? /\.[cm]?js$/.test(entry.file)
+    : runner === 'pytest' && /^(?:[a-zA-Z_]\w*\/)*[a-zA-Z_]\w*\.py$/.test(entry.file)
+}
+
+export function templateFile(runner, file, test) {
+  if (runner === 'node-test') return file.endsWith('.test.mjs')
+  return runner === 'pytest' && file.endsWith('.py') && test.startsWith(file + '::') &&
+    /^test_\w+$/.test(test.slice(file.length + 2))
+}
+
 export function generateCase(root, runner, assets, check, example) {
   const { file, method } = example
-  const target = localFile(root, file, true)
-  if (!isTest(file) || fs.existsSync(target) || !/^(?:tests?|spec|__tests__)\//.test(file)) throw Error('仅可新增测试目录内的用例文件')
+  if (!newTestFile(root, file)) throw Error('仅可新增测试目录内的用例文件')
   const entry = assets.methods.find(m => m.id === method)
   if (!entry || !symbol.test(entry.name)) throw Error('方法不在当前索引中')
   if (assets.tests.some(t => t.names.includes(check.test))) throw Error('已有同名用例，请先复用')
@@ -106,7 +135,10 @@ export function readExample(content) {
 
 function render(runner, entry, test, file, args, expected) {
   const literal = value => JSON.stringify(JSON.stringify(value))
-  if (runner === 'node-test' && file.endsWith('.test.mjs') && /\.[cm]?js$/.test(entry.file)) {
+  if (!templateMethod(runner, entry) || !templateFile(runner, file, test)) {
+    throw Error('自动模板支持 Node 的 .test.mjs 或 pytest 文件::test_函数')
+  }
+  if (runner === 'node-test') {
     const rel = path.posix.relative(path.posix.dirname(file), entry.file)
     return [
       "import test from 'node:test'", "import assert from 'node:assert/strict'",
@@ -117,13 +149,9 @@ function render(runner, entry, test, file, args, expected) {
     ].join('\n')
   }
   const name = test.slice(file.length + 2)
-  if (runner === 'pytest' && file.endsWith('.py') && test === file + '::' + name && /^test_\w+$/.test(name)
-      && /^(?:[a-zA-Z_]\w*\/)*[a-zA-Z_]\w*\.py$/.test(entry.file)) {
-    return [
-      'import json', 'from ' + entry.file.slice(0, -3).replaceAll('/', '.') + ' import ' + entry.name + ' as subject',
-      '', '', 'def ' + name + '():', '    actual = subject(*json.loads(' + literal(args) + '))',
-      '    assert actual == json.loads(' + literal(expected) + ')', '',
-    ].join('\n')
-  }
-  throw Error('自动模板支持 Node 的 .test.mjs 或 pytest 文件::test_函数')
+  return [
+    'import json', 'from ' + entry.file.slice(0, -3).replaceAll('/', '.') + ' import ' + entry.name + ' as subject',
+    '', '', 'def ' + name + '():', '    actual = subject(*json.loads(' + literal(args) + '))',
+    '    assert actual == json.loads(' + literal(expected) + ')', '',
+  ].join('\n')
 }

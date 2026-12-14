@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { Worker } from 'node:worker_threads'
 import { callTask, recentTask } from '../lib/tasks.mjs'
 import { runGate, stateFor, detect } from '../lib/gate-core.mjs'
+import { refuse } from '../lib/task-guidance.mjs'
 import { capabilities, settingsFor, changeSettings, fields, hostSession, listRuns, runDetail,
   protectionFor, qualitySummary, reviewRun } from '../lib/project-store.mjs'
 
@@ -30,15 +31,17 @@ const method = object({ id: text, purpose: text, output: text, sideEffects: { an
   cleanup: { type: 'string', description: '清理用例的准确 ID，必须已存在或在 checks 中声明' }, cleanupNote: text },
   ['id', 'purpose', 'output', 'sideEffects'])
 export const projectTools = [
-  tool('task_assets', '查找项目测试和可复用函数，query 可填符号或文件名。调用方为静态候选。', { binding, query: text }, ['binding'], true),
+  tool('task_assets', '查找完整方法 ID、测试文件和推荐新文件路径。query 可填符号或文件名。带任务 id 可查 guidance 及冻结文件。调用方为静态候选。', { binding, query: text, id: text }, ['binding'], true),
   tool('task_start', '改动前建立任务。先查 task_assets。checks 填行为和用例名，files 仅列获准修复的实现。会完整验证。空项目先加特征测试并调用 task_characterize。',
     { binding, title: text, files: strings, checks: { type: 'array', items: check }, methods: { type: 'array', items: method } },
     ['binding', 'title', 'files', 'checks']),
-  tool('task_get', '读取需求状态、保护用例、方法、修复预算和历史运行 ID。', { binding, id: text }, ['binding', 'id'], true),
+  tool('task_get', '读取最新版本、需求、保护、预算和历史。guidance 给出冻结文件、纯函数 ID、可补条件和新测试文件建议。', { binding, id: text }, ['binding', 'id'], true),
   tool('task_characterize', '仅用于零测试受限任务。在未改动的旧实现上执行新写的特征测试。全部通过后保护这些用例，不得把新需求当作历史行为。',
     taskRef, ['binding','id','revision']),
   tool('task_backfill', 'L3 补测。args 中直接传入原生数组、对象等，禁止逐项 JSON.stringify。previewOnly 可预览。遇到 ambiguous-json 按路径重发，确认字面字符串用 literalStrings。',
-    { ...taskRef, test: text, file: text, method: text, args: { type: 'array', items: {} }, expected: {},
+    { ...taskRef, test: { ...text, description: 'guidance.eligibleChecks 中的用例 ID' },
+      file: { ...text, description: '对应 recommendation 的新测试文件路径，禁止追加到旧文件或填实现文件' },
+      method: { ...text, description: 'guidance.methodIds 中的完整 文件#符号' }, args: { type: 'array', items: {} }, expected: {},
       previewOnly: { type: 'boolean' }, ...exampleTypes },
     ['binding', 'id', 'revision', 'test', 'file', 'method', 'args', 'expected']),
   tool('task_correct_test', 'L3 仅纠正本任务尚未通过的生成用例。decode 指定重复编码的参数位置，例如 ["/args/0"]。保持断言和预期不变，自动严格复验。',
@@ -121,8 +124,15 @@ export function createProjectService(session = hostSession()) {
 
   function call(name, args = {}) {
     const schema = projectTools.find(t => t.name === name)?.inputSchema
-    if (!schema || Object.keys(args).some(k => !Object.hasOwn(schema.properties, k))) throw Error('只能使用宿主提供的工作区绑定与声明的字段')
+    if (!schema) throw Error('只能使用宿主提供的工作区绑定与声明的字段')
+    if (Object.keys(args).some(k => !Object.hasOwn(schema.properties, k))) {
+      if (name.startsWith('task_')) refuse('unexpected-fields', '只能使用宿主提供的工作区绑定与声明的字段。请对照工具参数表重新提交。',
+        'review-fields', name, { allowed: Object.keys(schema.properties) })
+      throw Error('只能使用宿主提供的工作区绑定与声明的字段')
+    }
     const missing = schema.required.find(k => args[k] === undefined)
+    if (missing && name.startsWith('task_')) refuse('missing-field', '缺少参数 ' + missing,
+      'review-fields', name, { required: schema.required })
     if (missing) throw Error('缺少参数 ' + missing)
     const project = projects.find(p => p.binding === args.binding)
       || (name === 'project_overview' && args.binding === undefined && projects.length === 1 ? projects[0] : null)

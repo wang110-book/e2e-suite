@@ -5,7 +5,7 @@ const pointer = key => key.replaceAll('~', '~0').replaceAll('/', '~1')
 
 function retry(code, message, issues = []) {
   const error = new Error(message)
-  error.details = { code, retryable: true, issues }
+  error.details = { code, retryable: true, issues, recovery: { action: 'review-example', tool: 'task_get' } }
   throw error
 }
 
