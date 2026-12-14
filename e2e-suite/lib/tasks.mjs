@@ -147,7 +147,7 @@ function start(root, session, args) {
         recovery: { action: 'review-cleanup', tool: 'task_assets' } }
       throw error
     }
-    const identity = found || { id:item.id, file, name, planned:true, status:'planned' }
+    const identity = found || { id:item.id, file, name, callers:[], planned:true, status:'planned' }
     return { ...identity, purpose: required(item.purpose), output: required(item.output),
       sideEffects: item.sideEffects === false ? false : required(item.sideEffects), cleanup,
       cleanupNote: item.cleanupNote == null ? null : required(item.cleanupNote, 500) }
@@ -310,7 +310,9 @@ function verify(root, session, task, edit, correction) {
     const entry = assets.methods.find(a => a.id === m.id)
     if (m.planned) {
       m.status = entry ? 'implemented' : 'planned'
+      m.callers = entry?.callers || []
       delete m.verifiedRun
+      delete m.digest
     }
     return !entry?.callers.some(f => exercised.has(f))
   })

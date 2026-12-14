@@ -333,7 +333,7 @@
     view.append(stat('任务起点',task.commit.slice(0,12)))
     if (task.files.length) view.append(stat('允许修复',task.files.join('、')))
     for (const m of task.methods) {
-      view.append(stat(m.id,m.purpose),el('small','调用方候选 · '+(m.callers.join('、')||'未识别')))
+      view.append(stat(m.id,m.purpose),el('small','调用方候选 · '+(m.callers?.join('、')||'未识别')))
       if (m.planned) view.append(stat('新增方法',({planned:'计划中',implemented:'已实现，待验证',verified:'已验证'})[m.status]))
       if (m.cleanup) view.append(stat('清理验证 · '+labels[m.cleanupStatus||'pending'],m.cleanup))
       if (m.cleanupNote) view.append(el('small',m.cleanupNote))

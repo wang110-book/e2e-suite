@@ -8,6 +8,27 @@ import { cleanup, tmpProject } from '../harness/project.mjs'
 import { createProjectService, resourceUri } from '../../e2e-suite/mcp/project.mjs'
 import { runGate, stateFor } from '../../e2e-suite/lib/gate-core.mjs'
 
+test('任务侧栏兼容计划方法尚无调用方的记录，切换项目后清除旧内容', () => {
+  const html = fs.readFileSync(new URL('../../e2e-suite/mcp/project.html', import.meta.url), 'utf8')
+  const node = (tag, text) => ({ tag, text, children: [],
+    append(...items) { this.children.push(...items) },
+    replaceChildren(...items) { this.children = items } })
+  const view = node('div')
+  const code = html.slice(html.indexOf('function taskInfo('), html.indexOf('function populate('))
+  const render = new Function('$','el','stat','when',code + ';return taskInfo')(
+    id => id === 'taskInfo' ? view : node('button'), node, node, String)
+  const method = { id:'price.mjs#wrap', purpose:'包装费', planned:true, status:'planned' }
+  const task = { state:'planned', reason:'awaiting-verification', limit:2, files:['price.mjs'],
+    methods:[method], checks:[], history:[], protectedCases:[], commit:'test' }
+  render(task)
+  assert.match(JSON.stringify(view), /计划中/)
+  assert.match(JSON.stringify(view), /未识别/)
+  render({...task,methods:[{...method,status:'verified',callers:['tests/wrap.test.mjs']}]})
+  assert.match(JSON.stringify(view), /tests\/wrap.test.mjs/)
+  render(null)
+  assert.doesNotMatch(JSON.stringify(view), /price.mjs/)
+})
+
 test('项目预览：同名项目隔离，两条会话共享项目偏好，换根时旧绑定失效', () => {
   const dir = tmpProject({ 'a/project/.keep': '', 'b/project/.keep': '' })
   const a = path.join(dir, 'a', 'project')
