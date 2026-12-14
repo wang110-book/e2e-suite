@@ -69,8 +69,9 @@ function currentGuidance(root, session, task, assets) {
     const baseline = protectionFor(root)
     if ((baseline?.id ?? null) !== task.baselineId) return guidance(root, task, null, 'baseline-changed')
     assets ||= inventory(root)
-    inspect(root, task, assets)
-    return suggest(root, task, assets, policy(root, session, baseline).level)
+    const current = inspect(root, task, assets)
+    return { ...suggest(root, task, assets, policy(root, session, baseline).level),
+      changedFiles: changedFiles(task, current) }
   } catch (e) {
     return guidance(root, task, null, e.details?.code || 'guidance-unavailable')
   }
@@ -123,10 +124,17 @@ function start(root, session, args) {
   if (args.methods !== undefined && !Array.isArray(args.methods)) throw Error('methods 应为方法列表')
   const methods = (args.methods || []).map(item => {
     const found = assets.methods.find(m => m.id === item.id)
-    if (!found) {
-      const name = String(item.id).split('#').pop()
-      const methodIds = assets.methods.filter(m => m.name === name).map(m => m.id).slice(0, 100)
-      refuse('unknown-method', '找不到声明的共享方法。使用 task_assets 返回的完整 ID，尚未实现的函数先只声明验收条件。',
+    if (item.planned !== undefined && typeof item.planned !== 'boolean') throw Error('planned 必须是布尔值')
+    const [file, name, extra] = typeof item.id === 'string' ? item.id.split('#') : []
+    if (item.planned) {
+      if (found || extra !== undefined || !files.includes(file) || !name || !/^[a-zA-Z_]\w*$/.test(name)) {
+        refuse('invalid-plan', '计划方法必须位于已授权的现有实现文件内，符号尚未定义。已有方法请按完整 ID 登记。',
+          'review-methods', 'task_assets')
+      }
+    } else if (!found) {
+      const symbol = String(item.id).split('#').pop()
+      const methodIds = assets.methods.filter(m => m.name === symbol).map(m => m.id).slice(0, 100)
+      refuse('unknown-method', '找不到声明的共享方法。使用完整 ID，已授权实现文件中的新函数可显式填 planned: true。',
         'review-methods', 'task_assets', { methodIds })
     }
     if (item.sideEffects !== false && typeof item.sideEffects !== 'string') throw Error('sideEffects 需要填写副作用或布尔值 false')
@@ -139,7 +147,8 @@ function start(root, session, args) {
         recovery: { action: 'review-cleanup', tool: 'task_assets' } }
       throw error
     }
-    return { ...found, purpose: required(item.purpose), output: required(item.output),
+    const identity = found || { id:item.id, file, name, planned:true, status:'planned' }
+    return { ...identity, purpose: required(item.purpose), output: required(item.output),
       sideEffects: item.sideEffects === false ? false : required(item.sideEffects), cleanup,
       cleanupNote: item.cleanupNote == null ? null : required(item.cleanupNote, 500) }
   })
@@ -239,6 +248,13 @@ function characterize(root, session, task) {
   return save(root,task,assets)
 }
 
+function changedFiles(task, current) {
+  const previous = task.snapshot.hashes
+  if (!previous) return null
+  return [...new Set([...Object.keys(previous), ...Object.keys(current.hashes)])]
+    .filter(file => previous[file] !== current.hashes[file]).sort()
+}
+
 // 相邻验证的净变化按批次计算。不能从文件摘要推断修改者，也不按保存次数扣费。
 function changeBatch(task, current, edit, correction, limit) {
   const previous = task.snapshot
@@ -246,8 +262,7 @@ function changeBatch(task, current, edit, correction, limit) {
     if (task.attempts || edit) task.hasImplementation = true
     return { kind: 'untracked', charged: false }
   }
-  const changed = [...new Set([...Object.keys(previous.hashes), ...Object.keys(current.hashes)])]
-    .filter(f => previous.hashes[f] !== current.hashes[f])
+  const changed = changedFiles(task, current)
   const tests = new Set([...previous.tests, ...current.tests])
   const external = changed.filter(f => !(f === edit?.file && current.hashes[f] === edit.after) &&
     f !== correction?.file && !task.added.some(t => t.file === f && t.digest === current.hashes[f]))
@@ -291,7 +306,14 @@ function verify(root, session, task, edit, correction) {
   const unexpected = unrelated.filter(n => !task.existing.includes(n))
   for (const c of task.checks) c.status = passed.has(c.test) ? 'passed' : failing.includes(c.test) ? 'failed' : 'pending'
   const exercised = new Set(assets.tests.filter(t => t.names.some(n => passed.has(n) || failing.includes(n))).map(t => t.file))
-  const missingMethods = task.methods.filter(m => !assets.methods.some(a => a.id === m.id && a.callers.some(f => exercised.has(f))))
+  const missingMethods = task.methods.filter(m => {
+    const entry = assets.methods.find(a => a.id === m.id)
+    if (m.planned) {
+      m.status = entry ? 'implemented' : 'planned'
+      delete m.verifiedRun
+    }
+    return !entry?.callers.some(f => exercised.has(f))
+  })
   missing.push(...missingMethods.map(m => m.id))
   for (const m of task.methods) if (m.cleanup) {
     m.cleanupStatus = passed.has(m.cleanup) ? 'passed' : failing.includes(m.cleanup) ? 'failed' : 'pending'
@@ -340,6 +362,7 @@ function verify(root, session, task, edit, correction) {
     for (const m of task.methods) {
       const currentMethod = assets.methods.find(a => a.id === m.id)
       if (currentMethod) {
+        if (m.planned) m.status = 'verified'
         Object.assign(m, currentMethod, { verifiedRun: result.runId })
         publish(methodDir(root, m), result.runId + '.json', m)
       }
@@ -447,7 +470,7 @@ function repair(root, session, task, args, assets, current) {
   if (!task.files.includes(args.file) || task.frozen[args.file]) refuse('out-of-scope',
     '超出任务修复范围。请保留原文件并核对允许修复的实现文件。', 'review-scope', 'task_get', {}, false)
   if (task.snapshot.files !== current.files) refuse('snapshot-changed', '运行后源码已变化，请先重新验证。调用 task_verify 后重新检查关联失败和剩余预算。',
-    'verify-first', 'task_verify')
+    'verify-first', 'task_verify', { changedFiles: changedFiles(task, current) })
   const target = localFile(root, args.file)
   const source = fs.readFileSync(target, 'utf8')
   const { before, after } = args

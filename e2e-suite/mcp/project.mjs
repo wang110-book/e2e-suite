@@ -6,6 +6,7 @@ import { Worker } from 'node:worker_threads'
 import { callTask, recentTask } from '../lib/tasks.mjs'
 import { runGate, stateFor, detect } from '../lib/gate-core.mjs'
 import { refuse } from '../lib/task-guidance.mjs'
+import { trackTask, taskFlow } from '../lib/task-flow.mjs'
 import { capabilities, settingsFor, changeSettings, fields, hostSession, listRuns, runDetail,
   protectionFor, qualitySummary, reviewRun } from '../lib/project-store.mjs'
 
@@ -28,6 +29,7 @@ const exampleTypes = { argTypes: { type: 'array', items: jsonType }, expectedTyp
   literalStrings: { ...strings, description: '有意保留为字符串的 JSON Pointer 列表，例如 /args/0 或 /expected' } }
 const check = object({ behavior: text, test: text }, ['behavior', 'test'])
 const method = object({ id: text, purpose: text, output: text, sideEffects: { anyOf: [text, { const: false }] },
+  planned: { type:'boolean', description:'仅新增方法填 true。用已授权且存在的实现文件#新符号，实际实现并通过完整验证后才登记为已验证。' },
   cleanup: { type: 'string', description: '清理用例的准确 ID，必须已存在或在 checks 中声明' }, cleanupNote: text },
   ['id', 'purpose', 'output', 'sideEffects'])
 export const projectTools = [
@@ -122,7 +124,7 @@ export function createProjectService(session = hostSession()) {
     projects = [...roots].map(root => ({ root, name: path.basename(root) || root, binding: randomUUID() }))
   }
 
-  function call(name, args = {}) {
+  function invoke(name, args) {
     const schema = projectTools.find(t => t.name === name)?.inputSchema
     if (!schema) throw Error('只能使用宿主提供的工作区绑定与声明的字段')
     if (Object.keys(args).some(k => !Object.hasOwn(schema.properties, k))) {
@@ -175,11 +177,15 @@ export function createProjectService(session = hostSession()) {
     const protection = baseline && { id: baseline.id, at: baseline.at, commit: baseline.commit, requirement: baseline.requirement,
       total: baseline.total, failing: baseline.failing.length, skipped: baseline.skipped }
     const old = !config.changes.project.length && legacy(root, 'preview.json')
-    return { project, ...config, change, runs, sessionAvailable: !!session, quality: qualitySummary(window),
+    return { project, ...config, change, runs, sessionAvailable: !!session, quality: qualitySummary(window), taskFlow: taskFlow(root),
       protection, background: background.get(root) || null, task: recentTask(root, session),
       autoRepair: old?.autoRepair ?? config.values.autoRepair,
       lastRun: runs.items[0] || legacy(root, 'last-run.json'),
       message: change ? '设置已保存，下次调度生效。' : runs.unreadable ? '部分历史记录无法读取。' : '' }
+  }
+  function call(name, args = {}) {
+    const project = projects.find(p => p.binding === args.binding)
+    return trackTask(project, session, name, args, () => invoke(name, args))
   }
   return { bind, call }
 }

@@ -6,6 +6,7 @@ import { tmpProject, commitFixture, cleanup } from '../harness/project.mjs'
 import { createProjectService } from '../../e2e-suite/mcp/project.mjs'
 import { capabilities, changeSettings, defaults, settingsFor, runDetail } from '../../e2e-suite/lib/project-store.mjs'
 import { randomUUID } from 'node:crypto'
+import { projectDir } from '../../e2e-suite/lib/project-store.mjs'
 
 const original = "import test from 'node:test'\nimport assert from 'node:assert/strict'\nimport { total } from '../price.mjs'\ntest('regular',()=>assert.equal(total(2),60))\n"
 const source = 'export const total = (qty) => qty * 30\n'
@@ -37,6 +38,61 @@ function fixture(t, policy = {}) {
   return { root, call, write, step, update }
 }
 
+test('计划方法不扩大范围，缺失或没有调用证据不可验收，实际实现后可补测', t => {
+  const {call, step, write} = fixture(t)
+  const id = 'price.mjs#bulk'
+  const planned = {...method,id,planned:true}
+  for (const bad of [method.id,'tests/old.test.mjs#extra','other.mjs#bulk','price.mjs#bad-name']) {
+    assert.throws(()=>step('start',{...spec,methods:[{...planned,id:bad}]}),e=>e.details.code==='invalid-plan')
+  }
+  const task=step('start',{...spec,methods:[planned]})
+  assert.equal(task.methods[0].status,'planned')
+  assert.deepEqual(task.guidance.methodIds,[])
+  assert.throws(()=>step('backfill',{...example,method:id}),e=>e.details.code==='ineligible-method')
+  assert.ok(step('verify').history.at(-1).missing.includes(id))
+  write(source+'export function bulk(n){return n*25}\n')
+  assert.deepEqual(step('get').guidance.changedFiles,['price.mjs'])
+  const untested=step('verify')
+  assert.equal(untested.methods[0].status,'implemented')
+  assert.equal(untested.state,'pending')
+  assert.deepEqual(untested.guidance.methodIds,[id])
+  step('backfill',{...example,method:id})
+  const done=step('verify')
+  assert.equal(done.state,'verified')
+  assert.equal(done.methods[0].status,'verified')
+  assert.equal(call('task_assets',{query:'bulk'}).methods[0].verifiedRun,done.assessment.runId)
+})
+
+test('项目统计跨服务保留拒绝、重复与受理，读取和预览不计数，统计失败不改变任务', t => {
+  const {root,call,step}=fixture(t)
+  const flow=()=>call('project_overview').taskFlow
+  assert.equal(flow().calls,0)
+  const task=step('start',spec)
+  for (let i=0;i<2;i++) assert.throws(()=>step('backfill',{...example,file:'price.mjs'}))
+  const proposed=step('backfill',{...example,previewOnly:true})
+  assert.equal(proposed.revision,task.revision)
+  assert.equal(flow().calls,3)
+  assert.equal(flow().repeated,1)
+  assert.equal(flow().pending,1)
+  assert.equal(flow().recovered,0)
+  step('backfill',example)
+  const other=createProjectService('a')
+  other.bind([root])
+  const summary=other.call('project_overview').taskFlow
+  assert.equal(summary.calls,4)
+  assert.equal(summary.reasons['invalid-test-target'],2)
+  assert.equal(summary.recovered,1)
+  assert.equal(summary.pending,0)
+  assert.ok(summary.durationMs>0)
+  assert.equal(fixture(t).call('project_overview').taskFlow.calls,0)
+  const log=path.join(projectDir(root),'task-flow.jsonl')
+  const contents=fs.readFileSync(log,'utf8')
+  assert.ok(!contents.includes('price.mjs') && !contents.includes(task.id) && !contents.includes(spec.title))
+  fs.appendFileSync(log,'bad\n')
+  assert.equal(flow(),null)
+  assert.equal(step('get').used,0)
+})
+
 test('S3/S4/S8 依据建议调整方法、目标文件和验收条件，拒绝不写文件或增加版本', t => {
   const {root,call,step,write}=fixture(t)
   const found=call('task_assets',{query:'total'})
@@ -52,7 +108,7 @@ test('S3/S4/S8 依据建议调整方法、目标文件和验收条件，拒绝�
   assert.deepEqual(g.eligibleChecks,['bulk'])
   assert.deepEqual(g.methodIds,[method.id])
   assert.deepEqual(g.recommendations,[{test:'bulk',file:'tests/bulk.test.mjs'}])
-  assert.deepEqual(call('task_assets',{id:start.id,query:'missing'}).guidance,g)
+  assert.deepEqual(call('task_assets',{id:start.id,query:'missing'}).guidance,{...g,changedFiles:[]})
   assert.throws(()=>step('backfill',{...example,method:'total'}),
     e=>e.details.recovery.methodIds[0]===method.id)
   assert.throws(()=>step('backfill',{...example,file:'price.mjs'}),
@@ -240,7 +296,8 @@ test('修复前复核源文件和最新配置，次数封顶，跨会话与跨�
   update({ taskRepair: true, repairLimit: 5 })
   write(source)
   assert.throws(() => step('repair', fix), /源码已变化/)
-  assert.throws(() => step('repair', fix), e=>e.details.recovery.tool==='task_verify' && e.details.retryable)
+  assert.throws(() => step('repair', fix), e=>e.details.recovery.tool==='task_verify' && e.details.retryable &&
+    e.details.recovery.changedFiles.join()==='price.mjs')
   assert.equal(step('get').used,0)
   write(source.replace('qty * 30', 'qty * 25'))
   assert.equal(step('repair', { ...fix, after: 'qty * 25 + 0' }).reason, 'budget-exhausted')

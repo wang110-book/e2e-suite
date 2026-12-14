@@ -67,7 +67,7 @@ test('S1 标准 MCP 请求可重试并预览；旧模板纠错先红后绿、过
   assert.match(badMethod.content[0].text,/cart\.mjs#quote/)
   const fresh=(await call('task_assets',{binding,id:ref.id})).structuredContent
   assert.equal(fresh.revision,ref.revision)
-  assert.deepEqual(fresh.guidance,started.guidance)
+  assert.deepEqual(fresh.guidance,{...started.guidance,changedFiles:[]})
   const rejected=await call('task_backfill',{...ref,...example})
   assert.equal(rejected.isError,true)
   assert.equal(rejected.structuredContent.retryable,true)

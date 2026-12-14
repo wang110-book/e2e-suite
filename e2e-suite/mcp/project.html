@@ -58,6 +58,7 @@
     <nav><button data-tab="overview">总览</button><button data-tab="task">任务</button><button data-tab="settings">设置</button><button data-tab="history">运行记录</button></nav>
     <section id="task" hidden>
       <div id="taskInfo"></div>
+      <details><summary>开发流畅度 · 最近 100 次任务操作</summary><div id="taskFlow"></div></details>
       <button id="characterize" hidden>在原实现上验证特征测试</button>
       <button id="verifyTask" class="primary" hidden>完整复验任务</button>
       <details><summary>查找测试和共享方法</summary>
@@ -333,6 +334,7 @@
     if (task.files.length) view.append(stat('允许修复',task.files.join('、')))
     for (const m of task.methods) {
       view.append(stat(m.id,m.purpose),el('small','调用方候选 · '+(m.callers.join('、')||'未识别')))
+      if (m.planned) view.append(stat('新增方法',({planned:'计划中',implemented:'已实现，待验证',verified:'已验证'})[m.status]))
       if (m.cleanup) view.append(stat('清理验证 · '+labels[m.cleanupStatus||'pending'],m.cleanup))
       if (m.cleanupNote) view.append(el('small',m.cleanupNote))
     }
@@ -374,6 +376,14 @@
     $('projects').value = current.project.binding
     const {lastRun:r,values:v,capabilities:c} = current
     taskInfo(value.task)
+    const flow = value.taskFlow
+    $('taskFlow').replaceChildren(...(flow ? [
+      stat('任务操作',flow.calls+' 次'),stat('工具拒绝',flow.rejected+' 次'),
+      stat('重复同类拒绝',flow.repeated+' 次'),stat('重试获受理',flow.recovered+' 次'),
+      stat('操作累计耗时',flow.durationMs+' ms'),
+      ...Object.entries(flow.reasons).map(([code,count])=>stat(code,count+' 次')),
+      el('small','仅统计本项目任务写入及验证请求，含测试执行时间。重试获受理不代表验收通过。刷新后更新。')
+    ] : [el('small','暂无可读取的统计记录')]))
     $('result').textContent = r ? outcome(r) : '暂无运行记录'
     $('result').classList.toggle('failed',r?.testResult==='failed')
     $('details').textContent = r ? info(r) : ''

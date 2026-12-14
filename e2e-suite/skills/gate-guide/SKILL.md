@@ -15,7 +15,8 @@ description: 测试门禁和任务验收。当用户要求开发功能并保护�
 
 ## 在当前会话完成开发任务
 
-- 建任务前从 task_assets 复制已有方法的完整 id，检查 testFiles 和 recommendedTestFile。不要登记尚未实现的方法。建任务后先读 guidance.protectedFiles，冻结文件不可追加或改写。手写测试也用独立文件。
+- 建任务前从 task_assets 复制已有方法的完整 id，检查 testFiles 和 recommendedTestFile。在任务 files 已授权的现有实现文件里新增方法时，声明完整 id 和 planned: true。计划方法需实际实现并复验，不扩大写入范围。建任务后先读 guidance.protectedFiles，冻结文件不可追加或改写。手写测试也用独立文件。
+- 交接时检查原任务的 added、history 和失败证据。若未通过的生成用例存在重复编码，优先用 task_correct_test 保留断言。修复前查看 task_get 的 guidance.changedFiles，非空时先 task_verify 更新快照，再判断是否仍需修复。
 - 补测前检查 guidance.canBackfill，从 recommendations 选对应需求的 test 和 file，从 methodIds 选语义匹配的完整 文件#符号。不要猜测或自动替换业务条件。建议失效时用 task_get 更新，或带 id 调用 task_assets。
 - 工具拒绝时看 structuredContent.recovery 和 message。按提示先调整参数、读取最新任务或复验，勿重复原请求。retryable 为 false 时停止该自动操作。发现冻结文件变化时保留现场，禁止自动覆盖、重置或删除用户修改。
 
