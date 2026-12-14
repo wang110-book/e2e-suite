@@ -2,6 +2,10 @@
 
 [配置规范](configuration.md) · [实施路线](roadmap.md) · [门禁技能](../../e2e-suite/skills/gate-guide/SKILL.md)
 
+## Phase 4.1 当前工作
+
+[补测输入、纠错规则与预算口径](phase-4-1.md)补充下述第四阶段流程。以任务实际验证记录为准。第五阶段暂缓。
+
 ## 从一项需求开始
 
 用户要求三件商品合计 75 元，少于三件仍按单价 30 元结算。修改前，当前会话用 `project_overview` 取得工作区绑定，再用 `task_assets` 搜索 `total`。检查已有的 `regular` 断言和共享函数，从干净的 Git 模块开始。下面是 `task_start` 的示例参数，binding 要换成当前绑定。
