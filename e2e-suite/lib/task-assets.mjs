@@ -1,0 +1,106 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+
+export const hash = value => createHash('sha256').update(value).digest('hex')
+export const isTest = file => /(?:^|\/)(?:test_[^/]+\.py|[^/]+_test\.py|test\.[cm]?js|[^/]+\.(test|spec)\.[cm]?js)$/.test(file)
+const declaresTests = text => /(?:^|\n)\s*(?:(?:async\s+)?def\s+test_\w+|(?:it|test|describe)(?:\.\w+)?)\s*\(/.test(text)
+const source = /\.(?:[cm]?js|py)$/
+const symbol = /^[a-zA-Z_]\w*$/
+export function git(root, ...args) {
+  return execFileSync('git', args, { cwd: root, windowsHide: true, timeout: 8000, maxBuffer: 8 * 1024 * 1024,
+    encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+}
+
+// 所有写入限定在项目真实目录内，不跟随链接，不原地改写硬链接。
+export function localFile(root, file, create = false) {
+  if (typeof file !== 'string' || !source.test(file) || /[\\:\0\r\n]/.test(file) ||
+      file.split('/').some(part => !part || part.startsWith('.') || part === 'node_modules' || /[. ]$/.test(part))) {
+    throw Error('需要项目内的相对源文件路径')
+  }
+  let target = root
+  const parts = file.split('/')
+  for (const [i, part] of parts.entries()) {
+    target = path.join(target, part)
+    const stat = fs.lstatSync(target, { throwIfNoEntry: false })
+    const last = i === parts.length - 1
+    if (!stat && create) continue
+    if (!stat || stat.isSymbolicLink() || (last ? !stat.isFile() || stat.nlink !== 1 : !stat.isDirectory())) {
+      throw Error('文件不可用或包含链接：' + file)
+    }
+    if (last && stat.size > 1024 * 1024) throw Error('源文件超过 1 MiB：' + file)
+  }
+  return target
+}
+
+export function inventory(root) {
+  const files = git(root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '.')
+    .split('\0').filter(f => source.test(f) && !/(^|\/)(?:\.|node_modules\/)/.test(f))
+  if (files.length > 5000) throw Error('源文件过多，请在具体模块内建立任务')
+  const tests = [], methods = [], hashes = Object.create(null)
+  let bytes = 0
+  for (const file of files.sort()) {
+    const absolute = localFile(root, file)
+    const raw = fs.readFileSync(absolute)
+    bytes += raw.length
+    if (bytes > 64 * 1024 * 1024) throw Error('索引超过 64 MiB，请选择更小的模块')
+    hashes[file] = hash(raw)
+    const text = raw.toString('utf8')
+    if (isTest(file) || declaresTests(text)) {
+      const names = file.endsWith('.py')
+        ? [...text.matchAll(/^\s*(?:async\s+)?def\s+(test_\w+)\s*\(/gm)].map(m => file + '::' + m[1])
+        : [...text.matchAll(/\b(?:test|it)\s*\(\s*(['"])(.*?)\1/g)].map(m => m[2])
+      tests.push({ file, names, text })
+    } else {
+      const pattern = /^(?:export\s+)?(?:async\s+)?(?:(?:def|function)\s+([a-zA-Z_]\w*)\s*\(([^)]*)\)|(?:const|let)\s+([a-zA-Z_]\w*)\s*=\s*(?:async\s*)?\(([^)]*)\)\s*=>)/gm
+      for (const match of text.matchAll(pattern)) {
+        const name = match[1] || match[3]
+        methods.push({ id: file + '#' + name, file, name, inputs: (match[2] ?? match[4]).trim(),
+          digest: hashes[file] })
+      }
+    }
+  }
+  // 符号检索只产生复用候选。验收始终运行完整入口，不据此排除间接调用方。
+  const refs = new Map()
+  for (const t of tests) {
+    for (const token of new Set(t.text.match(/[a-zA-Z_]\w*/g))) {
+      if (!refs.has(token)) refs.set(token, [])
+      refs.get(token).push(t.file)
+    }
+    delete t.text
+  }
+  for (const method of methods) method.callers = refs.get(method.name) || []
+  return { tests, methods, hashes }
+}
+
+export function generateCase(root, runner, assets, check, example) {
+  const { file, method, args, expected } = example
+  const target = localFile(root, file, true)
+  if (!isTest(file) || fs.existsSync(target) || !/^(?:tests?|spec|__tests__)\//.test(file)) throw Error('仅可新增测试目录内的用例文件')
+  const entry = assets.methods.find(m => m.id === method)
+  if (!entry || !symbol.test(entry.name)) throw Error('方法不在当前索引中')
+  if (!Array.isArray(args) || expected === undefined || JSON.stringify([args, expected]).length > 16384) throw Error('需要 JSON 参数数组和预期结果')
+  if (assets.tests.some(t => t.names.includes(check.test))) throw Error('已有同名用例，请先复用')
+  const literal = value => JSON.stringify(JSON.stringify(value))
+  if (runner === 'node-test' && file.endsWith('.test.mjs') && /\.[cm]?js$/.test(entry.file)) {
+    const rel = path.posix.relative(path.posix.dirname(file), entry.file)
+    return [
+      "import test from 'node:test'", "import assert from 'node:assert/strict'",
+      'import { ' + entry.name + ' as subject } from ' + JSON.stringify(rel.startsWith('.') ? rel : './' + rel),
+      '', 'test(' + JSON.stringify(check.test) + ', async () => {',
+      '  const actual = await subject(...JSON.parse(' + literal(args) + '))',
+      '  assert.deepStrictEqual(actual, JSON.parse(' + literal(expected) + '))', '})', '',
+    ].join('\n')
+  }
+  const name = check.test.slice(file.length + 2)
+  if (runner === 'pytest' && file.endsWith('.py') && check.test === file + '::' + name && /^test_\w+$/.test(name)
+      && /^(?:[a-zA-Z_]\w*\/)*[a-zA-Z_]\w*\.py$/.test(entry.file)) {
+    return [
+      'import json', 'from ' + entry.file.slice(0, -3).replaceAll('/', '.') + ' import ' + entry.name + ' as subject',
+      '', '', 'def ' + name + '():', '    actual = subject(*json.loads(' + literal(args) + '))',
+      '    assert actual == json.loads(' + literal(expected) + ')', '',
+    ].join('\n')
+  }
+  throw Error('自动模板支持 Node 的 .test.mjs 或 pytest 文件::test_函数')
+}

@@ -1,6 +1,6 @@
 ---
 name: gate-guide
-description: 测试门禁（test-gate）使用与恢复指南。当被 [test-gate] 打回、想知道门禁当前状态、想手动触发一次完整门禁、或需要重置基线时使用。Explains the test gate lifecycle, MCP tools, and recovery paths.
+description: 测试门禁和任务验收。当用户要求开发功能并保护已有行为、按需求补测、处理本轮回归、复验任务、查询或恢复门禁状态时使用。Explains task acceptance, test reuse, scoped repair and gate recovery.
 ---
 
 # 测试门禁指南（gate-guide）
@@ -12,6 +12,14 @@ description: 测试门禁（test-gate）使用与恢复指南。当被 [test-gat
 - `pass` — 全绿 / 失败都在基线或隔离区内 / 抖动放行 / 本回合没改代码。
 - `block` — 新增失败、回归、构建失败（hook 以 exit 2 打回）。
 - `unevaluated` — **门禁无法评估**：测试器没装、执行超时、输出超出缓冲、输出无法解析。此时 hook 放行会话但会打印 `⚠ 本次门禁无法评估`，**不要把它当成绿灯**——需要手动确认测试状态。
+
+## 在当前会话完成开发任务
+
+1. 调用 `project_overview` 取得当前工作区的 binding。修改前用 `task_assets` 查找可复用用例和共享方法，阅读实现与调用方。按用户意图写出可验证行为和明确的目标值，不得用当前实现的返回值替代需求。
+2. 干净的 Node 原生测试或 pytest 模块可用 `task_start` 启动完整检查。传入 title、checks（behavior 和运行器实际 test 名）、files（只列获准修复的实现文件）。methods 使用文件#符号、purpose、output、sideEffects。存在副作用时指定独立的 cleanup 用例。保留返回的 id 和每轮最新 revision。已有本地改动时保留用户现场，标明未建立任务的原因。
+3. 复用已有用例。L3 以上可用 `task_backfill` 为缺少覆盖的纯函数补充示例。复杂用例由会话按项目规范编写并验证清理步骤。先检查失败是否指向目标行为，实现功能后调用 `task_verify`。
+4. 查看 history 最后一项。只有 state 为 repairable、原因明确且属于本轮回归或需求必需缺陷时，才用 `task_repair` 提交 failure、file、唯一匹配原文 before、替换 after 及 reason。工具会直接复验。不要自行开启修复权限或扩大范围。不要通过新建任务、重置基线、改动断言或绕过工具来规避停机条件。
+5. 只在 verified 时报告任务通过。其他情况报告实际失败、未验证项、无关缺陷与运行 ID。停止后保留已有改动，说明上一次修复结果。遇到超时或版本冲突，先用 `task_get` 读取状态再决定下一步。
 
 ## 被 [test-gate] 打回后怎么办
 

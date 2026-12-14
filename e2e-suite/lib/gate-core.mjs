@@ -19,7 +19,7 @@
  * 注意：本模块禁止顶层读取 stdin / 计算 cwd——stdin 归各薄壳自己管（MCP 用它传 JSON-RPC）。
  */
 import { observeNode, nodeFailures, nodeFailCount, checkEvidence, passedNames } from './evidence.mjs'
-import { appendRun, hostSession, projectIdentity, settingsFor, protectionFor, publishProtection,
+import { appendRun, hostSession, projectIdentity, settingsFor, protectionFor, publishProtection, capabilities as available,
   recordRecoveries, resetProtection, listRuns } from './project-store.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -516,7 +516,7 @@ export function runGate(projectRoot, options = {}) {
       messages: [error.message] }
   }
   const { values, sources, revision, capabilities } = config
-  const strict = options.ci || values.profile === 'strict'
+  const strict = options.ci || !!options.taskId || values.profile === 'strict'
   const policy = { values, sources, revision, capabilities, strict: !!strict,
     budgetMs: options.ci ? null : values.foregroundBudgetMs }
   if (!options.prepare && !options.force && !options.ci && !capabilities.automatic) {
@@ -525,7 +525,7 @@ export function runGate(projectRoot, options = {}) {
   const started = Date.now()
   const attempts = []
   const deadline = started + (policy.budgetMs ?? Infinity)
-  const context = { ...options, strict, policy, attempts, deadline }
+  const context = { ...options, strict, policy, attempts, deadline, layers: config.layers }
   if (options.prepare) {
     context.full = context.force = true
     if (options.ci || typeof (options.requirement ?? '') !== 'string' || (options.requirement || '').length > 500) {
@@ -557,7 +557,8 @@ export function runGate(projectRoot, options = {}) {
         failing, fresh, policy, attempts, changedFiles: context.changedFiles, commit: context.commit,
         module, protection: result.protection, schedule: result.schedule, pending: result.pending,
         issue: result.issue, repeatOf: result.repeatOf, missingCases: result.missingCases, parentRunId: options.parentRunId,
-        durationMs: Date.now() - started, trigger: options.parentRunId ? 'background' : options.prepare ? 'prepare'
+        taskId: options.taskId, passed: result.passed,
+        durationMs: Date.now() - started, trigger: options.taskId ? 'task' : options.parentRunId ? 'background' : options.prepare ? 'prepare'
           : options.ci ? 'ci' : options.force ? 'manual' : 'stop' })
       result.runId = run.id
       if (context.clearMarker) context.clearMarker()
@@ -620,6 +621,10 @@ function evaluateGate(projectRoot, context) {
   try { context.protection = protectionFor(projectRoot) }
   catch (error) { return R('unevaluated', 'invalid-protection', { messages: [error.message] }) }
   const protection = context.protection
+  policy.capabilities = available(policy.values, !!plan, !!protection && protection.runner === plan?.runner, context.layers)
+  if (context.taskId && (!protection || protection.id !== context.baselineId)) {
+    return R('unevaluated', 'task-baseline-changed')
+  }
   if (context.prepare) {
     if (protection) return R('unevaluated', 'already-prepared', { messages: ['已有保护基线，未覆盖。'] })
     if (!context.commit || cleanRevision(projectRoot, st) !== context.commit) {
@@ -690,7 +695,7 @@ function evaluateGate(projectRoot, context) {
 
   // 首跑、补全和重跑使用相同的执行证据与异常检查。
   function attempt(step) {
-    const execute = env => executeStep(step, context.prepare && plan.runner === 'pytest' ? { PYTHONDONTWRITEBYTECODE: '1', ...env } : env)
+    const execute = env => executeStep(step, (context.prepare || context.taskId) && plan.runner === 'pytest' ? { PYTHONDONTWRITEBYTECODE: '1', ...env } : env)
     const result = plan.runner === 'node-test' ? observeNode(execute) : execute()
     const out = (result.stdout || '') + '\n' + (result.stderr || '')
     const failure = spawnFailure(result)
@@ -761,16 +766,17 @@ function evaluateGate(projectRoot, context) {
   }
   const coverage = coverageProblem(run)
   if (coverage) return coverage
-  if (protection && !selection && !ci && !parseIncomplete && (t.status === 0 || names.length)) {
+  if (protection && !selection && !ci && !context.taskId && !parseIncomplete && (t.status === 0 || names.length)) {
     recordRecoveries(projectRoot, protection, passedNames(plan.runner, out))
   }
   if (strict) {
+    const taskEvidence = context.taskId ? { passed: [...passedNames(plan.runner, out)] } : {}
     if (t.status === 0) {
-      if (!ci) clearMarker()
-      return R('pass', 'green', { runner: plan.runner })
+      if (!ci && !context.taskId) clearMarker()
+      return R('pass', 'green', { runner: plan.runner, ...taskEvidence })
     }
     if (!names.length || parseIncomplete) return unknown(run, 'unparsable')
-    return R('block', ci ? 'ci-failures' : 'strict-failures', { runner: plan.runner, failing: names, tail: out.slice(-3000) })
+    return R('block', ci ? 'ci-failures' : 'strict-failures', { runner: plan.runner, failing: names, ...taskEvidence, tail: out.slice(-3000) })
   }
   const q = loadQuarantine(st)
 

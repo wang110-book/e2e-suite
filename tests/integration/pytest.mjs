@@ -5,6 +5,28 @@ import * as CORE from '../../e2e-suite/lib/gate-core.mjs'
 import { tmpProject, cleanup, commitFixture } from '../harness/project.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
+import { createProjectService } from '../../e2e-suite/mcp/project.mjs'
+
+test('pytest 任务按完整用例 ID 自动补测，并从真实运行核对新旧功能', () => {
+  const dir = tmpProject({ 'pytest.ini': '[pytest]\n', 'price.py': 'def total(qty): return qty * 30\n',
+    'tests/test_old.py': 'from price import total\ndef test_old(): assert total(2)==60\n' })
+  try {
+    commitFixture(dir)
+    const service = createProjectService()
+    service.bind([dir])
+    const { binding } = service.call('project_overview').project
+    const file = 'tests/unit/test_empty.py', name = file + '::test_empty'
+    const start = service.call('task_start', { binding, title: '空购物车', files: ['price.py'],
+      checks: [{ behavior: '金额为零', test: name }],
+      methods: [{ id: 'price.py#total', purpose: '计价', output: '元', sideEffects: false }] })
+    const added = service.call('task_backfill', { binding, id: start.id, revision: start.revision,
+      file, method: 'price.py#total', test: name, args: [0], expected: 0 })
+    const result = service.call('task_verify', { binding, id: start.id, revision: added.revision })
+    assert.equal(result.state, 'verified', JSON.stringify(result))
+    assert.equal(result.checks[0].status, 'passed')
+    assert.deepEqual(result.protectedCases, ['tests/test_old.py::test_old'])
+  } finally { cleanup(dir) }
+})
 
 test('pytest 修改前基线按文件与用例名保护，严格检查拒绝删除旧用例', () => {
   const dir = tmpProject({ 'pytest.ini': '[pytest]\n', 'tests/test_cart.py': 'def test_checkout(): assert True\ndef test_add(): assert True\n' })

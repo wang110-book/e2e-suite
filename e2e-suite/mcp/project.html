@@ -55,7 +55,15 @@
   <p id="message" role="status">正在连接项目服务…</p>
   <select id="projects" hidden aria-label="切换工作区"></select>
   <div id="console" hidden>
-    <nav><button data-tab="overview">总览</button><button data-tab="settings">设置</button><button data-tab="history">运行记录</button></nav>
+    <nav><button data-tab="overview">总览</button><button data-tab="task">任务</button><button data-tab="settings">设置</button><button data-tab="history">运行记录</button></nav>
+    <section id="task" hidden>
+      <div id="taskInfo"></div>
+      <button id="verifyTask" class="primary" hidden>完整复验任务</button>
+      <details><summary>查找测试和共享方法</summary>
+        <div class="actions row"><input id="assetQuery" aria-label="搜索方法或用例" placeholder="方法、用例或文件名"><button id="searchAssets">查找</button></div>
+        <div id="assets"></div>
+      </details>
+    </section>
     <section id="overview">
       <article><small>最近运行</small><p id="result"></p><p class="muted" id="details"></p></article>
       <p id="pending" role="status"></p>
@@ -115,7 +123,7 @@
       const timer = setTimeout(() => {
         requests.delete(id)
         reject(Error(needsApproval ? '等待超时，请刷新核对当前项目设置。' : '连接超时，请重新打开面板。'))
-      }, ['project_run','baseline_prepare'].includes(params.name) ? 1200000 : needsApproval ? 120000 : 7000)
+      }, ['project_run','baseline_prepare','task_verify'].includes(params.name) ? 1200000 : needsApproval ? 120000 : 7000)
       requests.set(id, response => {
         clearTimeout(timer)
         if (response.error) reject(Error(response.error.message))
@@ -150,6 +158,8 @@
     level:['自主等级', ['关闭','建议','自动测试','主动补测','自主修复','持续进化'].map((v,i)=>'L'+i+' · '+v)],
     mode:['运行模式', modes], profile:['检查强度', profiles],
     testScope:['收工检查范围', {affected:'受影响范围优先',full:'完整入口'}],
+    taskRepair:['任务内修复', {true:'开启', false:'关闭'}],
+    repairLimit:['每个任务最多修复', Array.from({length:11},(_,i)=>i+' 次')],
     foregroundBudgetMs:['前台预算（秒）'], namespaceWarnings:['命名提醒', { true:'开启', false:'关闭' }],
   }
   let next, draftId, selectedTab = 'overview'
@@ -238,14 +248,7 @@
       field.append(title,input)
       $('fields').append(field)
     }
-    const repair = el('input')
-    repair.type = 'checkbox'
-    repair.id = 'repair'
-    repair.disabled = true
-    repair.checked = current.autoRepair
-    const unavailable = el('label')
-    unavailable.append(repair, ' 自动修复 · 尚未接入')
-    $('fields').append(unavailable)
+    if (!once) $('fields').append(el('p','任务修复需要 L4 或以上和自主模式。仅限任务列出的实现文件，连续两次无改善会停止。'))
     preview()
     $('changes').replaceChildren()
     const changes = current.changes[scope] || []
@@ -281,9 +284,51 @@
     }
     $('preview').textContent = changed.length ? '预计生效 · '+changed.join('，') : ''
   }
+  function taskInfo(task) {
+    const view = $('taskInfo')
+    $('verifyTask').hidden = !task
+    if (!task) {
+      view.replaceChildren(el('h2','尚无开发任务'),
+        el('p','在修改前告诉当前会话需要实现的行为和允许修改的文件，请它建立验收任务。'))
+      return
+    }
+    const states = {planned:'待开发',pending:'待处理',repairable:'可在任务内修复',verified:'上次验收通过'}
+    const labels = {passed:'通过',failed:'失败',pending:'待验证'}
+    const reasons = {'no-improvement':'连续两次无改善，已停止修复','budget-exhausted':'修复次数已用完',
+      'missing-evidence':'缺少用例执行证据','unrelated-failures':'存在无关失败，未自动修改',
+      'manual-repair':'请检查失败原因，当前不能自动修复','repair-in-progress':'修复待核实，请先完整复验',
+      'backfill-in-progress':'补测待核实，请先完整复验',
+      'all-verified':'需求与原有用例均已通过','awaiting-verification':'需要完整复验','task-failures':'本轮有关联失败'}
+    const card = el('article')
+    card.append(el('small',states[task.state]+' · '+when(task.updated)),el('h2',task.title),el('p',reasons[task.reason]||task.reason))
+    view.replaceChildren(card,stat('已用修复次数',task.attempts+' / '+task.limit),el('h2','验收条件'))
+    for (const c of task.checks) view.append(stat(c.behavior,labels[c.status]),el('small',c.test))
+    const list = el('details')
+    list.append(el('summary','原有保护 · '+task.protectedCases.length+' 项'))
+    for (const name of task.protectedCases) list.append(el('p',name))
+    view.append(list)
+    view.append(stat('任务起点',task.commit.slice(0,12)))
+    if (task.files.length) view.append(stat('允许修复',task.files.join('、')))
+    for (const m of task.methods) {
+      view.append(stat(m.id,m.purpose),el('small','调用方候选 · '+(m.callers.join('、')||'未识别')))
+      if (m.cleanup) view.append(stat('清理验证',m.cleanup))
+    }
+    for (const item of [...task.history].reverse()) {
+      const d = el('details')
+      d.append(el('summary',when(item.at)+' · '+(item.edit?'修复复验':'完整验证')+' · '+decisions[item.decision]),
+        el('small',item.runId))
+      if (item.edit) d.append(stat(item.edit.file,item.edit.reason))
+      for (const [key,label] of Object.entries({regressions:'已有功能回归',related:'关联失败',unrelated:'无关失败',missing:'缺少证据'})) {
+        if (item[key].length) d.append(stat(label,item[key].join('、')))
+      }
+      view.append(d)
+    }
+  }
   function populate(value) {
     if (current?.project.binding !== value.project?.binding) {
       $('requirement').value = ''
+      $('assets').replaceChildren()
+      $('assetQuery').value = ''
       $('prepareOptions').open = false
     }
     current = value.project ? value : undefined
@@ -298,6 +343,7 @@
     }
     $('projects').value = current.project.binding
     const {lastRun:r,values:v,capabilities:c} = current
+    taskInfo(value.task)
     $('result').textContent = r ? outcome(r) : '暂无运行记录'
     $('result').classList.toggle('failed',r?.testResult==='failed')
     $('details').textContent = r ? info(r) : ''
@@ -338,7 +384,7 @@
         const run = await bound('run_detail',{id:r.id})
         const panel = $('detail')
         panel.replaceChildren(el('h2','运行详情'),el('p',info(run)),
-          stat('触发方式', {manual:'手动',stop:'收工',ci:'CI',prepare:'准备基线',background:'后台复验'}[run.trigger]),
+          stat('触发方式', {manual:'手动',stop:'收工',ci:'CI',prepare:'准备基线',background:'后台复验',task:'任务复验'}[run.trigger]),
           stat('耗时', (run.durationMs/1000).toFixed(2)+' 秒'), stat('模块',run.module))
         if (run.commit) panel.append(stat('运行前 HEAD',run.commit.slice(0,12)))
         if (run.protection) {
@@ -449,6 +495,21 @@
   }
   for (const button of document.querySelectorAll('[data-tab]')) button.onclick=()=>tab(button.dataset.tab)
   $('run').onclick=()=>run({})
+  $('verifyTask').onclick=()=>perform(async()=>{
+    const {id,revision}=current.task
+    await bound('task_verify',{id,revision})
+    populate(await bound('project_overview',{}))
+  })
+  $('searchAssets').onclick=()=>perform(async()=>{
+    const query=$('assetQuery').value.trim()
+    const assets=await bound('task_assets',query?{query}:{})
+    const view=$('assets')
+    view.replaceChildren(el('h2','方法 · '+assets.methods.length))
+    for (const m of assets.methods) view.append(stat(m.id,m.purpose||m.inputs),el('small','调用方候选 · '+(m.callers.join('、')||'未识别')))
+    view.append(el('h2','测试文件 · '+assets.tests.length))
+    for (const t of assets.tests) view.append(stat(t.file,t.names.join('、')||'未识别静态用例名'))
+    notify('每类最多显示 100 条匹配结果。')
+  })
   $('prepare').onclick=()=>perform(async()=>{
     const r = await bound('baseline_prepare',{requirement:$('requirement').value})
     populate(await bound('project_overview',{}))
@@ -496,8 +557,8 @@
       if (input.value==='') {
         if (!once) patch[key]=null
       } else if (key==='foregroundBudgetMs') patch[key]=Math.round(Number(input.value)*1000)
-      else if (key==='level') patch[key]=Number(input.value)
-      else if (key==='namespaceWarnings') patch[key]=input.value==='true'
+      else if (key==='level'||key==='repairLimit') patch[key]=Number(input.value)
+      else if (key==='namespaceWarnings'||key==='taskRepair') patch[key]=input.value==='true'
       else patch[key]=input.value
     }
     if (once) run(patch)

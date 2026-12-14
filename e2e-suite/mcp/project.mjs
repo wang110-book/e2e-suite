@@ -3,6 +3,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { Worker } from 'node:worker_threads'
+import { callTask, recentTask } from '../lib/tasks.mjs'
 import { runGate, stateFor, detect } from '../lib/gate-core.mjs'
 import { capabilities, settingsFor, changeSettings, fields, hostSession, listRuns, runDetail,
   protectionFor, qualitySummary, reviewRun } from '../lib/project-store.mjs'
@@ -18,7 +19,26 @@ function tool(name, description, properties, required, readOnly = false) {
   return { name, description, inputSchema: object(properties, required), annotations: { readOnlyHint: readOnly } }
 }
 
+const text = { type: 'string' }
+const strings = { type: 'array', items: text }
+const taskRef = { binding, id: text, revision: { type: 'integer' } }
+const check = object({ behavior: text, test: text }, ['behavior', 'test'])
+const method = object({ id: text, purpose: text, output: text, sideEffects: { anyOf: [text, { const: false }] }, cleanup: text },
+  ['id', 'purpose', 'output', 'sideEffects'])
 export const projectTools = [
+  tool('task_assets', '查找项目测试和可复用函数，query 可填符号或文件名。调用方为静态候选。', { binding, query: text }, ['binding'], true),
+  tool('task_start', '改动前建立任务。先查 task_assets。checks 填行为和运行器用例名，files 仅列本任务允许修复的已有实现文件。会执行全量测试。',
+    { binding, title: text, files: strings, checks: { type: 'array', items: check }, methods: { type: 'array', items: method } },
+    ['binding', 'title', 'files', 'checks']),
+  tool('task_get', '读取需求状态、保护用例、方法、修复预算和历史运行 ID。', { binding, id: text }, ['binding', 'id'], true),
+  tool('task_backfill', 'L3 按需求给纯函数生成新测试文件。method 为文件#符号，args 为 JSON 数组，expected 为预期值。随后调用 task_verify。',
+    { ...taskRef, test: text, file: text, method: text, args: { type: 'array' }, expected: {} },
+    ['binding', 'id', 'revision', 'test', 'file', 'method', 'args', 'expected']),
+  tool('task_verify', '严格运行完整测试，对照任务需求与原有保护。以任务状态和运行证据共同判断验收。',
+    taskRef, ['binding', 'id', 'revision']),
+  tool('task_repair', '仅在任务 repairable 时，应用当前会话针对关联失败的单处实现补丁并立即全量复验。不可改测试、放宽验收或修复无关问题。',
+    { ...taskRef, failure: text, file: text, before: text, after: text, reason: text },
+    ['binding', 'id', 'revision', 'failure', 'file', 'before', 'after', 'reason']),
   { ...tool('project_overview', '打开项目控制台。读取配置、生效来源、可用能力和最近运行，多根时按 binding 选择。', { binding }, [], true),
     _meta: { ui: { resourceUri, surface: 'project', visibility: ['model', 'app'] } } },
   tool('settings_get', '只读配置、版本号、作用域和近期变更。', { binding }, ['binding'], true),
@@ -102,6 +122,7 @@ export function createProjectService(session = hostSession()) {
     }
     const { root } = project
     if (fs.realpathSync.native(root) !== root) throw Error('项目路径已变化')
+    if (name.startsWith('task_')) return callTask(root, session, name, args)
     if (name === 'runs_list') {
       if (args.sessionOnly !== undefined && typeof args.sessionOnly !== 'boolean') throw Error('sessionOnly 必须是布尔值')
       if (args.decision !== undefined && !['pass', 'block', 'unevaluated'].includes(args.decision)) throw Error('未知判定')
@@ -125,17 +146,17 @@ export function createProjectService(session = hostSession()) {
     }
     const config = settingsFor(root, session, {}, true)
     const runner = detect(root)?.runner || null
-    config.capabilities = capabilities(config.values, !!runner)
+    const baseline = protectionFor(root)
+    config.capabilities = capabilities(config.values, !!runner, !!baseline && baseline.runner === runner, config.layers)
     config.runner = runner
     if (name === 'settings_get') return { project, ...config, sessionAvailable: !!session }
     const window = listRuns(root, { limit: 50 })
     const runs = window.items.length > 10 ? listRuns(root) : window
-    const baseline = protectionFor(root)
     const protection = baseline && { id: baseline.id, at: baseline.at, commit: baseline.commit, requirement: baseline.requirement,
       total: baseline.total, failing: baseline.failing.length, skipped: baseline.skipped }
     const old = !config.changes.project.length && legacy(root, 'preview.json')
     return { project, ...config, change, runs, sessionAvailable: !!session, quality: qualitySummary(window),
-      protection, background: background.get(root) || null,
+      protection, background: background.get(root) || null, task: recentTask(root, session),
       autoRepair: old?.autoRepair ?? config.values.autoRepair,
       lastRun: runs.items[0] || legacy(root, 'last-run.json'),
       message: change ? '设置已保存，下次调度生效。' : runs.unreadable ? '部分历史记录无法读取。' : '' }
