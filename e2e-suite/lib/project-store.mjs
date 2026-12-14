@@ -6,6 +6,7 @@ import { createHash, randomUUID } from 'node:crypto'
 export const defaults = {
   level: 3, mode: 'automatic', profile: 'balanced', foregroundBudgetMs: 30000,
   namespaceWarnings: true, autoRepair: false, testScope: 'affected',
+  taskRepair: false, repairLimit: 3,
 }
 
 export const fields = {
@@ -16,6 +17,8 @@ export const fields = {
   foregroundBudgetMs: { type: 'integer', minimum: 1, maximum: 1200000 },
   namespaceWarnings: { type: 'boolean' },
   autoRepair: { type: 'boolean' },
+  taskRepair: { type: 'boolean' },
+  repairLimit: { type: 'integer', minimum: 0, maximum: 10 },
 }
 
 export function validateSettings(values, allowReset = false) {
@@ -63,7 +66,7 @@ function list(dir, pattern) {
 }
 
 // 在同一目录发布完整版本。并发进程竞争同一版本时只有一个硬链接能成功。
-function publish(dir, name, value) {
+export function publish(dir, name, value) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
   const temp = path.join(dir, randomUUID() + '.tmp')
   try {
@@ -113,15 +116,23 @@ function readLayer(dir, history) {
   return { revision: latest.revision, values: validateSettings(latest.after), changes }
 }
 
-export function capabilities(settings, hasRunner = true) {
-  const level = Math.min(settings.level, settings.mode === 'assisted' || !hasRunner ? 1 : 2)
+export function capabilities(settings, hasRunner = true, protectedProject = false, layers) {
+  const canRepair = settings.taskRepair && settings.mode === 'autonomous' && settings.repairLimit > 0
+  const ceiling = protectedProject ? (canRepair ? 4 : 3) : 2
+  const requested = Math.min(settings.level, settings.mode === 'assisted' || !hasRunner ? 1 : ceiling)
+  // 共享配置可以收紧策略，不能自行授予补测或修复写权限。
+  const personal = layers && { ...layers.defaults, ...layers.global, ...layers.project, ...layers.session }
+  const level = !personal || requested < 3 ? requested :
+    Math.min(requested, Math.max(2, capabilities(personal, hasRunner, protectedProject).level))
   const automatic = level >= 2 && settings.mode !== 'assisted'
   const reasons = []
-  if (settings.level > 2) reasons.push('自动补测、自主修复和长期进化尚未接入')
+  if (level < requested) reasons.push('任务写入受个人和本机授权限制')
+  if (settings.level > 2 && !protectedProject) reasons.push('任务补测需要 Node 原生测试或 pytest 保护基线')
+  if (settings.level >= 4 && !canRepair) reasons.push('任务内修复需开启自主模式、任务修复和正数修复预算')
+  if (settings.level === 5) reasons.push('长期自主维护尚未接入')
   if (settings.level >= 2 && !hasRunner) reasons.push('未识别到项目根目录的测试入口')
   if (settings.mode === 'assisted') reasons.push('辅助模式仅按要求执行测试')
-  if (settings.autoRepair) reasons.push('已保留自动修复偏好，当前执行器仅支持测试')
-  return { level, automatic, reasons, autoRepair: false }
+  return { level, automatic, reasons, autoRepair: level >= 4 }
 }
 
 export function settingsFor(root, session = hostSession(), once = {}, history = false) {

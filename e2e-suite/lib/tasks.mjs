@@ -1,0 +1,288 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { detect, runGate } from './gate-core.mjs'
+import { capabilities, projectDir, protectionFor, publish, sessionKey, settingsFor } from './project-store.mjs'
+import { generateCase, git, hash, inventory, localFile } from './task-assets.mjs'
+
+function required(text, max = 300) {
+  if (typeof text !== 'string' || !text.trim() || text.length > max || /[\r\n\0]/.test(text)) throw Error('请填写有效的单行任务字段')
+  return text.trim()
+}
+
+const dir = root => path.join(projectDir(root), 'tasks')
+const version = n => String(n).padStart(8, '0') + '.json'
+function readTask(root, id) {
+  if (typeof id !== 'string' || !/^\d{13}-[0-9a-f-]{36}$/.test(id)) throw Error('无效任务 ID')
+  const folder = path.join(dir(root), id)
+  if (!fs.existsSync(folder)) throw Error('当前项目找不到该任务')
+  const latest = fs.readdirSync(folder).filter(n => /^\d{8}\.json$/.test(n)).sort().pop()
+  if (!latest) throw Error('当前项目找不到该任务')
+  const task = JSON.parse(fs.readFileSync(path.join(folder, latest), 'utf8'))
+  if (task.id !== id || version(task.revision) !== latest) throw Error('任务版本不一致')
+  return task
+}
+
+function report(task) {
+  const { initial, frozen, snapshot, owner, ...view } = task
+  return view
+}
+
+export function recentTask(root, session) {
+  const folder = dir(root)
+  if (!fs.existsSync(folder)) return null
+  for (const id of fs.readdirSync(folder).filter(i => /^\d{13}-[0-9a-f-]{36}$/.test(i)).sort().reverse()) {
+    const task = readTask(root, id)
+    if (task.owner === sessionKey(session)) return report(task)
+  }
+  return null
+}
+
+function save(root, task) {
+  task.revision++
+  task.updated = new Date().toISOString()
+  publish(path.join(dir(root), task.id), version(task.revision), task)
+  return report(task)
+}
+
+// 保存有运行证据的方法说明。按符号和源码摘要检索，不会给改变后的实现套用旧验证。
+function methodDir(root, method) {
+  return path.join(projectDir(root), 'methods', hash(method.id), method.digest)
+}
+function lookupMethod(root, method) {
+  const folder = methodDir(root, method)
+  if (!fs.existsSync(folder)) return method
+  const latest = fs.readdirSync(folder).filter(f => /^\d{13}-[a-f0-9-]+\.json$/.test(f)).sort().pop()
+  return latest ? { ...JSON.parse(fs.readFileSync(path.join(folder, latest), 'utf8')), ...method } : method
+}
+
+function snapshot(root, assets) {
+  const entry = ['package.json', 'pytest.ini', 'pyproject.toml', 'setup.cfg', 'tox.ini'].map(file => {
+    const p = path.join(root, file)
+    return fs.existsSync(p) ? hash(fs.readFileSync(p)) : null
+  })
+  return { files: hash(JSON.stringify(assets.hashes)), entry: hash(JSON.stringify(entry)),
+    head: git(root, 'rev-parse', '--verify', 'HEAD').trim() }
+}
+
+function policy(root, session, baseline) {
+  const { values, layers } = settingsFor(root, session)
+  const runner = detect(root)?.runner
+  const allowed = capabilities(values, !!runner, !!baseline && baseline.runner === runner, layers)
+  return { level: allowed.level, limit: values.repairLimit }
+}
+
+function start(root, session, args) {
+  const title = required(args.title)
+  if (!Array.isArray(args.checks) || !args.checks.length || args.checks.length > 50) throw Error('需要 1 至 50 项验收条件')
+  const checks = args.checks.map(c => ({ behavior: required(c.behavior), test: required(c.test, 500), status: 'pending' }))
+  if (new Set(checks.map(c => c.test)).size !== checks.length) throw Error('验收用例重复')
+  if (!Array.isArray(args.files) || args.files.length > 50) throw Error('请列出本任务允许修复的实现文件')
+  const files = [...new Set(args.files)]
+  if (git(root, 'status', '--porcelain', '--untracked-files=all', '--', '.').trim()) throw Error('请在修改前从干净的模块开始任务')
+  const assets = inventory(root)
+  for (const f of files) {
+    localFile(root, f)
+    if (!assets.hashes[f] || assets.tests.some(t => t.file === f) || /(^|\/)(tests?|spec|__tests__|fixtures|mocks|harness)\/|(^|\/)conftest\.py$|\.config\./i.test(f)) {
+      throw Error('修复范围仅允许实现文件：' + f)
+    }
+  }
+  const methods = (args.methods || []).map(item => {
+    const found = assets.methods.find(m => m.id === item.id)
+    if (!found) throw Error('找不到声明的共享方法')
+    const cleanup = item.cleanup ? required(item.cleanup, 500) : null
+    if (item.sideEffects !== false && !cleanup) throw Error('有副作用的方法需要指定清理验证用例')
+    return { ...found, purpose: required(item.purpose), output: required(item.output),
+      sideEffects: item.sideEffects === false ? false : required(item.sideEffects), cleanup }
+  })
+  if (new Set(methods.map(m => m.id)).size !== methods.length) throw Error('方法声明重复')
+  const before = snapshot(root, assets)
+  let baseline = protectionFor(root)
+  let initialRun
+  if (!baseline) {
+    initialRun = runGate(root, { prepare: true, session, requirement: title })
+    baseline = protectionFor(root)
+    if (!baseline || !initialRun.runId || initialRun.decision !== 'pass') throw Error('无法准备保护基线：' + initialRun.reason)
+  }
+  const id = Date.now() + '-' + randomUUID()
+  const verifyOptions = { taskId: id, baselineId: baseline.id, session, force: true, full: true }
+  if (!initialRun) {
+    initialRun = runGate(root, verifyOptions)
+    if (!initialRun.runId || !initialRun.passed || initialRun.failing?.some(name => !baseline.failing.includes(name))) {
+      throw Error('已有回归或保护证据不足，先核实任务开始状态：' + initialRun.reason)
+    }
+  }
+  if (JSON.stringify(before) !== JSON.stringify(snapshot(root, inventory(root)))) throw Error('采集期间项目变化，请重新核对')
+  const existing = initialRun.failing || []
+  const protectedCases = [...new Set([...baseline.cases, ...(initialRun.passed || [])])].filter(n => !existing.includes(n))
+  const { level, limit } = policy(root, session, baseline)
+  const task = { id, title, owner: sessionKey(session), baselineId: baseline.id, beforeRun: initialRun.runId,
+    commit: before.head,
+    checks, methods, files, protectedCases, existing, runner: baseline.runner, revision: 0,
+    initial: before, snapshot: before, level, limit, attempts: 0, stalled: 0, history: [], added: [],
+    frozen: Object.fromEntries(assets.tests.map(t => [t.file, assets.hashes[t.file]])),
+    state: 'planned', reason: 'awaiting-verification' }
+  return save(root, task)
+}
+
+function inspect(root, task, assets) {
+  const current = snapshot(root, assets)
+  if (current.head !== task.initial.head || current.entry !== task.initial.entry) throw Error('任务提交或测试入口已变动，请重新核对')
+  for (const [file, digest] of Object.entries(task.frozen)) {
+    if (assets.hashes[file] !== digest) throw Error('受保护测试已修改或缺失：' + file)
+  }
+  return current
+}
+
+function verify(root, session, task, edit) {
+  const assets = inventory(root)
+  const before = inspect(root, task, assets)
+  const result = runGate(root, { taskId: task.id, baselineId: task.baselineId, session, force: true, full: true })
+  if (!result.runId) throw Error('没有可保存的运行证据：' + result.reason)
+  const after = inspect(root, task, inventory(root))
+  const valid = before.files === after.files && result.scope === 'full' && !!result.passed && !result.pending
+  const passed = new Set(valid ? result.passed : [])
+  const failing = valid ? result.failing || [] : []
+  const requirements = new Set(task.checks.map(c => c.test))
+  for (const m of task.methods) if (m.cleanup) requirements.add(m.cleanup)
+  const requiredCases = new Set([...requirements, ...task.protectedCases])
+  const missing = [...requiredCases].filter(n => !passed.has(n) && !failing.includes(n))
+  const related = failing.filter(n => requiredCases.has(n))
+  const unrelated = failing.filter(n => !requiredCases.has(n))
+  for (const c of task.checks) c.status = passed.has(c.test) ? 'passed' : failing.includes(c.test) ? 'failed' : 'pending'
+  const previous = task.history.at(-1)
+  if (edit && previous) {
+    const improved = related.length < previous.related.length && related.every(n => previous.related.includes(n))
+    task.stalled = improved ? 0 : task.stalled + 1
+  }
+  const entry = { runId: result.runId, at: new Date().toISOString(), decision: result.decision, reason: result.reason,
+    related, unrelated, missing, regressions: related.filter(n => task.protectedCases.includes(n)), edit }
+  task.history.push(entry)
+  task.snapshot = after
+  const current = policy(root, session, protectionFor(root))
+  const limit = Math.min(task.limit, current.limit)
+  const exercised = new Set(assets.tests.filter(t => t.names.some(n => passed.has(n) || failing.includes(n))).map(t => t.file))
+  const missingMethods = task.methods.filter(m => !assets.methods.some(a => a.id === m.id && a.callers.some(f => exercised.has(f))))
+  missing.push(...missingMethods.map(m => m.id))
+  task.state = 'pending'
+  if (!valid || missing.length) task.reason = !valid ? (before.files !== after.files ? 'changed-during-run' : result.reason) : 'missing-evidence'
+  else if (related.length) {
+    if (task.stalled >= 2) task.reason = 'no-improvement'
+    else if (task.attempts >= limit) task.reason = 'budget-exhausted'
+    else if (!task.files.length || Math.min(task.level, current.level) < 4) task.reason = 'manual-repair'
+    else { task.state = 'repairable'; task.reason = 'task-failures' }
+  } else if (unrelated.length) task.reason = 'unrelated-failures'
+  else if (result.decision === 'pass' && result.testResult === 'passed') {
+    task.state = 'verified'
+    task.reason = 'all-verified'
+    for (const m of task.methods) {
+      const currentMethod = assets.methods.find(a => a.id === m.id)
+      if (currentMethod) {
+        Object.assign(m, currentMethod, { verifiedRun: result.runId })
+        publish(methodDir(root, m), result.runId + '.json', m)
+      }
+    }
+  } else task.reason = 'incomplete'
+  return save(root, task)
+}
+
+function backfill(root, task, args, assets) {
+  const check = task.checks.find(c => c.test === args.test)
+  if (!check || task.protectedCases.includes(args.test) || task.existing.includes(args.test) || task.added.some(a => a.test === args.test)) {
+    throw Error('只能补充未覆盖的本任务验收条件')
+  }
+  const declared = task.methods.find(m => m.id === args.method)
+  if (!declared || declared.sideEffects !== false) throw Error('只有明确声明无副作用的方法可使用自动模板')
+  const content = generateCase(root, task.runner, assets, check, args)
+  const target = localFile(root, args.file, true)
+  try {
+    git(root, 'check-ignore', '--quiet', '--', args.file)
+    throw Error('忽略文件不能作为补测目标')
+  } catch (e) { if (e.status !== 1) throw e }
+  // 先争用下一版本，避免两个并发补测都写入后只有一个被记录。
+  task.state = 'pending'
+  task.reason = 'backfill-in-progress'
+  task.pendingTest = { file: args.file, method: args.method, test: args.test, digest: hash(content) }
+  save(root, task)
+  fs.mkdirSync(path.dirname(target), { recursive: true })
+  fs.writeFileSync(localFile(root, args.file, true), content, { flag: 'wx' })
+  task.added.push(task.pendingTest)
+  delete task.pendingTest
+  task.frozen[args.file] = hash(content)
+  task.reason = 'awaiting-verification'
+  return save(root, task)
+}
+
+function repair(root, session, task, args, assets, current) {
+  const last = task.history.at(-1)
+  if (task.state !== 'repairable' || !last?.related.includes(args.failure)) throw Error('没有可自动修复的关联失败')
+  if (!task.files.includes(args.file) || task.frozen[args.file]) throw Error('超出任务修复范围')
+  if (task.snapshot.files !== current.files) throw Error('运行后源码已变化，请先重新验证')
+  const target = localFile(root, args.file)
+  const source = fs.readFileSync(target, 'utf8')
+  const { before, after } = args
+  if (typeof before !== 'string' || !before.trim() || typeof after !== 'string' || before === after ||
+      before.length > 8192 || after.length > 8192 || source.indexOf(before) < 0 || source.indexOf(before) !== source.lastIndexOf(before)) {
+    throw Error('补丁需要唯一匹配的原文和不同的替换内容，最多各 8192 字')
+  }
+  if (hash(source) !== assets.hashes[args.file]) throw Error('仅支持未发生变化的 UTF-8 源文件')
+  const next = source.replace(before, () => after)
+  const edit = { failure: args.failure, file: args.file, before: hash(source), after: hash(next), reason: required(args.reason) }
+  // 写入前先消耗一次预算并留下意图。进程中断后必须重新验证，不能重复应用同一补丁。
+  task.attempts++
+  task.state = 'pending'
+  task.reason = 'repair-in-progress'
+  task.pendingEdit = edit
+  save(root, task)
+  const temp = target + '.' + randomUUID() + '.tmp'
+  try {
+    fs.writeFileSync(temp, next, { flag: 'wx', mode: fs.statSync(target).mode })
+    if (hash(fs.readFileSync(localFile(root, args.file))) !== edit.before) throw Error('写入前源码已变化')
+    fs.renameSync(temp, target)
+  } finally { fs.rmSync(temp, { force: true }) }
+  delete task.pendingEdit
+  return verify(root, session, task, edit)
+}
+
+export function callTask(root, session, name, args) {
+  if (name === 'task_assets') {
+    const { tests, methods } = inventory(root)
+    const query = (args.query == null ? '' : required(args.query)).toLowerCase()
+    const match = value => JSON.stringify(value).toLowerCase().includes(query)
+    return { tests: tests.filter(match).slice(0, 100),
+      methods: methods.map(m => lookupMethod(root, m)).filter(match).slice(0, 100) }
+  }
+  if (name === 'task_start') return start(root, session, args)
+  const task = readTask(root, args.id)
+  if (task.owner !== sessionKey(session)) throw Error('当前会话无法操作该任务')
+  if (name === 'task_get') return report(task)
+  if (task.revision !== args.revision) throw Error('任务已变化，请重新读取')
+  const baseline = protectionFor(root)
+  if (!baseline || baseline.id !== task.baselineId) throw Error('保护基线已变动')
+  const config = policy(root, session, baseline)
+  if (task.pendingTest) {
+    const { file, digest } = task.pendingTest
+    if (fs.existsSync(localFile(root, file, true))) {
+      if (hash(fs.readFileSync(localFile(root, file))) !== digest) throw Error('补测文件与记录不一致，请核对')
+      task.added.push(task.pendingTest)
+      task.frozen[file] = digest
+    }
+    delete task.pendingTest
+  }
+  if (task.pendingEdit && name !== 'task_verify') throw Error('上次修复尚未完成，请先重新验证')
+  if (name === 'task_verify') {
+    const edit = task.pendingEdit
+    delete task.pendingEdit
+    return verify(root, session, task, edit)
+  }
+  const assets = inventory(root)
+  const current = inspect(root, task, assets)
+  if (name === 'task_backfill') {
+    if (Math.min(task.level, config.level) < 3) throw Error('补测需要 L3 及以上')
+    return backfill(root, task, args, assets)
+  }
+  if (name !== 'task_repair' || Math.min(task.level, config.level) < 4 || task.attempts >= Math.min(config.limit, task.limit) || task.stalled >= 2) {
+    throw Error('任务修复未授权或预算已用尽')
+  }
+  return repair(root, session, task, args, assets, current)
+}
