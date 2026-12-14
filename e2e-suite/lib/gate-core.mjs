@@ -19,6 +19,7 @@
  * 注意：本模块禁止顶层读取 stdin / 计算 cwd——stdin 归各薄壳自己管（MCP 用它传 JSON-RPC）。
  */
 import { observeNode, nodeFailures, nodeFailCount, checkEvidence, passedNames } from './evidence.mjs'
+import { appendRun, hostSession, projectIdentity, settingsFor } from './project-store.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
@@ -43,10 +44,7 @@ export function findRoot(start) {
 }
 
 export function stateFor(projectRoot) {
-  // 与 MCP 工作区绑定一致。短路径、目录联接和符号链接都指向同一份门禁状态。
-  let root = path.resolve(projectRoot)
-  try { root = fs.realpathSync.native(root) } catch { /* 已移除的项目仍可按路径清理状态 */ }
-  const normalized = process.platform === 'win32' ? root.toLowerCase().replaceAll('\\', '/') : root
+  const normalized = projectIdentity(projectRoot)
   const key = crypto.createHash('sha1').update(normalized).digest('hex').slice(0, 12)
   const stateDir = path.join(os.tmpdir(), 'zcode-test-gate', key)
   return {
@@ -456,6 +454,14 @@ function gitChanges(projectRoot) {
   return rows.map(row => row.slice(3)).filter(f => f.startsWith(prefix)).map(f => f.slice(prefix.length)).filter(isCodePath)
 }
 
+function headRevision(root) {
+  if (process.env.TEST_GATE_GIT_CHECK === '0') return null
+  const git = spawnSync('git', ['rev-parse', '--verify', 'HEAD'], {
+    cwd: root, encoding: 'utf8', timeout: 2000, windowsHide: true,
+  })
+  return git.status === 0 ? git.stdout.trim() : null
+}
+
 function dirtyPaths(root, st) {
   let marked = []
   try { marked = fs.readFileSync(st.markerPath, 'utf8').split('\n').filter(Boolean) } catch {}
@@ -474,8 +480,54 @@ function expectedTests(root, files, runner) {
 }
 
 // 判定与测试结果分离。保留本地首红基线策略，CI 不接受失败、不改变本地基线。
-export function runGate(projectRoot, { skipDirtyCheck = false, force = false, ci = false, full = false, plan: injectedPlan } = {}) {
+export function runGate(projectRoot, options = {}) {
+  const workspace = options.workspace || projectRoot
+  const session = options.session || hostSession()
+  let config
+  try { config = settingsFor(workspace, session, options.once) }
+  catch (error) {
+    return { decision: 'unevaluated', reason: 'invalid-settings', testResult: 'unknown', scope: 'none',
+      messages: [error.message] }
+  }
+  const { values, sources, revision, capabilities } = config
+  const strict = options.ci || values.profile === 'strict'
+  const policy = { values, sources, revision, capabilities, strict: !!strict,
+    budgetMs: options.ci ? null : values.foregroundBudgetMs }
+  if (!options.force && !options.ci && !capabilities.automatic) {
+    return { decision: 'pass', reason: 'automation-disabled', testResult: 'not-run', scope: 'none', policy }
+  }
+  const started = Date.now()
+  const attempts = []
+  const deadline = started + (policy.budgetMs ?? Infinity)
+  const context = { ...options, strict, policy, attempts, deadline }
+  const result = evaluateGate(projectRoot, context)
+  result.policy = policy
+  if (!['skip-dirty-check', 'clean-turn'].includes(result.reason)) {
+    const { decision, reason, runner, scope, testResult, evidence, failing, fresh } = result
+    try {
+      const run = appendRun(workspace, session, { runner, decision, reason, scope, testResult, evidence,
+        failing, fresh, policy, attempts, changedFiles: context.changedFiles, commit: context.commit,
+        module: path.relative(workspace, projectRoot) || '.',
+        durationMs: Date.now() - started, trigger: options.ci ? 'ci' : options.force ? 'manual' : 'stop' })
+      result.runId = run.id
+      if (context.clearMarker) context.clearMarker()
+    } catch (error) {
+      result.messages = [...(result.messages || []), '运行历史保存失败：' + error.message]
+    }
+  }
+  return result
+}
+
+function evaluateGate(projectRoot, context) {
+  const { skipDirtyCheck = false, force = false, ci = false, full = false,
+    plan: injectedPlan, strict, policy, deadline, attempts } = context
   const st = stateFor(projectRoot)
+  function executeStep(step, env) {
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) return { error: { code: 'ETIMEDOUT' }, status: null }
+    return runStep(projectRoot, { ...step, env: { ...step.env, ...env },
+      timeout: Math.min(step.timeout || 300000, remaining) })
+  }
   let nsWarnings = [], selection = null, evidence = null
   const R = (decision, reason, extra = {}) => {
     const testResult = ['no-test-stack', 'skip-dirty-check', 'clean-turn', 'build-failed-first', 'build-failed'].includes(reason) ? 'not-run'
@@ -494,24 +546,37 @@ export function runGate(projectRoot, { skipDirtyCheck = false, force = false, ci
     }
     return result
   }
-  const clearMarker = () => { try { fs.unlinkSync(st.markerPath) } catch {} }
+  // 延迟至记录落盘后清理，保留测试运行期间追加的改动。
+  let marker
+  try { marker = fs.readFileSync(st.markerPath, 'utf8') } catch {}
+  const clearMarker = () => {
+    if (marker === undefined) return
+    context.clearMarker = () => {
+      try {
+        if (fs.readFileSync(st.markerPath, 'utf8') === marker) fs.unlinkSync(st.markerPath)
+      } catch { /* 其他进程已处理 */ }
+    }
+  }
 
   if (skipDirtyCheck) return R('pass', 'skip-dirty-check')
   const dirtyFiles = dirtyPaths(projectRoot, st)
+  context.changedFiles = dirtyFiles
   if (!ci && !force && !dirtyFiles.length) return R('pass', 'clean-turn')
+  context.commit = headRevision(projectRoot)
   const plan = injectedPlan || detect(projectRoot)
   if (!plan) {
     if (!ci) clearMarker()
-    return R(ci ? 'unevaluated' : 'pass', 'no-test-stack')
+    return R(strict ? 'unevaluated' : 'pass', 'no-test-stack')
   }
   log(st, `${force ? 'RUN' : 'STOP'} 门禁启动 runner=${plan.runner} root=${projectRoot}`)
 
   for (const b of plan.build || []) {
-    const r = runStep(projectRoot, b)
+    const r = executeStep(b)
+    attempts.push({ stage: 'build', status: r.status, error: r.error?.code })
     const fail = spawnFailure(r)
     if (fail) {
       log(st, `构建器不可用(${b.cmd}): ${fail.message} — unevaluated`)
-      return R('unevaluated', 'build-tool-missing', { runner: plan.runner,
+      return R('unevaluated', fail.kind === 'timeout' ? 'build-timeout' : 'build-tool-missing', { runner: plan.runner,
         messages: [`构建器不可用（${fail.message}），本次无法评估测试状态`] })
     }
     if (r.status !== 0) {
@@ -520,7 +585,7 @@ export function runGate(projectRoot, { skipDirtyCheck = false, force = false, ci
       // 首红登记、之后打回——与测试基线同一生命周期。原实现"首放"但从不登记，
       // 导致构建永远失败的项目每回合都命中"首次"分支、永久放行。
       // 脏标记保留：构建红不因"本回合没再改文件"而变成 clean-turn 放行。
-      if (!ci && !base0 && !fs.existsSync(st.everGreenPath)) {
+      if (!strict && !base0 && !fs.existsSync(st.everGreenPath)) {
         saveBaseline(st, projectRoot, { failing: [], buildOnly: true, signature: sig(String(r.status)) })
         log(st, '构建失败（首红）— 登记构建基线并放行一次，后续构建失败将打回')
         return R('pass', 'build-failed-first', { runner: plan.runner,
@@ -532,12 +597,12 @@ export function runGate(projectRoot, { skipDirtyCheck = false, force = false, ci
     }
   }
   // 构建成功：构建基线作废（否则测试红会被当成"新增"而无法建立测试基线）
-  if (!ci && loadBaseline(st)?.buildOnly) {
+  if (!strict && loadBaseline(st)?.buildOnly) {
     try { fs.unlinkSync(st.baselinePath) } catch {}
   }
 
   const expected = expectedTests(projectRoot, dirtyFiles, plan.runner)
-  nsWarnings = [...new Set(dirtyFiles.map(f => {
+  if (policy.values.namespaceWarnings) nsWarnings = [...new Set(dirtyFiles.map(f => {
     const content = readSampleIfSource(path.join(projectRoot, f))
     return content === null ? checkNamespace(f) : checkNamespace(f, { content })
   }).filter(Boolean))]
@@ -545,7 +610,7 @@ export function runGate(projectRoot, { skipDirtyCheck = false, force = false, ci
 
   // TIA：pytest/go 能把脏文件映射到测试目标；映射不全 → 安全侧全量（只多跑不漏跑）
   let testStep = plan.test
-  const selected = !ci && !full && plan.select ? plan.select(projectRoot, dirtyFiles) : null
+  const selected = !strict && !full && plan.select ? plan.select(projectRoot, dirtyFiles) : null
   if (selected && selected.args) {
     testStep = { ...plan.test, args: selected.args }
     selection = selected
@@ -554,7 +619,7 @@ export function runGate(projectRoot, { skipDirtyCheck = false, force = false, ci
 
   // 首跑、补全和重跑使用相同的执行证据与异常检查。
   function attempt(step) {
-    const execute = env => runStep(projectRoot, { ...step, env })
+    const execute = env => executeStep(step, env)
     const result = plan.runner === 'node-test' ? observeNode(execute) : execute()
     const out = (result.stdout || '') + '\n' + (result.stderr || '')
     const failure = spawnFailure(result)
@@ -565,8 +630,12 @@ export function runGate(projectRoot, { skipDirtyCheck = false, force = false, ci
     const parseIncomplete = failedCount !== null && failedCount > names.length
     const toolError = failure || result.signal || result.status === null ||
       (plan.runner === 'pytest' && [2, 3, 4].includes(result.status))
-    const problem = failure ? 'test-tool-missing' : toolError ? 'runner-error' : issue ||
+    const problem = failure?.kind === 'timeout' ? 'test-timeout' : failure ? 'test-tool-missing' : toolError ? 'runner-error' : issue ||
       (result.status === 0 && (names.length || failedCount > 0) ? 'inconsistent-result' : null)
+    attempts.push({ stage: 'test', scope: selection ? 'subset' : 'full', status: result.status,
+      problem, evidence: observed, failing: names,
+      targets: selection && ['pytest', 'gotest'].includes(plan.runner)
+        ? selection.args.slice(plan.runner === 'gotest' ? 1 : plan.test.args.length) : undefined })
     return { result, out, names, failedCount, parseIncomplete, problem, message: failure?.message }
   }
   const unknown = (run, reason = run.problem) => R('unevaluated', reason, {
@@ -585,10 +654,13 @@ export function runGate(projectRoot, { skipDirtyCheck = false, force = false, ci
     if (run.problem) return unknown(run)
   }
   const { result: t, out, names, failedCount, parseIncomplete } = run
-  if (ci) {
-    if (t.status === 0) return R('pass', 'green', { runner: plan.runner })
+  if (strict) {
+    if (t.status === 0) {
+      if (!ci) clearMarker()
+      return R('pass', 'green', { runner: plan.runner })
+    }
     if (!names.length || parseIncomplete) return unknown(run, 'unparsable')
-    return R('block', 'ci-failures', { runner: plan.runner, failing: names, tail: out.slice(-3000) })
+    return R('block', ci ? 'ci-failures' : 'strict-failures', { runner: plan.runner, failing: names, tail: out.slice(-3000) })
   }
   const q = loadQuarantine(st)
 
@@ -658,6 +730,10 @@ export function runGate(projectRoot, { skipDirtyCheck = false, force = false, ci
 
   // 基线外新增失败 → 先重跑一次甄别抖动（QAPractices 三信号里 hook 场景能做的：确定性复现）
   if (fresh.length) {
+    if (policy.values.profile === 'light') {
+      return R('unevaluated', 'retry-pending', { runner: plan.runner, fresh,
+        messages: ['轻量检查发现新增失败，待复验：' + fresh.join(', ')] })
+    }
     log(st, `新增失败 ${fresh.length} 个 — 重跑一次甄别抖动`)
     const second = attempt(testStep)
     if (second.problem) return unknown(second, 'rerun-' + second.problem)

@@ -4,47 +4,89 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>项目测试</title>
 <style>
-  :root { color-scheme: light dark; font: 14px/1.5 system-ui, sans-serif; color: CanvasText; background: Canvas }
-  * { box-sizing: border-box }
-  body { margin: 0; padding: 16px }
-  main { display: grid; gap: 14px; max-width: 600px; margin: 0 auto }
-  h1, h2, p { margin: 0 }
-  h1 { font-size: 21px; letter-spacing: -.015em }
-  h2 { font-size: 14px }
-  section, form { border: 1px solid color-mix(in srgb, CanvasText 22%, Canvas); border-radius: 12px; padding: 14px }
-  label { font-weight: 600 }
-  .muted { opacity: .75 }
-  #path { overflow-wrap: anywhere; margin-top: 3px; font-size: 12px }
-  button, select { font: inherit; border: 1px solid color-mix(in srgb, CanvasText 30%, Canvas); border-radius: 7px; padding: 5px 10px }
-  select { width: 100%; margin-top: 6px }
-  button { cursor: pointer }
-  button:disabled { cursor: default }
-  form p, section p { margin-top: 6px }
-  .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap }
-  .actions { margin-top: 10px }
-  [hidden] { display: none !important }
+  :root { color-scheme:light dark; font:14px/1.5 Inter,system-ui,"Microsoft YaHei",sans-serif;
+    --line:light-dark(#dce1e6,#394248); --muted:light-dark(#576675,#acb6c2);
+    --accent:light-dark(#006e60,#6ce0c7); --soft:light-dark(#ecf6f3,#18352f);
+    --paper:light-dark(#fff,#1c2024); --ink:light-dark(#182533,#f2f5f7); color:var(--ink); background:var(--paper) }
+  * { box-sizing:border-box }
+  body { margin:0; padding:16px; overflow-wrap:anywhere }
+  main { max-width:680px; margin:auto }
+  h1,h2,p { margin:0 }
+  h1 { font-size:20px; letter-spacing:-.02em }
+  h2 { font-size:15px; margin:18px 0 8px }
+  button,select,input { border:1px solid var(--line); border-radius:8px; padding:8px 10px;
+    background:var(--paper); color:inherit; font:inherit; max-width:100% }
+  button,select { cursor:pointer }
+  button:hover:enabled { border-color:var(--accent) }
+  button:disabled { opacity:.52; cursor:default }
+  :focus-visible { outline:2px solid var(--accent); outline-offset:2px }
+  .row { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px }
+  .muted,small { font-size:12px; color:var(--muted) }
+  #path { margin:6px 0 12px }
+  #message { font-size:13px; margin:8px 0; color:var(--accent) }
+  #message.error,.failed { color:light-dark(#ac3323,#ff9d91) }
+  nav { display:flex; gap:16px; border-bottom:1px solid var(--line); margin-bottom:16px }
+  nav button { padding:9px 0; border:0; border-bottom:2px solid transparent; border-radius:0 }
+  nav button[aria-pressed=true] { font-weight:650; border-color:var(--accent); color:var(--accent) }
+  .primary { background:var(--accent); color:var(--paper); border-color:var(--accent); font-weight:600 }
+  article { padding:15px; background:var(--soft); border-radius:12px; margin:12px 0 }
+  #result { margin:6px 0; font-weight:650; font-size:18px }
+  .field,.record { padding:12px 0; border-bottom:1px solid var(--line) }
+  .record { width:100%; text-align:left; border-radius:0; border-width:0 0 1px }
+  .field select,.field input { width:48%; min-width:128px }
+  .field small { display:block }
+  .actions { margin:14px 0 }
+  #projects { width:100% }
+  #detail { scroll-margin-top:10px }
+  #detail:focus { outline:none }
+  .stat { padding:8px 0; border-bottom:1px solid var(--line); font-size:13px }
+  .record small { display:block; margin-top:4px }
+  .record:hover { color:var(--accent) }
+  #limits,#hint { margin-top:8px }
+  #message:empty { display:none }
+  #settings .row { gap:6px }
+  #range input { width:100%; margin:4px 0 8px }
+  details { margin:10px 0 }
+  [hidden] { display:none!important }
 </style>
 <main>
-  <header class="row">
-    <h1 id="title">项目测试</h1>
-    <button id="refresh" type="button" disabled>刷新</button>
-  </header>
-  <p id="path" class="muted" hidden></p>
+  <header class="row"><h1 id="title">项目测试</h1><button id="refresh" disabled>刷新</button></header>
+  <p id="path" class="muted"></p>
   <p id="message" role="status">正在连接项目服务…</p>
-  <section id="selection" hidden>
-    <label for="projects">选择工作区</label>
-    <select id="projects"></select>
-  </section>
-  <section id="recent" hidden>
-    <h2>最近运行</h2>
-    <p id="result"></p>
-    <p id="details" class="muted"></p>
-  </section>
-  <form id="settings" hidden>
-    <label><input id="repair" type="checkbox"> 自动修复偏好</label>
-    <p class="muted">原型设置保存在本机当前项目，自动修复功能尚未接入。</p>
-    <div class="row actions"><button id="save" type="button" disabled>保存偏好</button></div>
-  </form>
+  <select id="projects" hidden aria-label="切换工作区"></select>
+  <div id="console" hidden>
+    <nav><button data-tab="overview">总览</button><button data-tab="settings">设置</button><button data-tab="history">运行记录</button></nav>
+    <section id="overview">
+      <article><small>最近运行</small><p id="result"></p><p class="muted" id="details"></p></article>
+      <div class="row"><h2>当前策略</h2><button id="configure">调整设置</button></div>
+      <p id="summary"></p>
+      <p id="limits" class="muted"></p>
+      <div class="actions row"><button class="primary" id="run">立即完整验证</button><button id="custom">只用一次</button></div>
+    </section>
+    <section id="settings" hidden>
+      <div class="row"><label for="scope">应用范围</label><select id="scope">
+        <option value="project">本机当前项目</option><option value="session">仅本次会话</option>
+        <option value="once">只用一次</option><option value="global">个人全局默认</option>
+      </select></div>
+      <p class="muted" id="hint"></p>
+      <div id="fields"></div>
+      <p id="preview" class="muted" aria-live="polite"></p>
+      <div class="actions row"><button id="reset">恢复继承</button><button class="primary" id="save">保存设置</button></div>
+      <div id="changes"></div>
+    </section>
+    <section id="history" hidden>
+      <div class="row"><select id="filter" aria-label="筛选判定"><option value="">全部判定</option><option value="block">已拦截</option><option value="unevaluated">无法评估</option><option value="pass">放行</option></select>
+      <label id="sessionFilter"><input type="checkbox" id="sessionOnly"> 仅本次会话</label></div>
+      <details id="range">
+        <summary>按日期和模块筛选</summary>
+        <label>运行日期<input type="date" id="day"></label>
+        <label>模块相对路径<input id="module" placeholder="全部模块"></label>
+        <button id="applyFilter">应用筛选</button>
+      </details>
+      <div id="records"></div><button id="more" hidden>加载更多</button>
+      <div id="detail" tabindex="-1"></div>
+    </section>
+  </div>
 </main>
 <script>
   const $ = id => document.getElementById(id)
@@ -62,7 +104,7 @@
       const timer = setTimeout(() => {
         requests.delete(id)
         reject(Error(needsApproval ? '等待超时，请刷新核对当前项目设置。' : '连接超时，请重新打开面板。'))
-      }, needsApproval ? 120000 : 7000)
+      }, params.name === 'project_run' ? 1200000 : needsApproval ? 120000 : 7000)
       requests.set(id, response => {
         clearTimeout(timer)
         if (response.error) reject(Error(response.error.message))
@@ -87,43 +129,308 @@
     if (r.isError) throw Error(r.content?.[0]?.text || '工具调用失败')
     return r.structuredContent || JSON.parse(r.content[0].text)
   }
-  function render(value) {
+
+  const scopes = { defaults:'内置默认', global:'个人默认', shared:'项目共享', project:'本机项目', session:'本次会话', once:'单次' }
+  const profiles = { light:'轻量', balanced:'均衡', strict:'严格' }
+  const modes = { assisted:'辅助', automatic:'自动', autonomous:'自主' }
+  const decisions = { pass:'放行', block:'已拦截', unevaluated:'无法评估' }
+  const results = { passed:'测试通过', failed:'测试有失败', flaky:'复验恢复', unknown:'结果未知', 'not-run':'未运行' }
+  const fields = {
+    level:['自主等级', ['关闭','建议','自动测试','主动补测','自主修复','持续进化'].map((v,i)=>'L'+i+' · '+v)],
+    mode:['运行模式', modes], profile:['检查强度', profiles],
+    foregroundBudgetMs:['前台预算（秒）'], namespaceWarnings:['命名提醒', { true:'开启', false:'关闭' }],
+  }
+  let next, draftId, selectedTab = 'overview'
+  function operationId() {
+    return crypto.getRandomValues(new Uint32Array(4)).join('-')
+  }
+  function el(tag, text) {
+    const node = document.createElement(tag)
+    if (text !== undefined) node.textContent = text
+    return node
+  }
+  function tab(name) {
+    selectedTab = name
+    for (const button of document.querySelectorAll('[data-tab]')) {
+      const active = button.dataset.tab === name
+      button.setAttribute('aria-pressed', String(active))
+      $(button.dataset.tab).hidden = !active
+    }
+  }
+  function notify(text, error=false) {
+    $('message').textContent = text
+    $('message').classList.toggle('error', error)
+  }
+  function when(at) { return new Date(at).toLocaleString('zh-CN',{hour12:false}) }
+  function valueText(key,value) {
+    if (value === undefined) return '继承'
+    if (key === 'foregroundBudgetMs') return (value/1000)+' 秒'
+    return fields[key]?.[1]?.[value] ?? (value ? '开启' : '关闭')
+  }
+  function stat(title,text) {
+    const line = el('div')
+    line.className = 'row stat'
+    line.append(el('span',title),el('span',text))
+    return line
+  }
+  const reasons = {
+    'green':'通过', 'subset-green':'选中用例通过', 'baseline-created':'首次登记失败',
+    'known-failures':'已有失败', 'no-test-stack':'未检测到测试入口',
+    'test-timeout':'超过测试预算', 'strict-failures':'严格检查失败',
+    'tests-not-discovered':'缺少文件执行证据', 'no-tests-executed':'无用例执行',
+    'new-failures':'新增失败', 'retry-pending':'待复验', 'regression-after-green':'出现回归'
+  }
+  function outcome(r) { return decisions[r.decision] + ' · ' + results[r.testResult] }
+  function info(r) {
+    return [when(r.at), r.runner, { full:'完整入口', subset:'子集', none:'未执行' }[r.scope],
+      r.reason === 'green' ? '' : reasons[r.reason] || r.reason,
+      r.module === '.' ? '' : r.module].filter(Boolean).join(' · ')
+  }
+  function editor() {
+    const scope = $('scope').value
+    const once = scope === 'once'
+    draftId = operationId()
+    $('fields').replaceChildren()
+    $('hint').textContent = {
+      global:'影响所有继承个人默认的项目。', project:'下次调度生效，项目共享值由仓库配置维护。',
+      session:'只覆盖当前项目的本次会话。', once:'这次验证结束后自动失效。'
+    }[scope]
+    $('save').textContent = once ? '立即验证' : '保存设置'
+    $('reset').hidden = once
+    for (const [key,[label,choices]] of Object.entries(fields)) {
+      if (once && !['profile','foregroundBudgetMs','namespaceWarnings'].includes(key)) continue
+      const input = el(choices ? 'select' : 'input')
+      const field = el('label')
+      field.className = 'row field'
+      const title = el('span',label)
+      title.append(el('small',valueText(key,current.values[key])+' · ' + scopes[current.sources[key]]))
+      input.id = key
+      if (choices) {
+        input.add(new Option('继承', ''))
+        for (const [code,text] of Object.entries(choices)) input.add(new Option(text, code))
+      } else {
+        input.type = 'number'
+        input.min = '0.001'
+        input.max = '1200'
+        input.step = '0.001'
+        input.placeholder = '继承'
+      }
+      const value = current.layers[scope]?.[key]
+      input.value = value === undefined ? '' : key === 'foregroundBudgetMs' ? value/1000 : value
+      input.oninput = () => { draftId = operationId(); preview() }
+      field.append(title,input)
+      $('fields').append(field)
+    }
+    const repair = el('input')
+    repair.type = 'checkbox'
+    repair.id = 'repair'
+    repair.disabled = true
+    repair.checked = current.autoRepair
+    const unavailable = el('label')
+    unavailable.append(repair, ' 自动修复 · 尚未接入')
+    $('fields').append(unavailable)
+    preview()
+    $('changes').replaceChildren()
+    const changes = current.changes[scope] || []
+    if (!changes.length) return
+    const undo = el('button','撤销最近变更')
+    undo.onclick = () => change('settings_revert',{ changeId:changes[0].id },operationId())
+    $('changes').append(undo,el('h2','设置变更'))
+    for (const c of changes) {
+      const item = el('details')
+      item.append(el('summary',when(c.at)+(c.reverts?' · 撤销':' · 更新')))
+      for (const key of new Set([...Object.keys(c.before), ...Object.keys(c.after)])) {
+        if (c.before[key] === c.after[key]) continue
+        item.append(stat(fields[key]?.[0] || '自动修复偏好', valueText(key,c.before[key])+' → '+valueText(key,c.after[key])))
+      }
+      $('changes').append(item)
+    }
+  }
+  function preview() {
+    const scope = $('scope').value
+    const changed = []
+    for (const input of $('fields').querySelectorAll('select,input:enabled')) {
+      const key = input.id
+      let value, source
+      for (const layer of ['defaults','global','shared','project','session','once']) {
+        const v = layer === scope ? input.value : current.layers[layer]?.[key]
+        if (v === '' || v === undefined) continue
+        value = layer === scope && key === 'foregroundBudgetMs' ? Math.round(Number(v)*1000) : v
+        source = layer
+      }
+      if (String(value) !== String(current.values[key]) || source !== current.sources[key]) {
+        changed.push(fields[key][0]+' → '+valueText(key,value)+'（'+scopes[source]+'）')
+      }
+    }
+    $('preview').textContent = changed.length ? '预计生效 · '+changed.join('，') : ''
+  }
+  function populate(value) {
     current = value.project ? value : undefined
+    $('console').hidden = !current
     $('title').textContent = current?.project.name || '项目测试'
     $('path').textContent = current?.project.root || ''
-    $('path').hidden = !current
-    $('message').textContent = value.message || ''
-    $('selection').hidden = !value.projects?.length
-    const options = value.projects?.map(p => new Option(p.name + ' · ' + p.root, p.binding)) || []
-    $('projects').replaceChildren(new Option('请选择…', ''), ...options)
-    $('recent').hidden = $('settings').hidden = !current
-    if (!current) return
-    const run = current.lastRun
-    const decisions = { pass: '放行', block: '已拦截', unevaluated: '无法评估' }
-    const results = { passed: '测试通过', failed: '测试有失败', flaky: '重跑恢复', unknown: '结果未知', 'not-run': '未运行' }
-    $('result').textContent = run ? decisions[run.decision] + ' · ' + results[run.testResult] : '本机暂无运行记录'
-    $('details').textContent = run ? [new Date(run.at).toLocaleString(), run.runner, run.scope, run.reason].join(' · ') : ''
-    $('repair').checked = current.autoRepair
+    notify(value.message || '')
+    if (!current) {
+      $('projects').hidden = !value.projects?.length
+      $('projects').replaceChildren(new Option('请选择工作区',''),...(value.projects||[]).map(p=>new Option(p.root,p.binding)))
+      return
+    }
+    $('projects').value = current.project.binding
+    const {lastRun:r,values:v,capabilities:c} = current
+    $('result').textContent = r ? outcome(r) : '暂无运行记录'
+    $('result').classList.toggle('failed',r?.testResult==='failed')
+    $('details').textContent = r ? info(r) : ''
+    $('summary').textContent = ['请求 L'+v.level+' / 可用 L'+c.level, modes[v.mode],profiles[v.profile], v.foregroundBudgetMs/1000+' 秒', c.automatic?'收工自动检查':'手动检查'].join(' · ')
+    $('limits').textContent = c.reasons.join('。')
+    $('scope').querySelector('[value=session]').disabled = !value.sessionAvailable
+    $('scope').querySelector('[value=session]').hidden = !value.sessionAvailable
+    if (!value.sessionAvailable && $('scope').value === 'session') $('scope').value = 'project'
+    $('sessionFilter').hidden = !value.sessionAvailable
+    $('sessionOnly').checked = false
+    $('filter').value = ''
+    appliedFilters = {}
+    $('day').value = $('module').value = ''
+    records(value.runs)
+    editor()
+    tab(selectedTab)
   }
+  function records(page, append=false) {
+    if (!append) {
+      $('records').replaceChildren()
+      $('detail').replaceChildren()
+    }
+    for (const r of page.items) {
+      const item = el('button')
+      item.className = 'record'
+      item.append(el('div',outcome(r)),el('small',info(r)))
+      item.onclick = () => perform(async () => {
+        const run = await bound('run_detail',{id:r.id})
+        const panel = $('detail')
+        panel.replaceChildren(el('h2','运行详情'),el('p',info(run)),
+          stat('触发方式', {manual:'手动',stop:'收工',ci:'CI'}[run.trigger]),
+          stat('耗时', (run.durationMs/1000).toFixed(2)+' 秒'), stat('模块',run.module))
+        if (run.commit) panel.append(stat('运行前 HEAD',run.commit.slice(0,12)))
+        for (const [index,attempt] of run.attempts.entries()) {
+          panel.append(el('h2',(attempt.stage==='build'?'构建':'测试')+' · '+(index+1)),
+            stat('退出码',attempt.status ?? '未知'))
+          const evidence = attempt.evidence
+          if (evidence?.total != null) panel.append(stat('用例 / 跳过',evidence.total+' / '+evidence.skipped))
+          if (attempt.problem || attempt.error) panel.append(el('p',attempt.problem || attempt.error))
+          for (const target of attempt.targets || []) panel.append(stat('选中目标',target))
+          for (const file of evidence?.missing || []) panel.append(stat('缺少执行证据',file))
+          for (const name of attempt.failing || []) panel.append(stat('失败',name))
+        }
+        panel.append(el('h2','运行时策略'))
+        for (const [key,[label]] of Object.entries(fields)) {
+          panel.append(stat(label,valueText(key,run.policy.values[key])+' · '+scopes[run.policy.sources[key]]))
+        }
+        panel.append(stat('严格判定',run.policy.strict?'开启':'关闭'))
+        if (run.changedFiles?.length) {
+          const files = el('details')
+          files.append(el('summary','改动文件 · '+run.changedFiles.length))
+          for (const file of run.changedFiles) files.append(el('p',file))
+          panel.append(files)
+        }
+        panel.scrollIntoView({block:'start'})
+        panel.focus()
+        notify('')
+      })
+      $('records').append(item)
+    }
+    if (!$('records').children.length) $('records').append(el('p','没有匹配的运行记录'))
+    next = page.next
+    $('more').hidden = next === null
+  }
+  function bound(name,args) { return tool(name,{ binding:current.project.binding,...args }) }
   async function perform(action) {
     if (busy || !ready) return
     busy = true
-    for (const id of ['refresh', 'save', 'repair', 'projects']) $(id).disabled = true
-    try { render(await action()) }
-    catch (e) { $('message').textContent = e.message }
+    $('console').inert = true
+    $('refresh').disabled = $('projects').disabled = true
+    try { await action() }
+    catch(e) { notify(e.message,true) }
     finally {
       busy = false
-      for (const id of ['refresh', 'save', 'repair', 'projects']) $(id).disabled = false
+      $('console').inert = false
+      $('refresh').disabled = $('projects').disabled = false
     }
   }
-  $('refresh').onclick = () => perform(() => tool('project_overview'))
-  $('projects').onchange = () => {
-    if ($('projects').value) perform(() => tool('project_overview', { binding: $('projects').value }))
+  function change(name,data,id) {
+    const args = { scope:$('scope').value, revision:current.revision, operationId:id, ...data }
+    return perform(async()=>populate(await bound(name,args)))
   }
-  $('save').onclick = () => {
-    if (current) perform(() => tool('project_settings', {
-      binding: current.project.binding, revision: current.revision, autoRepair: $('repair').checked
-    }))
+  function run(once) {
+    perform(async()=>{
+      const r = await bound('project_run',{once})
+      const page = await bound('project_overview',{})
+      tab('overview')
+      populate(page)
+      if (!r.runId) notify(r.messages?.join(' ') || outcome(r),true)
+      else notify('')
+    })
+  }
+  let appliedFilters = {}
+  function loadRecords(offset) {
+    perform(async()=>{
+      if (offset === 0) {
+        appliedFilters = {sessionOnly:$('sessionOnly').checked}
+        if ($('filter').value) appliedFilters.decision = $('filter').value
+        if ($('module').value.trim()) appliedFilters.module = $('module').value.trim()
+        if ($('day').value) {
+          const date = new Date($('day').value+'T00:00:00')
+          appliedFilters.from = date.getTime()
+          appliedFilters.until = date.setDate(date.getDate()+1)
+        }
+      }
+      const page = await bound('runs_list',{offset,...appliedFilters})
+      records(page,offset>0)
+      notify(page.unreadable ? '部分历史记录无法读取。' : '')
+    })
+  }
+  for (const button of document.querySelectorAll('[data-tab]')) button.onclick=()=>tab(button.dataset.tab)
+  $('run').onclick=()=>run({})
+  $('configure').onclick=()=>tab('settings')
+  $('custom').onclick=()=>{ $('scope').value='once';editor();tab('settings') }
+  $('more').onclick=()=>loadRecords(next)
+  $('filter').onchange=$('sessionOnly').onchange=()=>loadRecords(0)
+  $('applyFilter').onclick=()=>loadRecords(0)
+  $('scope').onchange=editor
+  $('refresh').onclick=()=>perform(async()=>{
+    tab('overview')
+    $('scope').value='project'
+    populate(await tool('project_overview'))
+  })
+  $('projects').onchange=()=>{
+    const binding = $('projects').value
+    $('console').hidden=true
+    current=undefined
+    if (binding) perform(async()=>{
+      tab('overview')
+      $('scope').value='project'
+      populate(await tool('project_overview',{binding}))
+    })
+  }
+  $('reset').onclick=()=>{
+    for (const input of $('fields').querySelectorAll('select,input:enabled')) input.value=''
+    draftId=operationId()
+    preview()
+    notify('已清空本层草稿，保存后恢复继承。')
+  }
+  $('save').onclick=()=>{
+    const patch = {}
+    const once = $('scope').value==='once'
+    for (const input of $('fields').querySelectorAll('select,input:enabled')) {
+      if (!input.reportValidity()) return
+      const key = input.id
+      if (input.value==='') {
+        if (!once) patch[key]=null
+      } else if (key==='foregroundBudgetMs') patch[key]=Math.round(Number(input.value)*1000)
+      else if (key==='level') patch[key]=Number(input.value)
+      else if (key==='namespaceWarnings') patch[key]=input.value==='true'
+      else patch[key]=input.value
+    }
+    if (once) run(patch)
+    else change('settings_update',{patch},draftId)
   }
   async function start() {
     try {
@@ -134,7 +441,7 @@
       if (typeof ResizeObserver === 'function') new ResizeObserver(() => {
         send({ method: 'ui/notifications/size-changed', params: { height: Math.ceil(document.body.getBoundingClientRect().height) } })
       }).observe(document.body)
-      await perform(() => tool('project_overview'))
+      await perform(async () => populate(await tool('project_overview')))
     } catch (e) { $('message').textContent = e.message }
   }
   start()
