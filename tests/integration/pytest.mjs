@@ -7,6 +7,27 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createProjectService } from '../../e2e-suite/mcp/project.mjs'
 
+test('pytest 空项目只在原实现上收集并保护真实通过的特征用例', () => {
+  const dir = tmpProject({'pytest.ini':'[pytest]\n', 'price.py':'def amount(n): return n * 2\n'})
+  try {
+    commitFixture(dir)
+    const svc = createProjectService()
+    svc.bind([dir])
+    const {binding} = svc.call('project_overview').project
+    const task = svc.call('task_start',{binding, title:'计价封顶', files:['price.py'],
+      checks:[{test:'test_new.py::test_cap',behavior:'最多计三件'}]})
+    assert.equal(task.level,2)
+    fs.writeFileSync(path.join(dir,'test_old.py'),'from price import amount\ndef test_old(): assert amount(2)==4\n')
+    const p = svc.call('task_characterize',{binding,id:task.id,revision:task.revision})
+    assert.deepEqual(p.protectedCases,['test_old.py::test_old'])
+    assert.equal(p.bootstrap.status,'characterized')
+    fs.writeFileSync(path.join(dir,'test_new.py'),'from price import amount\ndef test_cap(): assert amount(5)==6\n')
+    fs.writeFileSync(path.join(dir,'price.py'),'def amount(n): return min(n, 3) * 2\n')
+    const done = svc.call('task_verify',{binding,id:p.id,revision:p.revision})
+    assert.equal(done.state,'verified')
+  } finally { cleanup(dir) }
+})
+
 test('pytest 生成用例可受控还原复合参数，保持预期对象类型和原断言', () => {
   const dir = tmpProject({ 'pytest.ini': '[pytest]\n', 'logic.py': 'def echo(value): return value\n',
     'tests/test_old.py': 'from logic import echo\ndef test_old(): assert echo(1)==1\n' })

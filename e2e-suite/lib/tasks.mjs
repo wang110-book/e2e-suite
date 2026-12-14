@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { detect, runGate } from './gate-core.mjs'
-import { capabilities, projectDir, protectionFor, publish, runDetail, sessionKey, settingsFor } from './project-store.mjs'
+import { capabilities, projectDir, protectionFor, publish, publishProtection, runDetail, sessionKey, settingsFor } from './project-store.mjs'
 import { generateCase, git, hash, inventory, localFile, readExample, renderCase } from './task-assets.mjs'
 import { checkExample, decodedExample } from './example-input.mjs'
 
@@ -27,6 +27,10 @@ function readTask(root, id) {
 const used = task => task.attempts + (task.externalAttempts || 0)
 function report(task) {
   const { initial, frozen, snapshot, owner, pendingCorrection, ...view } = task
+  if (task.bootstrap) {
+    const { source, ...summary } = task.bootstrap
+    view.bootstrap = { ...summary, initialDigest: source.files }
+  }
   return { ...view, used: used(task), externalAttempts: task.externalAttempts || 0,
     ...(pendingCorrection ? { pendingCorrection: pendingCorrection.change } : {}) }
 }
@@ -69,9 +73,9 @@ function snapshot(root, assets) {
     head: git(root, 'rev-parse', '--verify', 'HEAD').trim() }
 }
 
-function policy(root, session, baseline) {
+function policy(root, session, baseline, allowEmpty = false) {
   const { values, layers } = settingsFor(root, session)
-  const runner = detect(root)?.runner
+  const runner = detect(root, { allowEmpty })?.runner
   const allowed = capabilities(values, !!runner, !!baseline && baseline.runner === runner, layers)
   return { level: allowed.level, limit: values.repairLimit }
 }
@@ -91,25 +95,36 @@ function start(root, session, args) {
       throw Error('修复范围仅允许实现文件：' + f)
     }
   }
+  const knownTests = new Set([...checks.map(c => c.test), ...assets.tests.flatMap(t => t.names)])
+  if (args.methods !== undefined && !Array.isArray(args.methods)) throw Error('methods 应为方法列表')
   const methods = (args.methods || []).map(item => {
     const found = assets.methods.find(m => m.id === item.id)
     if (!found) throw Error('找不到声明的共享方法')
-    const cleanup = item.cleanup ? required(item.cleanup, 500) : null
+    if (item.sideEffects !== false && typeof item.sideEffects !== 'string') throw Error('sideEffects 需要填写副作用或布尔值 false')
+    const cleanup = item.cleanup == null ? null : required(item.cleanup, 500)
     if (item.sideEffects !== false && !cleanup) throw Error('有副作用的方法需要指定清理验证用例')
+    if (cleanup && !knownTests.has(cleanup)) {
+      const error = Error('cleanup 应引用已有用例或 checks 中声明的清理用例 ID，说明文字请填 cleanupNote')
+      error.details = { code: 'unknown-cleanup-test', retryable: true, method: item.id, cleanup }
+      throw error
+    }
     return { ...found, purpose: required(item.purpose), output: required(item.output),
-      sideEffects: item.sideEffects === false ? false : required(item.sideEffects), cleanup }
+      sideEffects: item.sideEffects === false ? false : required(item.sideEffects), cleanup,
+      cleanupNote: item.cleanupNote == null ? null : required(item.cleanupNote, 500) }
   })
   if (new Set(methods.map(m => m.id)).size !== methods.length) throw Error('方法声明重复')
   const before = snapshot(root, assets)
   let baseline = protectionFor(root)
   let initialRun
   if (!baseline) {
-    initialRun = runGate(root, { prepare: true, session, requirement: title })
+    initialRun = runGate(root, { prepare: true, session, requirement: title, bootstrap: true })
     baseline = protectionFor(root)
-    if (!baseline || !initialRun.runId || initialRun.decision !== 'pass') throw Error('无法准备保护基线：' + initialRun.reason)
+    const empty = !baseline && initialRun.reason === 'no-tests-executed' && initialRun.evidence?.total === 0 &&
+      !assets.tests.length && ['node-test', 'pytest'].includes(initialRun.runner)
+    if (!initialRun.runId || (!empty && (!baseline || initialRun.decision !== 'pass'))) throw Error('无法准备保护基线：' + initialRun.reason)
   }
   const id = Date.now() + '-' + randomUUID()
-  const verifyOptions = { taskId: id, baselineId: baseline.id, session, force: true, full: true }
+  const verifyOptions = { taskId: id, baselineId: baseline?.id ?? null, session, force: true, full: true }
   if (!initialRun) {
     initialRun = runGate(root, verifyOptions)
     if (!initialRun.runId || !initialRun.passed || initialRun.failing?.some(name => !baseline.failing.includes(name))) {
@@ -118,15 +133,17 @@ function start(root, session, args) {
   }
   if (JSON.stringify(before) !== JSON.stringify(snapshot(root, inventory(root)))) throw Error('采集期间项目变化，请重新核对')
   const existing = initialRun.failing || []
-  const protectedCases = [...new Set([...baseline.cases, ...(initialRun.passed || [])])].filter(n => !existing.includes(n))
-  const { level, limit } = policy(root, session, baseline)
-  const task = { id, title, owner: sessionKey(session), baselineId: baseline.id, beforeRun: initialRun.runId,
+  const protectedCases = [...new Set([...(baseline?.cases || []), ...(initialRun.passed || [])])].filter(n => !existing.includes(n))
+  const runner = baseline?.runner || initialRun.runner
+  const { level, limit } = policy(root, session, baseline || { runner }, !baseline)
+  const task = { id, title, owner: sessionKey(session), baselineId: baseline?.id ?? null, beforeRun: initialRun.runId,
+    ...(baseline ? {} : { bootstrap: { status: 'unprotected', levelCeiling: level, source: before } }),
     commit: before.head,
-    checks, methods, files, protectedCases, existing, runner: baseline.runner, revision: 0,
-    initial: { head: before.head, entry: before.entry }, snapshot: before, level, limit, attempts: 0,
+    checks, methods, files, protectedCases, existing, runner, revision: 0,
+    initial: { head: before.head, entry: before.entry }, snapshot: before, level: baseline ? level : Math.min(2,level), limit, attempts: 0,
     externalAttempts: 0, externalBatches: 0, stalled: 0, history: [], added: [],
     frozen: Object.fromEntries(assets.tests.map(t => [t.file, assets.hashes[t.file]])),
-    state: 'planned', reason: 'awaiting-verification' }
+    state: 'planned', reason: baseline ? 'awaiting-verification' : 'characterization-required' }
   return save(root, task)
 }
 
@@ -137,6 +154,56 @@ function inspect(root, task, assets) {
     if (assets.hashes[file] !== digest) throw Error('受保护测试已修改或缺失：' + file)
   }
   return current
+}
+
+// 特征测试仅允许新增文件。保留零用例运行和源码摘要，独立记录何时取得了保护证据。
+function characterize(root, session, task) {
+  if (task.bootstrap?.status !== 'unprotected' || task.baselineId !== null) throw Error('仅零测试受限任务可以建立特征保护')
+  const checkSource = assets => {
+    const current = inspect(root, task, assets)
+    const original = task.bootstrap.source.hashes
+    const paths = git(root, 'status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all', '--', '.')
+      .split('\0').filter(Boolean)
+    const tests = new Set(assets.tests.map(t => t.file))
+    const prefix = git(root, 'rev-parse', '--show-prefix').trim()
+    if (Object.keys(original).some(f => original[f] !== current.hashes[f]) ||
+        paths.some(p => !['??','A '].includes(p.slice(0,2)) || !p.slice(3).startsWith(prefix) || !tests.has(p.slice(3+prefix.length)))) {
+      throw Error('特征保护只能在原实现上添加测试，检测到其他改动')
+    }
+    if (!tests.size) throw Error('请先给原实现新增独立的特征测试文件')
+    return current
+  }
+  const assets = inventory(root)
+  const before = checkSource(assets)
+  const result = runGate(root, { session, taskId:task.id, baselineId:null, bootstrap:true, force:true, full:true })
+  if (!result.runId) throw Error('未取得特征测试运行证据')
+  const after = checkSource(inventory(root))
+  const ids = result.passed || []
+  const names = new Set(assets.tests.flatMap(t => t.names))
+  const covered = ids.length && ids.every(n => names.has(n)) && [...names].every(n => ids.includes(n))
+  const overlaps = ids.some(n => task.checks.some(c => c.test === n))
+  const ok = before.files === after.files && result.runner === task.runner && result.decision === 'pass' &&
+    result.scope === 'full' && result.evidence?.skipped === 0 && result.evidence.total === ids.length && covered && !overlaps
+  task.bootstrap.runs = [...(task.bootstrap.runs || []), { runId:result.runId, accepted:!!ok, reason:result.reason }]
+  if (!ok) {
+    task.state = 'pending'
+    task.reason = overlaps ? 'characterization-overlap' : 'characterization-incomplete'
+    return save(root,task)
+  }
+  publishProtection(root, { commit:task.commit, runner:task.runner, requirement:task.title, cases:ids,
+    failing:[], total:ids.length, skipped:0, origin:'characterization', runId:result.runId, initialRun:task.beforeRun })
+  const baseline = protectionFor(root)
+  task.bootstrap.status = 'characterized'
+  task.bootstrap.runId = result.runId
+  task.protectedCases = ids
+  task.baselineId = baseline.id
+  task.level = Math.min(task.bootstrap.levelCeiling, policy(root,session,baseline).level)
+  task.snapshot = after
+  for (const t of assets.tests) task.frozen[t.file] = after.hashes[t.file]
+  task.state = 'planned'
+  task.reason = 'awaiting-verification'
+  delete task.assessment
+  return save(root,task)
 }
 
 // 相邻验证的净变化按批次计算。不能从文件摘要推断修改者，也不按保存次数扣费。
@@ -173,7 +240,8 @@ function verify(root, session, task, edit, correction) {
   const current = policy(root, session, protectionFor(root))
   const limit = Math.min(task.limit, current.limit)
   const changes = changeBatch(task, before, edit, correction, limit)
-  const result = runGate(root, { taskId: task.id, baselineId: task.baselineId, session, force: true, full: true })
+  const restricted = task.bootstrap?.status === 'unprotected'
+  const result = runGate(root, { taskId: task.id, baselineId: task.baselineId, bootstrap: restricted, session, force: true, full: true })
   if (!result.runId) throw Error('没有可保存的运行证据：' + result.reason)
   const after = inspect(root, task, inventory(root))
   const valid = before.files === after.files && result.scope === 'full' && !!result.passed && !result.pending
@@ -185,10 +253,25 @@ function verify(root, session, task, edit, correction) {
   const missing = [...requiredCases].filter(n => !passed.has(n) && !failing.includes(n))
   const related = failing.filter(n => requiredCases.has(n))
   const unrelated = failing.filter(n => !requiredCases.has(n))
+  const historical = unrelated.filter(n => task.existing.includes(n))
+  const unexpected = unrelated.filter(n => !task.existing.includes(n))
   for (const c of task.checks) c.status = passed.has(c.test) ? 'passed' : failing.includes(c.test) ? 'failed' : 'pending'
   const exercised = new Set(assets.tests.filter(t => t.names.some(n => passed.has(n) || failing.includes(n))).map(t => t.file))
   const missingMethods = task.methods.filter(m => !assets.methods.some(a => a.id === m.id && a.callers.some(f => exercised.has(f))))
   missing.push(...missingMethods.map(m => m.id))
+  for (const m of task.methods) if (m.cleanup) {
+    m.cleanupStatus = passed.has(m.cleanup) ? 'passed' : failing.includes(m.cleanup) ? 'failed' : 'pending'
+  }
+  const regressions = related.filter(n => task.protectedCases.includes(n))
+  const assessment = {
+    requirements: task.checks.some(c => c.status === 'failed') ? 'failed'
+      : task.checks.every(c => c.status === 'passed') ? 'passed' : 'pending',
+    protection: restricted || !task.protectedCases.length ? 'unknown' : regressions.length ? 'failed'
+      : task.protectedCases.every(n => passed.has(n)) ? 'passed' : 'pending',
+    health: !valid ? 'unknown' : result.decision === 'pass' && result.testResult === 'passed' ? 'passed' : 'failed',
+    historical, unexpected, regressions, runId:result.runId
+  }
+  task.assessment = assessment
   const previous = task.openFailures || task.history.at(-1)?.related
   if ((edit || changes.charged) && previous?.length) {
     const improved = valid && !missing.length && related.length < previous.length && related.every(n => previous.includes(n))
@@ -199,19 +282,24 @@ function verify(root, session, task, edit, correction) {
     if (passed.has(added.test)) added.passedRun ||= result.runId
   }
   const entry = { runId: result.runId, at: new Date().toISOString(), decision: result.decision, reason: result.reason,
-    related, unrelated, missing, regressions: related.filter(n => task.protectedCases.includes(n)), edit, correction, changes }
+    related, unrelated, missing, regressions, assessment, edit, correction, changes }
   task.history.push(entry)
   task.snapshot = before
   task.effectiveLimit = limit
   entry.budget = { plugin: task.attempts, external: task.externalAttempts || 0, used: used(task), limit }
   task.state = 'pending'
-  if (!valid || missing.length) task.reason = !valid ? (before.files !== after.files ? 'changed-during-run' : result.reason) : 'missing-evidence'
+  if (restricted) task.reason = 'characterization-required'
+  else if (!valid || missing.length) task.reason = !valid ? (before.files !== after.files ? 'changed-during-run' : result.reason) : 'missing-evidence'
   else if (related.length) {
     if (task.stalled >= 2) task.reason = 'no-improvement'
     else if (used(task) >= limit) task.reason = 'budget-exhausted'
     else if (!task.files.length || Math.min(task.level, current.level) < 4) task.reason = 'manual-repair'
     else { task.state = 'repairable'; task.reason = 'task-failures' }
-  } else if (unrelated.length) task.reason = 'unrelated-failures'
+  } else if (unexpected.length) task.reason = 'unexpected-failures'
+  else if (historical.length) {
+    task.state = 'completed-with-history'
+    task.reason = 'unrelated-failures'
+  }
   else if (result.decision === 'pass' && result.testResult === 'passed') {
     task.state = 'verified'
     task.reason = 'all-verified'
@@ -346,7 +434,10 @@ export function callTask(root, session, name, args) {
   if (name === 'task_get') return report(task)
   if (task.revision !== args.revision) throw Error('任务已变化，请重新读取')
   const baseline = protectionFor(root)
-  if (!baseline || baseline.id !== task.baselineId) throw Error('保护基线已变动')
+  const restricted = task.bootstrap?.status === 'unprotected' && task.baselineId === null && !baseline
+  if (!restricted && (!baseline || baseline.id !== task.baselineId)) throw Error('保护基线已变动')
+  if (name === 'task_characterize') return characterize(root, session, task)
+  if (restricted && name !== 'task_verify') throw Error('无修改前保护，先在原实现上新增测试并调用 task_characterize')
   const config = policy(root, session, baseline)
   if (task.pendingCorrection) {
     if (name !== 'task_verify') throw Error('纠错尚未完成，先调用 task_verify 核对')

@@ -26,14 +26,17 @@ const jsonType = { enum: ['array', 'object', 'null', 'number', 'string', 'boolea
 const exampleTypes = { argTypes: { type: 'array', items: jsonType }, expectedType: jsonType,
   literalStrings: { ...strings, description: '有意保留为字符串的 JSON Pointer 列表，例如 /args/0 或 /expected' } }
 const check = object({ behavior: text, test: text }, ['behavior', 'test'])
-const method = object({ id: text, purpose: text, output: text, sideEffects: { anyOf: [text, { const: false }] }, cleanup: text },
+const method = object({ id: text, purpose: text, output: text, sideEffects: { anyOf: [text, { const: false }] },
+  cleanup: { type: 'string', description: '清理用例的准确 ID，必须已存在或在 checks 中声明' }, cleanupNote: text },
   ['id', 'purpose', 'output', 'sideEffects'])
 export const projectTools = [
   tool('task_assets', '查找项目测试和可复用函数，query 可填符号或文件名。调用方为静态候选。', { binding, query: text }, ['binding'], true),
-  tool('task_start', '改动前建立任务。先查 task_assets。checks 填行为和运行器用例名，files 仅列本任务允许修复的已有实现文件。会执行全量测试。',
+  tool('task_start', '改动前建立任务。先查 task_assets。checks 填行为和用例名，files 仅列获准修复的实现。会完整验证。空项目先加特征测试并调用 task_characterize。',
     { binding, title: text, files: strings, checks: { type: 'array', items: check }, methods: { type: 'array', items: method } },
     ['binding', 'title', 'files', 'checks']),
   tool('task_get', '读取需求状态、保护用例、方法、修复预算和历史运行 ID。', { binding, id: text }, ['binding', 'id'], true),
+  tool('task_characterize', '仅用于零测试受限任务。在未改动的旧实现上执行新写的特征测试。全部通过后保护这些用例，不得把新需求当作历史行为。',
+    taskRef, ['binding','id','revision']),
   tool('task_backfill', 'L3 补测。args 中直接传入原生数组、对象等，禁止逐项 JSON.stringify。previewOnly 可预览。遇到 ambiguous-json 按路径重发，确认字面字符串用 literalStrings。',
     { ...taskRef, test: text, file: text, method: text, args: { type: 'array', items: {} }, expected: {},
       previewOnly: { type: 'boolean' }, ...exampleTypes },

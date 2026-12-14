@@ -81,7 +81,10 @@ test('两个功能共用计价方法，补测通过但原价回归，限定补�
 test('L3 补测受限，未执行的验收项、缺失清理证据与被改动的原测试不能验收', t => {
   const { write, step, update, call } = fixture(t, { level: 3, taskRepair: false, autoRepair: true })
   assert.throws(() => step('start', { ...spec, methods: [{ ...method, sideEffects: '写入缓存' }] }), /清理/)
-  const start = step('start', { ...spec, methods: [{ ...method, sideEffects: '写入缓存', cleanup: 'cache cleared' }] })
+  assert.throws(() => step('start', { ...spec, methods: [{ ...method, sideEffects: '写入缓存', cleanup: '退出进程释放缓存' }] }),
+    e => e.details.code === 'unknown-cleanup-test')
+  const start = step('start', { ...spec, checks: [...spec.checks,{behavior:'清理缓存',test:'cache cleared'}],
+    methods: [{ ...method, sideEffects: '写入缓存', cleanup: 'cache cleared', cleanupNote:'退出进程释放缓存' }] })
   assert.equal(start.level, 3)
   assert.equal(call('project_overview').capabilities.autoRepair, false)
   assert.throws(() => step('backfill', example), /副作用/)
@@ -117,6 +120,10 @@ test('原有无关失败只记录，不授权自动改动；项目内旧测试�
   step('start', { ...spec, checks: [{ behavior: '原价', test: 'regular' }] })
   const pending = step('verify')
   assert.equal(pending.reason, 'unrelated-failures')
+  assert.equal(pending.state,'completed-with-history')
+  assert.equal(pending.assessment.health,'failed')
+  assert.equal(pending.assessment.requirements,'passed')
+  assert.deepEqual(pending.assessment.historical,['unrelated'])
   assert.deepEqual(pending.history[0].unrelated, ['unrelated'])
   assert.throws(() => step('repair', { ...fix, failure: 'unrelated' }), /关联失败/)
 })

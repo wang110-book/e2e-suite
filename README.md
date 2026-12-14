@@ -94,6 +94,7 @@ zcode plugins update e2e-suite@e2e-suite   # 先刷新市场再拉新版本
 | `project_run` | 对绑定项目运行完整入口，接受仅本次有效的 `once` | 临时严格验收 |
 | `task_assets` / `task_start` | 查找方法和用例，登记需求、保护证据和修复范围 | 在修改前规划任务 |
 | `task_backfill` / `task_verify` | 为纯函数新增示例测试，严格运行完整入口 | 验证需求与旧功能 |
+| `task_characterize` | 在未修改的零测试项目上执行新写的旧行为测试 | 建立特征保护，保留原始空运行 |
 | `task_correct_test` | 还原本任务尚未通过的生成用例中重复编码的参数，保留预期值并复验 | 受控纠错 |
 | `task_repair` / `task_get` | 应用限定补丁并复验，查询证据 | 处理本任务关联失败 |
 | `baseline_prepare` | 运行完整测试，保存当前模块的修改前证据和可选需求说明 | 开始改动前 |

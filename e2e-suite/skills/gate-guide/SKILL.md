@@ -15,6 +15,11 @@ description: 测试门禁和任务验收。当用户要求开发功能并保护�
 
 ## 在当前会话完成开发任务
 
+- 先查看当前会话的已有任务，若本次就是接手未完成的任务，沿用 id 和最新 revision。不要重复建任务。对已有明确关联失败，优先用 task_repair 执行限定修复。
+- 零用例时 task_start 返回受限任务。先只新增独立的旧行为特征测试，勿改实现。调用 task_characterize 并确认 bootstrap.status 为 characterized 后再开发。特征测试和任务验收条件使用不同名称。未建立保护时即使测试全绿也须报告保护缺口。
+- 有副作用的方法，cleanup 填已有测试的准确名称或 checks 中声明的专门清理用例 ID。清理方式填 cleanupNote。清理用例必须真实执行并通过。
+- 分别查看 assessment.requirements、protection、health。completed-with-history 表示本次需求已完成但完整入口仍有历史失败。列出历史失败，不改无关模块。仅 verified 可报告整体通过。
+
 1. 调用 `project_overview` 取得当前工作区的 binding。修改前用 `task_assets` 查找可复用用例和共享方法，阅读实现与调用方。按用户意图写出可验证行为和明确的目标值，不得用当前实现的返回值替代需求。
 2. 干净的 Node 原生测试或 pytest 模块可用 `task_start` 启动完整检查。传入 title、checks（behavior 和运行器实际 test 名）、files（只列获准修复的实现文件）。methods 使用文件#符号、purpose、output、sideEffects。存在副作用时指定独立的 cleanup 用例。保留返回的 id 和每轮最新 revision。已有本地改动时保留用户现场，标明未建立任务的原因。
 3. 复用已有用例。L3 以上可用 `task_backfill` 为缺少覆盖的纯函数补充示例。数组和对象直接嵌入 args，例如 `[[{"qty":1,"price":10000}],{"member":true}]`。遇到 `ambiguous-json` 时按位置重发原生值。业务确实要求 JSON 文本时才能用 `literalStrings` 确认，例如 `["/args/0"]`。可先用 `previewOnly: true` 检查实际类型。复杂用例由会话按项目规范编写并验证清理步骤。先检查失败是否指向目标行为，实现功能后调用 `task_verify`。
