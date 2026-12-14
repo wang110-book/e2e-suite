@@ -7,6 +7,33 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createProjectService } from '../../e2e-suite/mcp/project.mjs'
 
+test('pytest 生成用例可受控还原复合参数，保持预期对象类型和原断言', () => {
+  const dir = tmpProject({ 'pytest.ini': '[pytest]\n', 'logic.py': 'def echo(value): return value\n',
+    'tests/test_old.py': 'from logic import echo\ndef test_old(): assert echo(1)==1\n' })
+  try {
+    commitFixture(dir)
+    const service = createProjectService()
+    service.bind([dir])
+    const { binding } = service.call('project_overview').project
+    const file = 'tests/test_structure.py', name = file + '::test_structure'
+    const {id,revision} = service.call('task_start', { binding, title: '结构值', files: ['logic.py'],
+      checks: [{ behavior: '保留 JSON 值类型', test: name }],
+      methods: [{ id: 'logic.py#echo', purpose: '回显', output: '输入值', sideEffects: false }] })
+    const data = { 中文: [null,0,false,'001','甲\n乙'] }
+    const arg = { binding, id, revision, file, test: name, method: 'logic.py#echo',
+      args: [JSON.stringify(data)], expected: data }
+    assert.throws(() => service.call('task_backfill', arg), /重复编码/)
+    const added = service.call('task_backfill', { ...arg, literalStrings: ['/args/0'] })
+    const failed = service.call('task_verify', { binding, id, revision: added.revision })
+    assert.deepEqual(failed.history[0].related, [name])
+    const fixed = service.call('task_correct_test', { binding, id, revision: failed.revision, file,
+      decode: ['/args/0'], argTypes: ['object'], reason: '还原对象' })
+    assert.equal(fixed.state, 'verified',JSON.stringify(fixed))
+    assert.equal(fixed.used,0)
+    assert.equal(fixed.added[0].passedRun,fixed.history[1].runId)
+  } finally { cleanup(dir) }
+})
+
 test('pytest 任务按完整用例 ID 自动补测，并从真实运行核对新旧功能', () => {
   const dir = tmpProject({ 'pytest.ini': '[pytest]\n', 'price.py': 'def total(qty): return qty * 30\n',
     'tests/test_old.py': 'from price import total\ndef test_old(): assert total(2)==60\n' })

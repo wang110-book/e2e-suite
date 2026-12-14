@@ -17,9 +17,11 @@ description: 测试门禁和任务验收。当用户要求开发功能并保护�
 
 1. 调用 `project_overview` 取得当前工作区的 binding。修改前用 `task_assets` 查找可复用用例和共享方法，阅读实现与调用方。按用户意图写出可验证行为和明确的目标值，不得用当前实现的返回值替代需求。
 2. 干净的 Node 原生测试或 pytest 模块可用 `task_start` 启动完整检查。传入 title、checks（behavior 和运行器实际 test 名）、files（只列获准修复的实现文件）。methods 使用文件#符号、purpose、output、sideEffects。存在副作用时指定独立的 cleanup 用例。保留返回的 id 和每轮最新 revision。已有本地改动时保留用户现场，标明未建立任务的原因。
-3. 复用已有用例。L3 以上可用 `task_backfill` 为缺少覆盖的纯函数补充示例。复杂用例由会话按项目规范编写并验证清理步骤。先检查失败是否指向目标行为，实现功能后调用 `task_verify`。
+3. 复用已有用例。L3 以上可用 `task_backfill` 为缺少覆盖的纯函数补充示例。数组和对象直接嵌入 args，例如 `[[{"qty":1,"price":10000}],{"member":true}]`。遇到 `ambiguous-json` 时按位置重发原生值。业务确实要求 JSON 文本时才能用 `literalStrings` 确认，例如 `["/args/0"]`。可先用 `previewOnly: true` 检查实际类型。复杂用例由会话按项目规范编写并验证清理步骤。先检查失败是否指向目标行为，实现功能后调用 `task_verify`。
+   - 已生成但从未通过的本任务测试若存在重复编码，使用 `task_correct_test`，传入 binding、id、revision、file、decode 和 reason。例如 `decode: ["/args/0","/args/1"]`。该工具保留原始模板、预期与断言，并自动复验。不要用 shell 覆写或删除原文件，不要复制一份测试来规避保护。
+   - 旧用例、已通过的示例、手工更改后摘要不匹配的文件、需要修改断言的测试不能自动纠错。保留现场并说明待核对原因。若写入中断，先 `task_get`，再 `task_verify`。
 4. 查看 history 最后一项。只有 state 为 repairable、原因明确且属于本轮回归或需求必需缺陷时，才用 `task_repair` 提交 failure、file、唯一匹配原文 before、替换 after 及 reason。工具会直接复验。不要自行开启修复权限或扩大范围。不要通过新建任务、重置基线、改动断言或绕过工具来规避停机条件。
-5. 只在 verified 时报告任务通过。其他情况报告实际失败、未验证项、无关缺陷与运行 ID。停止后保留已有改动，说明上一次修复结果。遇到超时或版本冲突，先用 `task_get` 读取状态再决定下一步。
+5. 外部编辑无法标明修改人。首次实现后，仍有关联失败时每批范围内实现改动都计入共享修复预算；读取 used、attempts、externalAttempts 与最新 history 的 budget。超限后停止自动写入。只在 verified 时报告任务通过。其他情况报告实际失败、未验证项、无关缺陷与运行 ID。停止后保留已有改动，说明上一次修复结果。遇到超时或版本冲突，先用 `task_get` 读取状态再决定下一步。
 
 ## 被 [test-gate] 打回后怎么办
 

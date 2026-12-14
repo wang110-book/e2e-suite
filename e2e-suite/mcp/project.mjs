@@ -22,6 +22,9 @@ function tool(name, description, properties, required, readOnly = false) {
 const text = { type: 'string' }
 const strings = { type: 'array', items: text }
 const taskRef = { binding, id: text, revision: { type: 'integer' } }
+const jsonType = { enum: ['array', 'object', 'null', 'number', 'string', 'boolean'] }
+const exampleTypes = { argTypes: { type: 'array', items: jsonType }, expectedType: jsonType,
+  literalStrings: { ...strings, description: '有意保留为字符串的 JSON Pointer 列表，例如 /args/0 或 /expected' } }
 const check = object({ behavior: text, test: text }, ['behavior', 'test'])
 const method = object({ id: text, purpose: text, output: text, sideEffects: { anyOf: [text, { const: false }] }, cleanup: text },
   ['id', 'purpose', 'output', 'sideEffects'])
@@ -31,9 +34,13 @@ export const projectTools = [
     { binding, title: text, files: strings, checks: { type: 'array', items: check }, methods: { type: 'array', items: method } },
     ['binding', 'title', 'files', 'checks']),
   tool('task_get', '读取需求状态、保护用例、方法、修复预算和历史运行 ID。', { binding, id: text }, ['binding', 'id'], true),
-  tool('task_backfill', 'L3 按需求给纯函数生成新测试文件。method 为文件#符号，args 为 JSON 数组，expected 为预期值。随后调用 task_verify。',
-    { ...taskRef, test: text, file: text, method: text, args: { type: 'array' }, expected: {} },
+  tool('task_backfill', 'L3 补测。args 中直接传入原生数组、对象等，禁止逐项 JSON.stringify。previewOnly 可预览。遇到 ambiguous-json 按路径重发，确认字面字符串用 literalStrings。',
+    { ...taskRef, test: text, file: text, method: text, args: { type: 'array', items: {} }, expected: {},
+      previewOnly: { type: 'boolean' }, ...exampleTypes },
     ['binding', 'id', 'revision', 'test', 'file', 'method', 'args', 'expected']),
+  tool('task_correct_test', 'L3 仅纠正本任务尚未通过的生成用例。decode 指定重复编码的参数位置，例如 ["/args/0"]。保持断言和预期不变，自动严格复验。',
+    { ...taskRef, file: text, decode: strings, reason: text, ...exampleTypes },
+    ['binding', 'id', 'revision', 'file', 'decode', 'reason']),
   tool('task_verify', '严格运行完整测试，对照任务需求与原有保护。以任务状态和运行证据共同判断验收。',
     taskRef, ['binding', 'id', 'revision']),
   tool('task_repair', '仅在任务 repairable 时，应用当前会话针对关联失败的单处实现补丁并立即全量复验。不可改测试、放宽验收或修复无关问题。',

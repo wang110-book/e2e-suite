@@ -2,8 +2,9 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { detect, runGate } from './gate-core.mjs'
-import { capabilities, projectDir, protectionFor, publish, sessionKey, settingsFor } from './project-store.mjs'
-import { generateCase, git, hash, inventory, localFile } from './task-assets.mjs'
+import { capabilities, projectDir, protectionFor, publish, runDetail, sessionKey, settingsFor } from './project-store.mjs'
+import { generateCase, git, hash, inventory, localFile, readExample, renderCase } from './task-assets.mjs'
+import { checkExample, decodedExample } from './example-input.mjs'
 
 function required(text, max = 300) {
   if (typeof text !== 'string' || !text.trim() || text.length > max || /[\r\n\0]/.test(text)) throw Error('请填写有效的单行任务字段')
@@ -23,9 +24,11 @@ function readTask(root, id) {
   return task
 }
 
+const used = task => task.attempts + (task.externalAttempts || 0)
 function report(task) {
-  const { initial, frozen, snapshot, owner, ...view } = task
-  return view
+  const { initial, frozen, snapshot, owner, pendingCorrection, ...view } = task
+  return { ...view, used: used(task), externalAttempts: task.externalAttempts || 0,
+    ...(pendingCorrection ? { pendingCorrection: pendingCorrection.change } : {}) }
 }
 
 export function recentTask(root, session) {
@@ -62,6 +65,7 @@ function snapshot(root, assets) {
     return fs.existsSync(p) ? hash(fs.readFileSync(p)) : null
   })
   return { files: hash(JSON.stringify(assets.hashes)), entry: hash(JSON.stringify(entry)),
+    hashes: assets.hashes, tests: assets.tests.map(t => t.file),
     head: git(root, 'rev-parse', '--verify', 'HEAD').trim() }
 }
 
@@ -119,7 +123,8 @@ function start(root, session, args) {
   const task = { id, title, owner: sessionKey(session), baselineId: baseline.id, beforeRun: initialRun.runId,
     commit: before.head,
     checks, methods, files, protectedCases, existing, runner: baseline.runner, revision: 0,
-    initial: before, snapshot: before, level, limit, attempts: 0, stalled: 0, history: [], added: [],
+    initial: { head: before.head, entry: before.entry }, snapshot: before, level, limit, attempts: 0,
+    externalAttempts: 0, externalBatches: 0, stalled: 0, history: [], added: [],
     frozen: Object.fromEntries(assets.tests.map(t => [t.file, assets.hashes[t.file]])),
     state: 'planned', reason: 'awaiting-verification' }
   return save(root, task)
@@ -134,9 +139,40 @@ function inspect(root, task, assets) {
   return current
 }
 
-function verify(root, session, task, edit) {
+// 相邻验证的净变化按批次计算。不能从文件摘要推断修改者，也不按保存次数扣费。
+function changeBatch(task, current, edit, correction, limit) {
+  const previous = task.snapshot
+  if (!previous.hashes) {
+    if (task.attempts || edit) task.hasImplementation = true
+    return { kind: 'untracked', charged: false }
+  }
+  const changed = [...new Set([...Object.keys(previous.hashes), ...Object.keys(current.hashes)])]
+    .filter(f => previous.hashes[f] !== current.hashes[f])
+  const tests = new Set([...previous.tests, ...current.tests])
+  const external = changed.filter(f => !(f === edit?.file && current.hashes[f] === edit.after) &&
+    f !== correction?.file && !task.added.some(t => t.file === f && t.digest === current.hashes[f]))
+  const implementation = external.filter(f => task.files.includes(f))
+  const outside = external.filter(f => !task.files.includes(f) && !tests.has(f))
+  const testFiles = external.filter(f => !task.files.includes(f) && tests.has(f))
+  let kind = 'none'
+  if (implementation.length) {
+    task.externalBatches = (task.externalBatches || 0) + 1
+    if (!task.hasImplementation) kind = 'initial'
+    else if (!task.openFailures?.length) kind = 'development'
+    else if (used(task) >= limit || task.stalled >= 2) kind = 'after-stop'
+    else kind = 'external-repair'
+  }
+  if (implementation.length || edit) task.hasImplementation = true
+  if (kind === 'external-repair') task.externalAttempts = (task.externalAttempts || 0) + 1
+  return { kind, implementation, outside, testFiles, charged: kind === 'external-repair' }
+}
+
+function verify(root, session, task, edit, correction) {
   const assets = inventory(root)
   const before = inspect(root, task, assets)
+  const current = policy(root, session, protectionFor(root))
+  const limit = Math.min(task.limit, current.limit)
+  const changes = changeBatch(task, before, edit, correction, limit)
   const result = runGate(root, { taskId: task.id, baselineId: task.baselineId, session, force: true, full: true })
   if (!result.runId) throw Error('没有可保存的运行证据：' + result.reason)
   const after = inspect(root, task, inventory(root))
@@ -150,25 +186,29 @@ function verify(root, session, task, edit) {
   const related = failing.filter(n => requiredCases.has(n))
   const unrelated = failing.filter(n => !requiredCases.has(n))
   for (const c of task.checks) c.status = passed.has(c.test) ? 'passed' : failing.includes(c.test) ? 'failed' : 'pending'
-  const previous = task.history.at(-1)
-  if (edit && previous) {
-    const improved = related.length < previous.related.length && related.every(n => previous.related.includes(n))
-    task.stalled = improved ? 0 : task.stalled + 1
-  }
-  const entry = { runId: result.runId, at: new Date().toISOString(), decision: result.decision, reason: result.reason,
-    related, unrelated, missing, regressions: related.filter(n => task.protectedCases.includes(n)), edit }
-  task.history.push(entry)
-  task.snapshot = after
-  const current = policy(root, session, protectionFor(root))
-  const limit = Math.min(task.limit, current.limit)
   const exercised = new Set(assets.tests.filter(t => t.names.some(n => passed.has(n) || failing.includes(n))).map(t => t.file))
   const missingMethods = task.methods.filter(m => !assets.methods.some(a => a.id === m.id && a.callers.some(f => exercised.has(f))))
   missing.push(...missingMethods.map(m => m.id))
+  const previous = task.openFailures || task.history.at(-1)?.related
+  if ((edit || changes.charged) && previous?.length) {
+    const improved = valid && !missing.length && related.length < previous.length && related.every(n => previous.includes(n))
+    task.stalled = improved ? 0 : task.stalled + 1
+  }
+  if (valid && (related.length || !missing.length)) task.openFailures = related
+  for (const added of task.added) {
+    if (passed.has(added.test)) added.passedRun ||= result.runId
+  }
+  const entry = { runId: result.runId, at: new Date().toISOString(), decision: result.decision, reason: result.reason,
+    related, unrelated, missing, regressions: related.filter(n => task.protectedCases.includes(n)), edit, correction, changes }
+  task.history.push(entry)
+  task.snapshot = before
+  task.effectiveLimit = limit
+  entry.budget = { plugin: task.attempts, external: task.externalAttempts || 0, used: used(task), limit }
   task.state = 'pending'
   if (!valid || missing.length) task.reason = !valid ? (before.files !== after.files ? 'changed-during-run' : result.reason) : 'missing-evidence'
   else if (related.length) {
     if (task.stalled >= 2) task.reason = 'no-improvement'
-    else if (task.attempts >= limit) task.reason = 'budget-exhausted'
+    else if (used(task) >= limit) task.reason = 'budget-exhausted'
     else if (!task.files.length || Math.min(task.level, current.level) < 4) task.reason = 'manual-repair'
     else { task.state = 'repairable'; task.reason = 'task-failures' }
   } else if (unrelated.length) task.reason = 'unrelated-failures'
@@ -193,12 +233,14 @@ function backfill(root, task, args, assets) {
   }
   const declared = task.methods.find(m => m.id === args.method)
   if (!declared || declared.sideEffects !== false) throw Error('只有明确声明无副作用的方法可使用自动模板')
+  const preview = checkExample(args)
   const content = generateCase(root, task.runner, assets, check, args)
   const target = localFile(root, args.file, true)
   try {
     git(root, 'check-ignore', '--quiet', '--', args.file)
     throw Error('忽略文件不能作为补测目标')
   } catch (e) { if (e.status !== 1) throw e }
+  if (args.previewOnly) return { ...report(task), preview: { ...preview, file: args.file, method: args.method, test: args.test } }
   // 先争用下一版本，避免两个并发补测都写入后只有一个被记录。
   task.state = 'pending'
   task.reason = 'backfill-in-progress'
@@ -211,6 +253,57 @@ function backfill(root, task, args, assets) {
   task.frozen[args.file] = hash(content)
   task.reason = 'awaiting-verification'
   return save(root, task)
+}
+
+function replaceFile(root, file, before, content) {
+  const target = localFile(root, file)
+  const temp = target + '.' + randomUUID() + '.tmp'
+  try {
+    fs.writeFileSync(temp, content, { flag: 'wx', mode: fs.statSync(target).mode })
+    if (hash(fs.readFileSync(localFile(root, file))) !== before) throw Error('写入前源码已变化')
+    fs.renameSync(temp, target)
+  } finally { fs.rmSync(temp, { force: true }) }
+}
+
+function correct(root, session, task, args, assets) {
+  const added = task.added.find(t => t.file === args.file)
+  if (!added || task.frozen[added.file] !== added.digest || task.protectedCases.includes(added.test) ||
+      task.existing.includes(added.test)) throw Error('只允许纠正本任务生成的测试')
+  if (added.passedRun || task.history.some(h => runDetail(root, h.runId).passed?.includes(added.test))) {
+    throw Error('用例已经通过验证，禁止自动纠错')
+  }
+  const entry = assets.methods.find(m => m.id === added.method)
+  if (!entry || !task.methods.some(m => m.id === added.method && m.sideEffects === false)) throw Error('方法绑定已失效')
+  const original = fs.readFileSync(localFile(root, added.file), 'utf8')
+  const example = readExample(original)
+  const render = values => renderCase(task.runner, entry, added.test, { ...values, file: added.file })
+  if (hash(original) !== added.digest || render(example) !== original) throw Error('原始生成模板与登记摘要不一致')
+  const fixed = decodedExample(example, args.decode)
+  checkExample({ ...args, ...fixed })
+  const content = render(fixed)
+  const change = { file: added.file, test: added.test, method: added.method, reason: required(args.reason),
+    decode: args.decode, before: added.digest, after: hash(content), previousRun: task.history.at(-1)?.runId }
+  // 发布的中间版本永久保留原始模板。中断后只承认两个已知摘要。
+  task.pendingCorrection = { original, change }
+  task.state = 'pending'
+  task.reason = 'correction-in-progress'
+  save(root, task)
+  replaceFile(root, change.file, change.before, content)
+  return finishCorrection(root, session, task)
+}
+
+function finishCorrection(root, session, task) {
+  const { change } = task.pendingCorrection
+  const digest = hash(fs.readFileSync(localFile(root, change.file)))
+  delete task.pendingCorrection
+  if (digest === change.before) {
+    task.reason = 'correction-not-applied'
+    return save(root, task)
+  }
+  if (digest !== change.after) throw Error('纠错文件与记录不一致，请核对')
+  const added = task.added.find(t => t.file === change.file)
+  added.digest = task.frozen[change.file] = digest
+  return verify(root, session, task, undefined, change)
 }
 
 function repair(root, session, task, args, assets, current) {
@@ -234,12 +327,7 @@ function repair(root, session, task, args, assets, current) {
   task.reason = 'repair-in-progress'
   task.pendingEdit = edit
   save(root, task)
-  const temp = target + '.' + randomUUID() + '.tmp'
-  try {
-    fs.writeFileSync(temp, next, { flag: 'wx', mode: fs.statSync(target).mode })
-    if (hash(fs.readFileSync(localFile(root, args.file))) !== edit.before) throw Error('写入前源码已变化')
-    fs.renameSync(temp, target)
-  } finally { fs.rmSync(temp, { force: true }) }
+  replaceFile(root, args.file, edit.before, next)
   delete task.pendingEdit
   return verify(root, session, task, edit)
 }
@@ -260,6 +348,10 @@ export function callTask(root, session, name, args) {
   const baseline = protectionFor(root)
   if (!baseline || baseline.id !== task.baselineId) throw Error('保护基线已变动')
   const config = policy(root, session, baseline)
+  if (task.pendingCorrection) {
+    if (name !== 'task_verify') throw Error('纠错尚未完成，先调用 task_verify 核对')
+    return finishCorrection(root, session, task)
+  }
   if (task.pendingTest) {
     const { file, digest } = task.pendingTest
     if (fs.existsSync(localFile(root, file, true))) {
@@ -277,11 +369,12 @@ export function callTask(root, session, name, args) {
   }
   const assets = inventory(root)
   const current = inspect(root, task, assets)
-  if (name === 'task_backfill') {
+  if (name === 'task_backfill' || name === 'task_correct_test') {
     if (Math.min(task.level, config.level) < 3) throw Error('补测需要 L3 及以上')
+    if (name === 'task_correct_test') return correct(root, session, task, args, assets)
     return backfill(root, task, args, assets)
   }
-  if (name !== 'task_repair' || Math.min(task.level, config.level) < 4 || task.attempts >= Math.min(config.limit, task.limit) || task.stalled >= 2) {
+  if (name !== 'task_repair' || Math.min(task.level, config.level) < 4 || used(task) >= Math.min(config.limit, task.limit) || task.stalled >= 2) {
     throw Error('任务修复未授权或预算已用尽')
   }
   return repair(root, session, task, args, assets, current)
