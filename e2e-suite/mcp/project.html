@@ -58,6 +58,7 @@
     <nav><button data-tab="overview">总览</button><button data-tab="task">任务</button><button data-tab="settings">设置</button><button data-tab="history">运行记录</button></nav>
     <section id="task" hidden>
       <div id="taskInfo"></div>
+      <button id="characterize" hidden>在原实现上验证特征测试</button>
       <button id="verifyTask" class="primary" hidden>完整复验任务</button>
       <details><summary>查找测试和共享方法</summary>
         <div class="actions row"><input id="assetQuery" aria-label="搜索方法或用例" placeholder="方法、用例或文件名"><button id="searchAssets">查找</button></div>
@@ -123,7 +124,7 @@
       const timer = setTimeout(() => {
         requests.delete(id)
         reject(Error(needsApproval ? '等待超时，请刷新核对当前项目设置。' : '连接超时，请重新打开面板。'))
-      }, ['project_run','baseline_prepare','task_verify'].includes(params.name) ? 1200000 : needsApproval ? 120000 : 7000)
+      }, ['project_run','baseline_prepare','task_verify','task_characterize'].includes(params.name) ? 1200000 : needsApproval ? 120000 : 7000)
       requests.set(id, response => {
         clearTimeout(timer)
         if (response.error) reject(Error(response.error.message))
@@ -287,21 +288,36 @@
   function taskInfo(task) {
     const view = $('taskInfo')
     $('verifyTask').hidden = !task
+    $('characterize').hidden = task?.bootstrap?.status !== 'unprotected'
     if (!task) {
       view.replaceChildren(el('h2','尚无开发任务'),
         el('p','在修改前告诉当前会话需要实现的行为和允许修改的文件，请它建立验收任务。'))
       return
     }
-    const states = {planned:'待开发',pending:'待处理',repairable:'可在任务内修复',verified:'上次验收通过'}
-    const labels = {passed:'通过',failed:'失败',pending:'待验证'}
+    const states = {planned:'待开发',pending:'待处理',repairable:'可在任务内修复',verified:'上次验收通过','completed-with-history':'本次需求已完成'}
+    const labels = {passed:'通过',failed:'失败',pending:'待验证',unknown:'证据不足'}
     const reasons = {'no-improvement':'连续两次无改善，已停止修复','budget-exhausted':'修复次数已用完',
-      'missing-evidence':'缺少用例执行证据','unrelated-failures':'存在无关失败，未自动修改',
+      'missing-evidence':'缺少用例执行证据','unrelated-failures':'仍有历史失败，完整入口未通过',
+      'unexpected-failures':'出现基线外失败，需核对','characterization-required':'没有历史用例，请在改动实现前新增特征测试。',
+      'characterization-overlap':'特征测试与需求用例重名，请分别命名。','characterization-incomplete':'特征验证不足，未建立保护。',
       'manual-repair':'请检查失败原因，当前不能自动修复','repair-in-progress':'修复待核实，请先完整复验',
       'backfill-in-progress':'补测待核实，请先完整复验',
+      'correction-in-progress':'测试纠错待核实，请先完整复验','correction-not-applied':'测试纠错未写入，请检查原文件',
       'all-verified':'需求与原有用例均已通过','awaiting-verification':'需要完整复验','task-failures':'本轮有关联失败'}
     const card = el('article')
     card.append(el('small',states[task.state]+' · '+when(task.updated)),el('h2',task.title),el('p',reasons[task.reason]||task.reason))
-    view.replaceChildren(card,stat('已用修复次数',task.attempts+' / '+task.limit),el('h2','验收条件'))
+    view.replaceChildren(card)
+    if (task.bootstrap) view.append(stat('初始用例 0 项', task.bootstrap.status==='characterized'?'原实现特征已验证':'受限任务 · 缺少历史保护'))
+    const a = task.assessment
+    if (a) {
+      view.append(stat('需求验收',labels[a.requirements]),stat('原有功能保护',labels[a.protection]),stat('完整入口',labels[a.health]))
+      for (const [k,label] of Object.entries({regressions:'原有功能回归',historical:'历史失败',unexpected:'新增未关联失败'})) {
+        if (a[k]?.length) view.append(stat(label,a[k].join('、')))
+      }
+    }
+    view.append(stat('已用修复次数',(task.used ?? task.attempts)+' / '+(task.effectiveLimit ?? task.limit)),
+      stat('插件补丁',task.attempts+' 次'),stat('外部实现变更',(task.externalBatches||0)+' 批，其中计入修复 '+(task.externalAttempts||0)+' 次'),
+      el('small','按相邻验证之间的文件变化计数，无法判定修改者。首次实现不扣次。'),el('h2','验收条件'))
     for (const c of task.checks) view.append(stat(c.behavior,labels[c.status]),el('small',c.test))
     const list = el('details')
     list.append(el('summary','原有保护 · '+task.protectedCases.length+' 项'))
@@ -311,12 +327,20 @@
     if (task.files.length) view.append(stat('允许修复',task.files.join('、')))
     for (const m of task.methods) {
       view.append(stat(m.id,m.purpose),el('small','调用方候选 · '+(m.callers.join('、')||'未识别')))
-      if (m.cleanup) view.append(stat('清理验证',m.cleanup))
+      if (m.cleanup) view.append(stat('清理验证 · '+labels[m.cleanupStatus||'pending'],m.cleanup))
+      if (m.cleanupNote) view.append(el('small',m.cleanupNote))
     }
     for (const item of [...task.history].reverse()) {
       const d = el('details')
-      d.append(el('summary',when(item.at)+' · '+(item.edit?'修复复验':'完整验证')+' · '+decisions[item.decision]),
+      d.append(el('summary',when(item.at)+' · '+(item.correction?'纠错复验':item.edit?'修复复验':'完整验证')+' · '+decisions[item.decision]),
         el('small',item.runId))
+      if (item.correction) d.append(stat('测试纠错',item.correction.file+' · '+item.correction.reason),
+        stat('解码位置',item.correction.decode.join('、')))
+      const delta=item.changes
+      if (delta?.implementation?.length) d.append(stat(({initial:'首次实现',development:'开发变更','external-repair':'外部修复','after-stop':'停止自动修复后的变更'})[delta.kind],delta.implementation.join('、')))
+      if (delta?.outside?.length) d.append(stat('范围外变更，请核对',delta.outside.join('、')))
+      if (delta?.testFiles?.length) d.append(stat('外部测试变更',delta.testFiles.join('、')))
+      if (item.budget) d.append(stat('当时修复预算',item.budget.used+' / '+item.budget.limit))
       if (item.edit) d.append(stat(item.edit.file,item.edit.reason))
       for (const [key,label] of Object.entries({regressions:'已有功能回归',related:'关联失败',unrelated:'无关失败',missing:'缺少证据'})) {
         if (item[key].length) d.append(stat(label,item[key].join('、')))
@@ -498,6 +522,11 @@
   $('verifyTask').onclick=()=>perform(async()=>{
     const {id,revision}=current.task
     await bound('task_verify',{id,revision})
+    populate(await bound('project_overview',{}))
+  })
+  $('characterize').onclick=()=>perform(async()=>{
+    const {id,revision}=current.task
+    await bound('task_characterize',{id,revision})
     populate(await bound('project_overview',{}))
   })
   $('searchAssets').onclick=()=>perform(async()=>{

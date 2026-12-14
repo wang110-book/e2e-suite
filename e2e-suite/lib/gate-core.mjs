@@ -261,7 +261,7 @@ function testCount(out) {
   return m ? +m[1] : null
 }
 
-export function detect(projectRoot) {
+export function detect(projectRoot, { allowEmpty = false } = {}) {
   const p = (f) => path.join(projectRoot, f)
   const read = (f) => { try { return fs.readFileSync(p(f), 'utf8') } catch { return '' } }
   const has = (f) => { try { return fs.existsSync(p(f)) } catch { return false } }
@@ -295,7 +295,7 @@ export function detect(projectRoot) {
       || has('pytest.ini') || has('tox.ini') || (has('setup.cfg') && /pytest/.test(read('setup.cfg')))) {
     let hasTests = has('tests')
     try { hasTests = hasTests || fs.readdirSync(projectRoot).some(f => f.startsWith('test_') && f.endsWith('.py')) } catch {}
-    if (hasTests) {
+    if (hasTests || allowEmpty) {
       return { runner: 'pytest', test: { cmd: 'python', args: ['-m', 'pytest', '-vv', '--no-header', '-rf'] },
         select: selectPytest(projectRoot),
         parse: (o) => parsePytest(stripAnsi(o)),
@@ -614,7 +614,7 @@ function evaluateGate(projectRoot, context) {
   context.changedFiles = dirtyFiles
   if (!ci && !force && !dirtyFiles.length) return R('pass', 'clean-turn')
   context.commit = headRevision(projectRoot)
-  const plan = injectedPlan || detect(projectRoot)
+  const plan = injectedPlan || detect(projectRoot, { allowEmpty: !!context.bootstrap })
   const risk = riskReason(dirtyFiles)
   context.schedule = { risk: risk ? 'high' : 'normal', reason: context.prepare ? 'prepare' : strict ? 'strict'
     : full || policy.values.testScope === 'full' ? 'full-requested' : risk || 'unmapped' }
@@ -622,7 +622,8 @@ function evaluateGate(projectRoot, context) {
   catch (error) { return R('unevaluated', 'invalid-protection', { messages: [error.message] }) }
   const protection = context.protection
   policy.capabilities = available(policy.values, !!plan, !!protection && protection.runner === plan?.runner, context.layers)
-  if (context.taskId && (!protection || protection.id !== context.baselineId)) {
+  const bootstrap = context.taskId && context.bootstrap && !protection && context.baselineId === null
+  if (context.taskId && !bootstrap && (!protection || protection.id !== context.baselineId)) {
     return R('unevaluated', 'task-baseline-changed')
   }
   if (context.prepare) {
@@ -749,13 +750,13 @@ function evaluateGate(projectRoot, context) {
       messages: ['已建立修改前基线，记录 ' + cases.length + ' 项，失败 ' + names.length + ' 项。'] })
   }
   function coverageProblem(attempted) {
-    if (!protection) return null
+    if (!protection && !bootstrap) return null
     const passed = passedNames(plan.runner, attempted.out)
     const seen = new Set([...passed, ...attempted.names])
     const selectedFiles = selection && new Set(selection.args.slice(plan.test.args.length))
-    const required = !selection ? protection.cases : protection.cases.filter(name => selectedFiles.has(name.split('::')[0]))
+    const required = bootstrap ? [] : !selection ? protection.cases : protection.cases.filter(name => selectedFiles.has(name.split('::')[0]))
     const missingCases = required.filter(name => !seen.has(name))
-    if (missingCases.length || evidence.total == null || (!selection && evidence.total - evidence.skipped < protection.total - protection.skipped)) {
+    if (missingCases.length || evidence.total == null || (protection && !selection && evidence.total - evidence.skipped < protection.total - protection.skipped)) {
       return R('unevaluated', 'coverage-reduced', { runner: plan.runner, missingCases, failing: attempted.names,
         messages: ['受保护用例缺失或跳过，无法完成验证：' + missingCases.slice(0, 6).join(', ')] })
     }

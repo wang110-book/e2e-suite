@@ -147,7 +147,8 @@ process.stdin.on('data', (chunk) => {
         respondErr(id, -32601, `method not found: ${method}`)
       }
     } catch (e) {
-      if (method === 'tools/call') respond(id, { content: [{ type: 'text', text: String(e?.message || e) }], isError: true })
+      if (method === 'tools/call') respond(id, { content: [{ type: 'text', text: String(e?.message || e) }], isError: true,
+        ...(e?.details ? { structuredContent: { ...e.details, message: e.message } } : {}) })
       else respondErr(id, -32603, String(e?.message || e))
     }
   }

@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 
 export const hash = value => createHash('sha256').update(value).digest('hex')
 export const isTest = file => /(?:^|\/)(?:test_[^/]+\.py|[^/]+_test\.py|test\.[cm]?js|[^/]+\.(test|spec)\.[cm]?js)$/.test(file)
@@ -75,26 +76,48 @@ export function inventory(root) {
 }
 
 export function generateCase(root, runner, assets, check, example) {
-  const { file, method, args, expected } = example
+  const { file, method } = example
   const target = localFile(root, file, true)
   if (!isTest(file) || fs.existsSync(target) || !/^(?:tests?|spec|__tests__)\//.test(file)) throw Error('仅可新增测试目录内的用例文件')
   const entry = assets.methods.find(m => m.id === method)
   if (!entry || !symbol.test(entry.name)) throw Error('方法不在当前索引中')
-  if (!Array.isArray(args) || expected === undefined || JSON.stringify([args, expected]).length > 16384) throw Error('需要 JSON 参数数组和预期结果')
   if (assets.tests.some(t => t.names.includes(check.test))) throw Error('已有同名用例，请先复用')
+  return renderCase(runner, entry, check.test, example)
+}
+
+export function renderCase(runner, entry, test, { file, args, expected }) {
+  const content = render(runner, entry, test, file, args, expected)
+  if (!isDeepStrictEqual(readExample(content), { args, expected })) throw Error('生成测试未能保留参数和预期值')
+  return content
+}
+
+// 仅解析固定模板里的两个 JSON 字面量，不执行测试文件中的代码。
+export function readExample(content) {
+  const lines = content.split('\n')
+  const read = (start, end) => {
+    const line = lines.find(s => s.startsWith(start) && s.endsWith(end))
+    if (!line) throw Error('无法识别生成模板')
+    return JSON.parse(JSON.parse(line.slice(start.length, -end.length)))
+  }
+  return lines[0] === 'import json'
+    ? { args: read('    actual = subject(*json.loads(', '))'), expected: read('    assert actual == json.loads(', ')') }
+    : { args: read('  const actual = await subject(...JSON.parse(', '))'), expected: read('  assert.deepStrictEqual(actual, JSON.parse(', '))') }
+}
+
+function render(runner, entry, test, file, args, expected) {
   const literal = value => JSON.stringify(JSON.stringify(value))
   if (runner === 'node-test' && file.endsWith('.test.mjs') && /\.[cm]?js$/.test(entry.file)) {
     const rel = path.posix.relative(path.posix.dirname(file), entry.file)
     return [
       "import test from 'node:test'", "import assert from 'node:assert/strict'",
       'import { ' + entry.name + ' as subject } from ' + JSON.stringify(rel.startsWith('.') ? rel : './' + rel),
-      '', 'test(' + JSON.stringify(check.test) + ', async () => {',
+      '', 'test(' + JSON.stringify(test) + ', async () => {',
       '  const actual = await subject(...JSON.parse(' + literal(args) + '))',
       '  assert.deepStrictEqual(actual, JSON.parse(' + literal(expected) + '))', '})', '',
     ].join('\n')
   }
-  const name = check.test.slice(file.length + 2)
-  if (runner === 'pytest' && file.endsWith('.py') && check.test === file + '::' + name && /^test_\w+$/.test(name)
+  const name = test.slice(file.length + 2)
+  if (runner === 'pytest' && file.endsWith('.py') && test === file + '::' + name && /^test_\w+$/.test(name)
       && /^(?:[a-zA-Z_]\w*\/)*[a-zA-Z_]\w*\.py$/.test(entry.file)) {
     return [
       'import json', 'from ' + entry.file.slice(0, -3).replaceAll('/', '.') + ' import ' + entry.name + ' as subject',
