@@ -19,6 +19,7 @@
  * 注意：本模块禁止顶层读取 stdin / 计算 cwd——stdin 归各薄壳自己管（MCP 用它传 JSON-RPC）。
  */
 import { observeNode, nodeFailures, nodeFailCount, checkEvidence, passedNames } from './evidence.mjs'
+import { observeMethods } from './method-evidence.mjs'
 import { appendRun, hostSession, projectIdentity, settingsFor, protectionFor, publishProtection, capabilities as available,
   recordRecoveries, resetProtection, listRuns } from './project-store.mjs'
 import fs from 'node:fs'
@@ -557,7 +558,7 @@ export function runGate(projectRoot, options = {}) {
         failing, fresh, policy, attempts, changedFiles: context.changedFiles, commit: context.commit,
         module, protection: result.protection, schedule: result.schedule, pending: result.pending,
         issue: result.issue, repeatOf: result.repeatOf, missingCases: result.missingCases, parentRunId: options.parentRunId,
-        taskId: options.taskId, passed: result.passed,
+        taskId: options.taskId, passed: result.passed, methodEvidence: result.methodEvidence,
         durationMs: Date.now() - started, trigger: options.taskId ? 'task' : options.parentRunId ? 'background' : options.prepare ? 'prepare'
           : options.ci ? 'ci' : options.force ? 'manual' : 'stop' })
       result.runId = run.id
@@ -697,7 +698,8 @@ function evaluateGate(projectRoot, context) {
   // 首跑、补全和重跑使用相同的执行证据与异常检查。
   function attempt(step) {
     const execute = env => executeStep(step, (context.prepare || context.taskId) && plan.runner === 'pytest' ? { PYTHONDONTWRITEBYTECODE: '1', ...env } : env)
-    const result = plan.runner === 'node-test' ? observeNode(execute) : execute()
+    const result = observeMethods(plan.runner, context.methods, env => plan.runner === 'node-test'
+      ? observeNode(extra => execute({ ...env, ...extra })) : execute(env))
     const out = (result.stdout || '') + '\n' + (result.stderr || '')
     const failure = spawnFailure(result)
     const { evidence: observed, issue } = checkEvidence(projectRoot, plan.runner, result, out, expected)
@@ -771,7 +773,7 @@ function evaluateGate(projectRoot, context) {
     recordRecoveries(projectRoot, protection, passedNames(plan.runner, out))
   }
   if (strict) {
-    const taskEvidence = context.taskId ? { passed: [...passedNames(plan.runner, out)] } : {}
+    const taskEvidence = context.taskId ? { passed: [...passedNames(plan.runner, out)], methodEvidence: t.methodEvidence } : {}
     if (t.status === 0) {
       if (!ci && !context.taskId) clearMarker()
       return R('pass', 'green', { runner: plan.runner, ...taskEvidence })
