@@ -75,8 +75,12 @@ export function inventory(root) {
       const pattern = /^(?:export\s+)?(?:async\s+)?(?:(?:def|function)\s+([a-zA-Z_]\w*)\s*\(([^)]*)\)|(?:const|let)\s+([a-zA-Z_]\w*)\s*=\s*(?:async\s*)?\(([^)]*)\)\s*=>)/gm
       for (const match of text.matchAll(pattern)) {
         const name = match[1] || match[3]
+        // V8 使用原始字符串的 UTF-16 偏移；Python 使用定义行。名称本身不是函数身份。
+        const start = match[1] ? (match[0].match(/^export\s+/)?.[0].length || 0)
+          : match[0].indexOf('=') + 1 + (match[0].slice(match[0].indexOf('=') + 1).match(/^\s*/)[0].length)
+        const definition = { line: text.slice(0, match.index).split('\n').length, offset: match.index + start }
         methods.push({ id: file + '#' + name, file, name, inputs: (match[2] ?? match[4]).trim(),
-          digest: hashes[file] })
+          digest: hashes[file], definition })
       }
     }
   }

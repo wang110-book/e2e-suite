@@ -8,6 +8,7 @@ import { guidance, missingCheck, projectHints, refuse } from './task-guidance.mj
 import { describeTestChange } from './frozen-delta.mjs'
 import { assetPage, compactTask, conditional, relatedAssets } from './compact.mjs'
 import { checkExample, decodedExample } from './example-input.mjs'
+import { methodTargets, methodWasCalled } from './method-evidence.mjs'
 
 function required(text, max = 300) {
   if (typeof text !== 'string' || !text.trim() || text.length > max || /[\r\n\0]/.test(text)) throw Error('请填写有效的单行任务字段')
@@ -91,7 +92,12 @@ function lookupMethod(root, method) {
   const folder = methodDir(root, method)
   if (!fs.existsSync(folder)) return method
   const latest = fs.readdirSync(folder).filter(f => /^\d{13}-[a-f0-9-]+\.json$/.test(f)).sort().pop()
-  return latest ? { ...JSON.parse(fs.readFileSync(path.join(folder, latest), 'utf8')), ...method } : method
+  if (!latest) return method
+  const saved = JSON.parse(fs.readFileSync(path.join(folder, latest), 'utf8'))
+  // 旧版本只有静态候选，不追认成运行证据；保留旧文件供审计。
+  return saved.verifiedRun === latest.slice(0, -5) && saved.id === method.id && saved.digest === method.digest &&
+    saved.runtimeEvidence?.runId === saved.verifiedRun && methodWasCalled(saved.runtimeEvidence, method)
+    ? { ...saved, ...method } : method
 }
 
 function snapshot(root, assets) {
@@ -312,7 +318,8 @@ function verify(root, session, task, edit, correction, requestHash) {
   const limit = Math.min(task.limit, current.limit)
   const changes = changeBatch(task, before, edit, correction, limit)
   const restricted = task.bootstrap?.status === 'unprotected'
-  const result = runGate(root, { taskId: task.id, baselineId: task.baselineId, bootstrap: restricted, session, force: true, full: true })
+  const result = runGate(root, { taskId: task.id, baselineId: task.baselineId, bootstrap: restricted, session, force: true, full: true,
+    methods: methodTargets(root, assets, task.methods) })
   if (!result.runId) throw Error('没有可保存的运行证据：' + result.reason)
   const afterAssets = taskInventory(root, task)
   const after = inspect(root, task, afterAssets)
@@ -328,16 +335,16 @@ function verify(root, session, task, edit, correction, requestHash) {
   const historical = unrelated.filter(n => task.existing.includes(n))
   const unexpected = unrelated.filter(n => !task.existing.includes(n))
   for (const c of task.checks) c.status = passed.has(c.test) ? 'passed' : failing.includes(c.test) ? 'failed' : 'pending'
-  const exercised = new Set(assets.tests.filter(t => t.names.some(n => passed.has(n) || failing.includes(n))).map(t => t.file))
   const missingMethods = task.methods.filter(m => {
     const entry = assets.methods.find(a => a.id === m.id)
+    delete m.verifiedRun
+    delete m.runtimeEvidence
     if (m.planned) {
       m.status = entry ? 'implemented' : 'planned'
       m.callers = entry?.callers || []
-      delete m.verifiedRun
       delete m.digest
     }
-    return !entry?.callers.some(f => exercised.has(f))
+    return !entry || !valid || !methodWasCalled(result.methodEvidence, entry)
   })
   missing.push(...missingMethods.map(m => m.id))
   for (const m of task.methods) if (m.cleanup) {
@@ -367,7 +374,7 @@ function verify(root, session, task, edit, correction, requestHash) {
     sourceDigest:before.files,
     ...(task.history.at(-1)?.sourceDigest === before.files ? {sameSourceAs:task.history.at(-1).runId} : {}),
     ...(requestHash ? {requestHash, inputRevision:task.revision} : {}),
-    related, unrelated, missing, regressions, assessment, edit, correction, changes }
+    related, unrelated, missing, regressions, assessment, edit, correction, changes, methodEvidence: result.methodEvidence }
   task.history.push(entry)
   task.snapshot = before
   task.effectiveLimit = limit
@@ -392,7 +399,9 @@ function verify(root, session, task, edit, correction, requestHash) {
       const currentMethod = assets.methods.find(a => a.id === m.id)
       if (currentMethod) {
         if (m.planned) m.status = 'verified'
-        Object.assign(m, currentMethod, { verifiedRun: result.runId })
+        Object.assign(m, currentMethod, { verifiedRun: result.runId,
+          runtimeEvidence: { ...result.methodEvidence, runId: result.runId,
+            methods: result.methodEvidence.methods.filter(e => e.id === m.id) } })
         publish(methodDir(root, m), result.runId + '.json', m)
       }
     }
