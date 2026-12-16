@@ -70,7 +70,7 @@ export const projectTools = [
     module: { type: 'string' }, from: { type: 'integer' }, until: { type: 'integer' },
     decision: { enum: ['pass', 'block', 'unevaluated'] }, sessionOnly: { type: 'boolean' } }, ['binding'], true),
   tool('run_detail', '查看运行时策略、失败用例和每次尝试的证据。', { binding, id: { type: 'string' } }, ['binding', 'id'], true),
-  tool('project_run', '用户要求立即验证时运行完整测试入口。once 只覆盖本次运行。', { binding, once: object(fields) }, ['binding']),
+  tool('project_run', '默认完整运行。开发时 feedbackOnly 可先测关联用例，pending 仍需全量验收。', { binding, once: object(fields), feedbackOnly:{type:'boolean'} }, ['binding']),
   tool('baseline_prepare', '改动前在干净的 Git 提交上运行完整 Node 或 pytest 测试，保存保护基线。已有基线不会被覆盖。',
     { binding, requirement: { type: 'string', maxLength: 500 } }, ['binding']),
   tool('run_review', '按用户明确反馈复核某次运行。拦截可标记确认或误拦，漏测和假绿按实际报告记录。',
@@ -169,7 +169,8 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
     if (name === 'project_resume') return resume(root, session, args.id)
     if (name === 'baseline_prepare') return runGate(root, { prepare: true, session, requirement: args.requirement })
     if (name === 'project_run') {
-      const result = runGate(root, { force: true, full: true, session, once: args.once })
+      if (args.feedbackOnly !== undefined && typeof args.feedbackOnly !== 'boolean') throw Error('feedbackOnly 必须是布尔值')
+      const result = runGate(root, { force:true, full:!args.feedbackOnly, feedbackOnly:args.feedbackOnly, session, once:args.once })
       return compact ? compactRun(result) : result
     }
 

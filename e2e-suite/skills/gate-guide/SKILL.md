@@ -15,6 +15,8 @@ description: 测试门禁和任务验收。当用户要求开发功能并保护�
 
 ## 在当前会话完成开发任务
 
+- 连续编辑后按需用 `project_run` 的 `feedbackOnly: true` 快速定位局部问题。局部通过仍为 pending，不签发验收结论。临近交付直接执行一次 `task_verify`，不要例行额外跑预检。登记的方法必须在测试中实际调用，静态候选只用于检索。
+
 - 冻结文件变化时先查看 recovery.change 的 kind、missing、added 和 truncated。它们仅描述文本与静态名称差异，不能证明旧断言等价。不要自动还原或覆盖用户改动；新增用例应写入独立文件。
 
 - 同一工作区复用 binding。读过实现、已知目标文件和验收条件时直接 task_start，使用返回的 relatedAssets 和 guidance。只在信息不足时查 task_assets。现有方法用文件#符号；授权文件内新方法显式填 planned: true。原测试均冻结，手写补测也须独立文件。

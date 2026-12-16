@@ -8,6 +8,7 @@
  */
 import fs from 'node:fs'
 import { createProjectService, projectTools, resourceUri, mimeType, fromRoots } from './project.mjs'
+import { batchFeedback } from '../lib/feedback.mjs'
 import { findRoot, runGate, status, reset } from '../lib/gate-core.mjs'
 import { discoverFamily, buildPlan } from '../lib/family.mjs'
 
@@ -100,6 +101,10 @@ function respond(id, result) { reply({ jsonrpc: '2.0', id, result }) }
 function respondErr(id, code, message) { reply({ jsonrpc: '2.0', id, error: { code, message } }) }
 
 let buf = ''
+const feedback = batchFeedback(args => callTool('project_run',args))
+function success(id,out) {
+  respond(id, { content: [{ type:'text', text:JSON.stringify(out) }], structuredContent:out, isError:false })
+}
 process.stdin.setEncoding('utf8')
 process.stdin.on('data', (chunk) => {
   buf += chunk
@@ -141,8 +146,11 @@ process.stdin.on('data', (chunk) => {
       } else if (method === 'tools/list') {
         respond(id, { tools: TOOLS })
       } else if (method === 'tools/call') {
-        const out = callTool(params?.name, params?.arguments)
-        respond(id, { content: [{ type: 'text', text: JSON.stringify(out) }], structuredContent: out, isError: false })
+        if (params?.name === 'project_run' && params.arguments?.feedbackOnly === true && !params.arguments.once) {
+          feedback(params.arguments).then(out=>success(id,out),e=>respond(id,{
+            content:[{type:'text',text:String(e.message || e)}],isError:true
+          }))
+        } else success(id,callTool(params?.name, params?.arguments))
       } else {
         respondErr(id, -32601, `method not found: ${method}`)
       }

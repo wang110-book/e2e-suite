@@ -9,6 +9,7 @@ import { describeTestChange } from './frozen-delta.mjs'
 import { assetPage, compactTask, conditional, relatedAssets } from './compact.mjs'
 import { checkExample, decodedExample } from './example-input.mjs'
 import { methodTargets, methodWasCalled } from './method-evidence.mjs'
+import { measure } from './task-cost.mjs'
 
 function required(text, max = 300) {
   if (typeof text !== 'string' || !text.trim() || text.length > max || /[\r\n\0]/.test(text)) throw Error('请填写有效的单行任务字段')
@@ -52,7 +53,7 @@ export function recentTask(root, session) {
 function save(root, task, assets, level = task.level) {
   task.revision++
   task.updated = new Date().toISOString()
-  publish(path.join(dir(root), task.id), version(task.revision), task)
+  measure('saveMs', () => publish(path.join(dir(root), task.id), version(task.revision), task))
   const result = report(task)
   if (assets) result.guidance = suggest(root, task, assets, level)
   return result
@@ -583,7 +584,6 @@ export function callTask(root, session, name, args) {
   if (name === 'task_characterize') return characterize(root, session, task)
   if (restricted && name !== 'task_verify') refuse('characterization-required',
     '无修改前保护，先在原实现上新增测试并调用 task_characterize', 'characterize-first', 'task_characterize')
-  const config = policy(root, session, baseline)
   if (task.pendingCorrection) {
     if (name !== 'task_verify') throw Error('纠错尚未完成，先调用 task_verify 核对')
     return finishCorrection(root, session, task, requestHash)
@@ -603,6 +603,7 @@ export function callTask(root, session, name, args) {
     delete task.pendingEdit
     return verify(root, session, task, edit, undefined, requestHash)
   }
+  const config = policy(root, session, baseline)
   const assets = taskInventory(root, task)
   const current = inspect(root, task, assets)
   if (name === 'task_backfill' || name === 'task_correct_test') {

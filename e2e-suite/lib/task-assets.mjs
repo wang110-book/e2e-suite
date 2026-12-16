@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import { count, measure } from './task-cost.mjs'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -10,8 +11,8 @@ const declaresTests = text => /(?:^|\n)\s*(?:(?:async\s+)?def\s+test_\w+|(?:it|t
 const source = /\.(?:[cm]?js|py)$/
 const symbol = /^[a-zA-Z_]\w*$/
 export function git(root, ...args) {
-  return execFileSync('git', args, { cwd: root, windowsHide: true, timeout: 8000, maxBuffer: 8 * 1024 * 1024,
-    encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+  return measure('gitMs', () => execFileSync('git', args, { cwd: root, windowsHide: true, timeout: 8000, maxBuffer: 8 * 1024 * 1024,
+    encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }))
 }
 
 // 一次检查整批路径。退出码 1 表示没有匹配的忽略规则。
@@ -56,45 +57,74 @@ export function testNames(file, text) {
     : [...text.matchAll(/\b(?:test|it)\s*\(\s*(['"])(.*?)\1/g)].map(m => m[2])
 }
 
-export function inventory(root) {
+// 单进程、单项目的内容索引。每次仍重新枚举、验证路径并读取字节，不依赖 mtime。
+let cache = new Map(), cachedRoot
+function parseFile(file, raw, digest) {
+  count('parsedFiles')
+  const text = raw.toString('utf8')
+  const test = isTest(file) || declaresTests(text)
+  const imports = []
+  let uncertain = false
+  if (/\.[cm]?js$/.test(file)) {
+    const rest = text.replace(/\b(?:from\s*|import\s*|require\s*\(\s*)['"]([^'"]+)['"]/g, (_, spec) => {
+      if (spec.startsWith('node:')) return ''
+      if (!/^\.\.?\//.test(spec) || !/\.[cm]?js$/.test(spec)) uncertain = true
+      else imports.push(path.posix.join(path.posix.dirname(file),spec))
+      return ''
+    })
+    uncertain ||= /\b(?:import\s*\(|require\b|eval\s*\(|module\.require|createRequire|from\s*["'])/.test(rest)
+  }
+  const links = { imports, uncertain }
+  if (test) return { digest, links, names:testNames(file,text), tokens:[...new Set(text.match(/[a-zA-Z_]\w*/g))] }
+  const methods = []
+  const pattern = /^(?:export\s+)?(?:async\s+)?(?:(?:def|function)\s+([a-zA-Z_]\w*)\s*\(([^)]*)\)|(?:const|let)\s+([a-zA-Z_]\w*)\s*=\s*(?:async\s*)?\(([^)]*)\)\s*=>)/gm
+  for (const match of text.matchAll(pattern)) {
+    const name = match[1] || match[3]
+    // V8 使用原始字符串的 UTF-16 偏移；Python 使用定义行。名称本身不是函数身份。
+    const start = match[1] ? (match[0].match(/^export\s+/)?.[0].length || 0)
+      : match[0].indexOf('=') + 1 + (match[0].slice(match[0].indexOf('=') + 1).match(/^\s*/)[0].length)
+    const definition = { line: text.slice(0, match.index).split('\n').length, offset: match.index + start }
+    methods.push({ id: file + '#' + name, file, name, inputs: (match[2] ?? match[4]).trim(),
+      digest: digest, definition })
+  }
+
+  return { digest, links, methods }
+}
+
+export function inventory(root, graph) {
   const files = git(root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '.')
     .split('\0').filter(f => source.test(f) && !/(^|\/)(?:\.|node_modules\/)/.test(f))
   if (files.length > 5000) throw Error('源文件过多，请在具体模块内建立任务')
-  const tests = [], methods = [], hashes = Object.create(null)
-  let bytes = 0
-  for (const file of files.sort()) {
-    const absolute = localFile(root, file)
-    const raw = fs.readFileSync(absolute)
-    bytes += raw.length
-    if (bytes > 64 * 1024 * 1024) throw Error('索引超过 64 MiB，请选择更小的模块')
-    hashes[file] = hash(raw)
-    const text = raw.toString('utf8')
-    if (isTest(file) || declaresTests(text)) {
-      tests.push({ file, names: testNames(file, text), text })
-    } else {
-      const pattern = /^(?:export\s+)?(?:async\s+)?(?:(?:def|function)\s+([a-zA-Z_]\w*)\s*\(([^)]*)\)|(?:const|let)\s+([a-zA-Z_]\w*)\s*=\s*(?:async\s*)?\(([^)]*)\)\s*=>)/gm
-      for (const match of text.matchAll(pattern)) {
-        const name = match[1] || match[3]
-        // V8 使用原始字符串的 UTF-16 偏移；Python 使用定义行。名称本身不是函数身份。
-        const start = match[1] ? (match[0].match(/^export\s+/)?.[0].length || 0)
-          : match[0].indexOf('=') + 1 + (match[0].slice(match[0].indexOf('=') + 1).match(/^\s*/)[0].length)
-        const definition = { line: text.slice(0, match.index).split('\n').length, offset: match.index + start }
-        methods.push({ id: file + '#' + name, file, name, inputs: (match[2] ?? match[4]).trim(),
-          digest: hashes[file], definition })
+  return measure('indexMs', () => {
+    const tests = [], methods = [], hashes = Object.create(null)
+    const refs = new Map(), next = new Map()
+    let bytes = 0
+    for (const file of files.sort()) {
+      const raw = fs.readFileSync(localFile(root, file))
+      bytes += raw.length
+      if (bytes > 64 * 1024 * 1024) throw Error('索引超过 64 MiB，请选择更小的模块')
+      const digest = hashes[file] = hash(raw)
+      let entry = cachedRoot === root && cache.get(file)
+      if (entry?.digest === digest) count('reusedFiles')
+      else entry = parseFile(file, raw, digest)
+      if (bytes <= 8 * 1024 * 1024) next.set(file,entry)
+      if (graph) graph.set(file,{imports:[...entry.links.imports],uncertain:entry.links.uncertain})
+      if (entry.names) {
+        tests.push({file,names:[...entry.names]})
+        for (const token of entry.tokens) {
+          if (!refs.has(token)) refs.set(token, [])
+          refs.get(token).push(file)
+        }
+      } else {
+        for (const m of entry.methods) methods.push({...m,definition:{...m.definition}})
       }
     }
-  }
-  // 符号检索只产生复用候选。验收始终运行完整入口，不据此排除间接调用方。
-  const refs = new Map()
-  for (const t of tests) {
-    for (const token of new Set(t.text.match(/[a-zA-Z_]\w*/g))) {
-      if (!refs.has(token)) refs.set(token, [])
-      refs.get(token).push(t.file)
-    }
-    delete t.text
-  }
-  for (const method of methods) method.callers = refs.get(method.name) || []
-  return { tests, methods, hashes }
+    // 每次重建跨文件关系，改名和删除测试不能沿用旧调用方。
+    for (const method of methods) method.callers = refs.get(method.name) || []
+    cachedRoot = root
+    cache = next
+    return { tests, methods, hashes }
+  })
 }
 
 export function newTestFile(root, file) {
