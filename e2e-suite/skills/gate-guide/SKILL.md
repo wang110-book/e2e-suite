@@ -15,6 +15,10 @@ description: 测试门禁和任务验收。当用户要求开发功能并保护�
 
 ## 在当前会话完成开发任务
 
+- 修复中给 task_verify、task_repair 传 `view: "repair"`。已有最新结果直接用 binding、id、revision 和 next 继续。交接缺少上下文时才用同一视图读 task_get。单根、稳定会话、当前提交只有一个未完成任务时，可同时省去 binding 和 id。多任务按业务目标选择 id。focus 是关联失败与缺失证据，候选路径不能证明故障原因。
+- next 为 task_repair 且原因明确时，提交 before、after、reason 及以上三个标识。仅 requireFailure 或 requireFile 为 true 时需明确 failure 或 file。多目标、出现回归或未改善时先核对范围和上次尝试，不能照搬失败补丁。补丁自动全量复验，返回的 progress 说明失败变化。网络重发复用原 requestId，duplicate 只是旧收据。
+- 已编辑源码或新增测试时先 task_verify。冻结测试被改动或提示 stop-writing 时停止写入，不通过外部编辑绕开限制。需要更多测试、方法或历史时按 id 读取 full。
+
 - 查看总览的 deliveryMode。自适应模式下，已建基线的单个 Node 实现改动应在独立文件直接引用并验证该实现。允许宿主 Stop 自动全量检查，缺少 Stop 时可用 project_run 的 delivery。已登记任务、共享模块、复杂改动、需要方法调用证据或明确业务验收时仍用完整任务流程。项目检查通过仅证明本次测试和补测检查通过。
 - 连接未变时复用已有 binding。单项目只读工具可省略绑定。切换项目后重新取绑定。精简工具目录缺少专项能力时，使用完整目录，不绕过验收。
 
@@ -24,21 +28,20 @@ description: 测试门禁和任务验收。当用户要求开发功能并保护�
 
 - 同一工作区复用 binding。读过实现、已知目标文件和验收条件时直接 task_start，使用返回的 relatedAssets 和 guidance。只在信息不足时查 task_assets。现有方法用文件#符号；授权文件内新方法显式填 planned: true。原测试均冻结，手写补测也须独立文件。
 - MCP 默认只返回摘要。truncated 表示还有未展示内容，完整记录加 view: "full"。资产用 page.next 翻页。条件读取可传上次 etag 到 ifNoneMatch，unchanged 只表示读取结果未变。task_verify 成功可直接报告三项结论和 runId，不要例行再读 task_get。重发同一个验收请求才复用 requestId，duplicate 是旧收据，不能用它声明当前已通过。
-- 交接时检查原任务的 added、history 和失败证据。若未通过的生成用例存在重复编码，优先用 task_correct_test 保留断言。修复前查看 task_get 的 guidance.changedFiles，非空时先 task_verify 更新快照，再判断是否仍需修复。
+- 若 focus 中有 generated 且从未通过，检查有无重复编码。需要核对时按 id 读 full 的 added 和 history。
 - 补测前检查 guidance.canBackfill，从 recommendations 选对应需求的 test 和 file，从 methodIds 选语义匹配的完整 文件#符号。不要猜测或自动替换业务条件。建议失效时用 task_get 更新，或带 id 调用 task_assets。
 - 工具拒绝时看 structuredContent.recovery 和 message。按提示先调整参数、读取最新任务或复验，勿重复原请求。retryable 为 false 时停止该自动操作。发现冻结文件变化时保留现场，禁止自动覆盖、重置或删除用户修改。
 
-- 先查看当前会话的已有任务，若本次就是接手未完成的任务，沿用 id 和最新 revision。不要重复建任务。对已有明确关联失败，优先用 task_repair 执行限定修复。
 - 零用例时 task_start 返回受限任务。先只新增独立的旧行为特征测试，勿改实现。调用 task_characterize 并确认 bootstrap.status 为 characterized 后再开发。特征测试和任务验收条件使用不同名称。未建立保护时即使测试全绿也须报告保护缺口。
 - 有副作用的方法，cleanup 填已有测试的准确名称或 checks 中声明的专门清理用例 ID。清理方式填 cleanupNote。清理用例必须真实执行并通过。
 - 分别查看 assessment.requirements、protection、health。completed-with-history 表示本次需求已完成但完整入口仍有历史失败。列出历史失败，不改无关模块。仅 verified 可报告整体通过。
 
-1. 初次进入工作区或绑定失效时用 `project_overview` 取得 binding。阅读实现与调用方，按用户意图写出可验证行为和目标值，不得用当前实现的返回值替代需求。
+1. 新任务没有 binding 或绑定失效时用 `project_overview` 取得 binding。接手已有任务沿用原 id。阅读实现与调用方，按用户意图写出可验证行为和目标值，不得用当前实现的返回值替代需求。
 2. 干净的 Node 原生测试或 pytest 模块可用 `task_start` 启动完整检查。传入 title、checks（behavior 和运行器实际 test 名）、files（只列获准修复的实现文件）。methods 使用文件#符号、purpose、output、sideEffects。存在副作用时指定独立的 cleanup 用例。保留返回的 id 和每轮最新 revision。已有本地改动时保留用户现场，标明未建立任务的原因。
 3. 复用已有用例。L3 以上可用 `task_backfill` 为缺少覆盖的纯函数补充示例。数组和对象直接嵌入 args，例如 `[[{"qty":1,"price":10000}],{"member":true}]`。遇到 `ambiguous-json` 时按位置重发原生值。业务确实要求 JSON 文本时才能用 `literalStrings` 确认，例如 `["/args/0"]`。可先用 `previewOnly: true` 检查实际类型。复杂用例由会话按项目规范编写并验证清理步骤。先检查失败是否指向目标行为，实现功能后调用 `task_verify`。
    - 已生成但从未通过的本任务测试若存在重复编码，使用 `task_correct_test`，传入 binding、id、revision、file、decode 和 reason。例如 `decode: ["/args/0","/args/1"]`。该工具保留原始模板、预期与断言，并自动复验。不要用 shell 覆写或删除原文件，不要复制一份测试来规避保护。
    - 旧用例、已通过的示例、手工更改后摘要不匹配的文件、需要修改断言的测试不能自动纠错。保留现场并说明待核对原因。若写入中断，先 `task_get`，再 `task_verify`。
-4. 查看 history 最后一项。只有 state 为 repairable、原因明确且属于本轮回归或需求必需缺陷时，才用 `task_repair` 提交 failure、file、唯一匹配原文 before、替换 after 及 reason。工具会直接复验。不要自行开启修复权限或扩大范围。不要通过新建任务、重置基线、改动断言或绕过工具来规避停机条件。
+4. 只有 state 为 repairable、原因明确且属于本轮回归或需求必需缺陷时，才用 `task_repair`。不要自行开启修复权限或扩大范围。不要通过新建任务、重置基线、改动断言或绕过工具来规避停机条件。
 5. 外部编辑无法标明修改人。首次实现后，仍有关联失败时每批范围内实现改动都计入共享修复预算；读取 used、attempts、externalAttempts 与最新 history 的 budget。超限后停止自动写入。只在 verified 时报告任务通过。其他情况报告实际失败、未验证项、无关缺陷与运行 ID。停止后保留已有改动，说明上一次修复结果。遇到超时或版本冲突，先用 `task_get` 读取状态再决定下一步。
 
 ## 被 [test-gate] 打回后怎么办

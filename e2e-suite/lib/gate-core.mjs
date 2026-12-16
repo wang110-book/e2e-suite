@@ -454,15 +454,24 @@ function spawnFailure(r) {
 }
 
 // -z 保留中文、空格等路径，限制到当前项目。与写时标记合并，覆盖外部新增文件。
-function gitChanges(projectRoot) {
+function gitChanges(projectRoot, context) {
   if (process.env.TEST_GATE_GIT_CHECK === '0') return []
   const r = spawnSync('git', ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames', '--', '.'],
     { cwd: projectRoot, encoding: 'utf8', timeout: 10_000, windowsHide: true, maxBuffer: 8 * 1024 * 1024 })
   if (r.error || r.status !== 0) return []
   const rows = r.stdout.split('\0').filter(Boolean)
   if (!rows.length) return []
-  const prefix = spawnSync('git', ['rev-parse', '--show-prefix'],
-    { cwd: projectRoot, encoding: 'utf8', timeout: 10_000, windowsHide: true }).stdout?.replace(/\r?\n$/, '') || ''
+  // 有修改时一次解析模块前缀和提交。只识别最后一行的完整对象名，保留目录名里的空白。
+  const options = { cwd: projectRoot, encoding: 'utf8', timeout: 10_000, windowsHide: true }
+  const meta = spawnSync('git', ['rev-parse', '--show-prefix', '--verify', 'HEAD'], options)
+  const match = meta.status === 0 && /\r?\n([a-f0-9]{40}|[a-f0-9]{64})\r?\n$/.exec(meta.stdout)
+  let prefix
+  if (match) {
+    prefix = meta.stdout.slice(0, match.index)
+    context.commit = match[1]
+  } else {
+    prefix = spawnSync('git', ['rev-parse', '--show-prefix'], options).stdout?.replace(/\r?\n$/, '') || ''
+  }
   return rows.map(row => row.slice(3)).filter(f => f.startsWith(prefix)).map(f => f.slice(prefix.length)).filter(isCodePath)
 }
 
@@ -474,10 +483,10 @@ function headRevision(root) {
   return git.status === 0 ? git.stdout.trim() : null
 }
 
-function dirtyPaths(root, st) {
+function dirtyPaths(root, st, context) {
   let marked = []
   try { marked = fs.readFileSync(st.markerPath, 'utf8').split('\n').filter(Boolean) } catch {}
-  return [...new Set([...marked, ...gitChanges(root)])]
+  return [...new Set([...marked, ...gitChanges(root, context)])]
 }
 
 function expectedTests(root, files, runner) {
@@ -537,7 +546,7 @@ export function runGate(projectRoot, options = {}) {
   const started = Date.now()
   const attempts = []
   const deadline = started + (policy.budgetMs ?? Infinity)
-  const context = { ...options, delivery, strict, policy, attempts, deadline, layers: config.layers }
+  const context = { ...options, commit: undefined, delivery, strict, policy, attempts, deadline, layers: config.layers }
   if (options.prepare) {
     context.full = context.force = true
     if (options.ci || typeof (options.requirement ?? '') !== 'string' || (options.requirement || '').length > 500) {
@@ -625,10 +634,10 @@ function evaluateGate(projectRoot, context) {
   }
 
   if (skipDirtyCheck && !strict && !context.prepare) return R('pass', 'skip-dirty-check')
-  const dirtyFiles = dirtyPaths(projectRoot, st)
+  const dirtyFiles = dirtyPaths(projectRoot, st, context)
   context.changedFiles = dirtyFiles
   if (!ci && !force && !dirtyFiles.length && !context.delivery) return R('pass', 'clean-turn')
-  context.commit = headRevision(projectRoot)
+  context.commit ??= headRevision(projectRoot)
   const plan = injectedPlan || detect(projectRoot, { allowEmpty: !!context.bootstrap })
   const risk = riskReason(dirtyFiles)
   context.schedule = { risk: risk ? 'high' : 'normal', reason: context.prepare ? 'prepare' : strict ? 'strict'

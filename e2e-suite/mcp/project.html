@@ -361,6 +361,12 @@
       if (delta?.testFiles?.length) d.append(stat('外部测试变更',delta.testFiles.join('、')))
       if (item.budget) d.append(stat('当时修复预算',item.budget.used+' / '+item.budget.limit))
       if (item.edit) d.append(stat(item.edit.file,item.edit.reason))
+      if (item.progress) {
+        d.append(stat('与上轮失败对比',({improved:'失败减少',unchanged:'未改善',incomplete:'证据不足',
+          'new-failures':'出现新的关联失败'})[item.progress.status]))
+        if (item.progress.cleared?.length) d.append(stat('已恢复',item.progress.cleared.join('、')))
+        if (item.progress.introduced?.length) d.append(stat('新增关联失败',item.progress.introduced.join('、')))
+      }
       for (const [key,label] of Object.entries({regressions:'已有功能回归',related:'关联失败',unrelated:'无关失败',missing:'缺少证据'})) {
         if (item[key].length) d.append(stat(label,item[key].join('、')))
       }
