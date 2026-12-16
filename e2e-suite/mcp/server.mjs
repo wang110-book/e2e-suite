@@ -147,9 +147,13 @@ process.stdin.on('data', (chunk) => {
         respondErr(id, -32601, `method not found: ${method}`)
       }
     } catch (e) {
-      if (method === 'tools/call') respond(id, { content: [{ type: 'text', text: String(e?.message || e) }], isError: true,
-        ...(e?.details ? { structuredContent: { ...e.details, message: e.message } } : {}) })
-      else respondErr(id, -32603, String(e?.message || e))
+      if (method === 'tools/call') {
+        // 部分客户端只转发 content。保留可读原因和同一份恢复字段。
+        const message = String(e?.message || e)
+        const text = e?.details?.recovery ? message + '\n' + JSON.stringify(e.details) : message
+        respond(id, { content: [{ type: 'text', text }], isError: true,
+          ...(e?.details ? { structuredContent: { ...e.details, message } } : {}) })
+      } else respondErr(id, -32603, String(e?.message || e))
     }
   }
 })

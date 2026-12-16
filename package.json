@@ -5,7 +5,7 @@
   "description": "e2e-suite plugin marketplace: contract-based e2e skill family + automated test gate.",
   "scripts": {
     "test": "node --test",
-    "test:pytest": "node --test tests/integration/pytest.mjs"
+    "test:pytest": "node --test tests/integration/pytest.mjs tests/integration/method-evidence-pytest.mjs"
   },
   "engines": {
     "node": ">=20.11"

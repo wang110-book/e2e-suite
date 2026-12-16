@@ -67,8 +67,15 @@ test('pytest 任务按完整用例 ID 自动补测，并从真实运行核对新
     const start = service.call('task_start', { binding, title: '空购物车', files: ['price.py'],
       checks: [{ behavior: '金额为零', test: name }],
       methods: [{ id: 'price.py#total', purpose: '计价', output: '元', sideEffects: false }] })
+    const g = start.guidance
+    assert.deepEqual(g.recommendations,[{file,test:name}])
+    assert.deepEqual(g.methodIds,['price.py#total'])
+    assert.deepEqual(g.protectedFiles,['tests/test_old.py'])
+    assert.throws(() => service.call('task_backfill',{binding,id:start.id,revision:start.revision,
+      file:'tests/test_wrong.py',method:g.methodIds[0],test:name,args:[0],expected:0}),
+      e=>e.details.recovery.file===file)
     const added = service.call('task_backfill', { binding, id: start.id, revision: start.revision,
-      file, method: 'price.py#total', test: name, args: [0], expected: 0 })
+      ...g.recommendations[0], method:g.methodIds[0], args: [0], expected: 0 })
     const result = service.call('task_verify', { binding, id: start.id, revision: added.revision })
     assert.equal(result.state, 'verified', JSON.stringify(result))
     assert.equal(result.checks[0].status, 'passed')
