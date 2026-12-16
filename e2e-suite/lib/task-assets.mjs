@@ -59,6 +59,10 @@ export function testNames(file, text) {
 
 // 单进程、单项目的内容索引。每次仍重新枚举、验证路径并读取字节，不依赖 mtime。
 let cache = new Map(), cachedRoot
+export function clearAssetCache() {
+  cache.clear()
+  cachedRoot = undefined
+}
 function parseFile(file, raw, digest) {
   count('parsedFiles')
   const text = raw.toString('utf8')

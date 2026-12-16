@@ -6,10 +6,11 @@ import { createHash, randomUUID } from 'node:crypto'
 export const defaults = {
   level: 3, mode: 'automatic', profile: 'balanced', foregroundBudgetMs: 30000,
   namespaceWarnings: true, autoRepair: false, testScope: 'affected',
-  taskRepair: false, repairLimit: 3,
+  taskRepair: false, repairLimit: 3, deliveryMode:'standard',
 }
 
 export const fields = {
+  deliveryMode: { enum:['standard','adaptive'] },
   level: { type: 'integer', minimum: 0, maximum: 5 },
   mode: { enum: ['assisted', 'automatic', 'autonomous'] },
   profile: { enum: ['light', 'balanced', 'strict'] },

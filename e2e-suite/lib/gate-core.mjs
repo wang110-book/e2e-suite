@@ -21,7 +21,8 @@
 import { observeNode, nodeFailures, nodeFailCount, checkEvidence, passedNames } from './evidence.mjs'
 import { observeMethods } from './method-evidence.mjs'
 import { nodeTargets } from './feedback.mjs'
-import { measure } from './task-cost.mjs'
+import { inspectDelivery, deliveryResult } from './delivery.mjs'
+import { count, measure } from './task-cost.mjs'
 import { appendRun, hostSession, projectIdentity, settingsFor, protectionFor, publishProtection, capabilities as available,
   recordRecoveries, resetProtection, listRuns } from './project-store.mjs'
 import fs from 'node:fs'
@@ -286,9 +287,15 @@ export function detect(projectRoot, { allowEmpty = false } = {}) {
       else if (has('vitest.config.js') || has('vitest.config.ts') || has('vitest.config.mjs')) runner = 'vitest'
       else if (has('.mocharc.json') || has('.mocharc.js') || has('.mocharc.yml')) runner = 'mocha'
       const parser = { 'node-test': nodeFailures, jest: parseJest, vitest: parseVitest, mocha: parseMocha, generic: parseGeneric }[runner]
+      // 仅宿主显式启用。存在生命周期脚本或自定义入口时始终使用包管理器。
+      const native = process.env.E2E_SUITE_NODE_ENTRY === 'native' && pm === 'npm' &&
+        script.trim() === 'node --test' && !pkg.scripts.pretest && !pkg.scripts.posttest &&
+        !pkg.workspaces && !pkg.packageManager && !has('.npmrc') && !has('bun.lock') &&
+        !has('node_modules/.bin/node') && !has('node_modules/.bin/node.cmd')
       return {
         runner,
-        test: { cmd: pm, args: pm === 'npm' ? ['test', '--silent'] : ['run', 'test'] },
+        test: native ? {cmd:process.execPath,args:['--test']} :
+          { cmd: pm, args: pm === 'npm' ? ['test', '--silent'] : ['run', 'test'] },
         parse: (o) => parser(stripAnsi(o)),
         failCount: runner === 'node-test' ? nodeFailCount : testCount,
       }
@@ -519,7 +526,9 @@ export function runGate(projectRoot, options = {}) {
       messages: [error.message] }
   }
   const { values, sources, revision, capabilities } = config
-  const strict = options.ci || !!options.taskId || values.profile === 'strict'
+  const delivery = !options.taskId && !options.prepare && !options.ci && !options.feedbackOnly &&
+    (options.delivery === true || (!options.force && values.deliveryMode === 'adaptive'))
+  const strict = delivery || options.ci || !!options.taskId || values.profile === 'strict'
   const policy = { values, sources, revision, capabilities, strict: !!strict,
     budgetMs: options.ci ? null : values.foregroundBudgetMs }
   if (!options.prepare && !options.force && !options.ci && !capabilities.automatic) {
@@ -528,7 +537,7 @@ export function runGate(projectRoot, options = {}) {
   const started = Date.now()
   const attempts = []
   const deadline = started + (policy.budgetMs ?? Infinity)
-  const context = { ...options, strict, policy, attempts, deadline, layers: config.layers }
+  const context = { ...options, delivery, strict, policy, attempts, deadline, layers: config.layers }
   if (options.prepare) {
     context.full = context.force = true
     if (options.ci || typeof (options.requirement ?? '') !== 'string' || (options.requirement || '').length > 500) {
@@ -537,6 +546,9 @@ export function runGate(projectRoot, options = {}) {
     }
   }
   const result = evaluateGate(projectRoot, context)
+  if (context.schedule?.delivery?.status === 'checking') {
+    Object.assign(context.schedule.delivery,{status:'unconfirmed',reason:result.reason})
+  }
   result.policy = policy
   result.schedule = context.schedule
   result.pending = result.decision === 'unevaluated' && !options.prepare
@@ -615,7 +627,7 @@ function evaluateGate(projectRoot, context) {
   if (skipDirtyCheck && !strict && !context.prepare) return R('pass', 'skip-dirty-check')
   const dirtyFiles = dirtyPaths(projectRoot, st)
   context.changedFiles = dirtyFiles
-  if (!ci && !force && !dirtyFiles.length) return R('pass', 'clean-turn')
+  if (!ci && !force && !dirtyFiles.length && !context.delivery) return R('pass', 'clean-turn')
   context.commit = headRevision(projectRoot)
   const plan = injectedPlan || detect(projectRoot, { allowEmpty: !!context.bootstrap })
   const risk = riskReason(dirtyFiles)
@@ -624,6 +636,14 @@ function evaluateGate(projectRoot, context) {
   try { context.protection = protectionFor(projectRoot) }
   catch (error) { return R('unevaluated', 'invalid-protection', { messages: [error.message] }) }
   const protection = context.protection
+  if (context.delivery) {
+    const check = inspectDelivery(projectRoot, protection, context.commit, risk)
+    if (!force && !dirtyFiles.length && ['no-current-delta','docs-only'].includes(check.issue)) return R('pass','clean-turn')
+    context.check = check
+    context.schedule.delivery = check.issue
+      ? { status:'escalated', reason:check.issue, file:check.file }
+      : { status:'checking', digest:check.digest, file:check.file, added:check.files }
+  }
   policy.capabilities = available(policy.values, !!plan, !!protection && protection.runner === plan?.runner, context.layers)
   const bootstrap = context.taskId && context.bootstrap && !protection && context.baselineId === null
   if (context.taskId && !bootstrap && (!protection || protection.id !== context.baselineId)) {
@@ -700,11 +720,12 @@ function evaluateGate(projectRoot, context) {
   // 首跑、补全和重跑使用相同的执行证据与异常检查。
   function attempt(step) {
     const execute = env => executeStep(step, (context.prepare || context.taskId) && plan.runner === 'pytest' ? { PYTHONDONTWRITEBYTECODE: '1', ...env } : env)
-    const result = observeMethods(plan.runner, context.methods, env => plan.runner === 'node-test'
-      ? observeNode(extra => execute({ ...env, ...extra })) : execute(env))
+    const result = observeMethods(plan.runner, context.check?.targets || context.methods, env => plan.runner === 'node-test'
+      ? observeNode(extra => execute({ ...env, ...extra })) : execute(env), context.check?.testFiles)
     const out = (result.stdout || '') + '\n' + (result.stderr || '')
     const failure = spawnFailure(result)
-    const { evidence: observed, issue } = checkEvidence(projectRoot, plan.runner, result, out, selection?.targets || expected)
+    const targets = context.check?.files ? [...new Set([...expected,...context.check.files])] : expected
+    const { evidence: observed, issue } = checkEvidence(projectRoot, plan.runner, result, out, selection?.targets || targets)
     evidence = observed
     const names = [...new Set((plan.parse?.(out) || []).map(x => x.name))]
     const failedCount = plan.failCount?.(out) ?? null
@@ -713,7 +734,11 @@ function evaluateGate(projectRoot, context) {
       (plan.runner === 'pytest' && [2, 3, 4].includes(result.status))
     const problem = failure?.kind === 'timeout' ? 'test-timeout' : failure ? 'test-tool-missing' : toolError ? 'runner-error' : issue ||
       (result.status === 0 && (names.length || failedCount > 0) ? 'inconsistent-result' : null)
+    if (result.timing?.startupMs != null) {
+      for (const key of ['startupMs','workersMs','drainMs']) count(key,result.timing[key])
+    }
     attempts.push({ stage: 'test', scope: selection ? 'subset' : 'full', status: result.status,
+      ...(result.timing ? {timing:result.timing,entry:step.cmd===process.execPath?'node':step.cmd} : {}),
       problem, evidence: observed, failing: names,
       targets: selection && ['pytest', 'gotest'].includes(plan.runner)
         ? selection.args.slice(plan.runner === 'gotest' ? 1 : plan.test.args.length) : undefined })
@@ -726,7 +751,7 @@ function evaluateGate(projectRoot, context) {
   const baseBefore = protection || loadBaseline(st)
   const incomplete = !baseBefore || baseBefore.partial || !baseBefore.failing?.length
   if (context.feedbackOnly && context.schedule.reason === 'unmapped' && plan.runner === 'node-test' &&
-      plan.test.cmd === 'npm' && !context.taskId && !ci && !context.prepare && !injectedPlan) {
+      ['npm',process.execPath].includes(plan.test.cmd) && !context.taskId && !ci && !context.prepare && !injectedPlan) {
     const targets = nodeTargets(projectRoot, dirtyFiles)
     if (targets?.length) {
       selection = { targets }
@@ -742,6 +767,11 @@ function evaluateGate(projectRoot, context) {
     }
   }
   let run = attempt(testStep)
+  if (context.check?.issue === 'frozen-test') {
+    return R('block','frozen-test',{runner:plan.runner,
+      testResult:run.problem?'unknown':run.result.status===0?'passed':'failed',failing:run.names,
+      messages:['受保护测试发生变化，请保留原测试并在独立文件补测。']})
+  }
   if (run.problem) return unknown(run)
   if (selection && run.result.status !== 0 && incomplete) {
     log(st, '子集红且基线不完整，回退全量')
@@ -787,14 +817,30 @@ function evaluateGate(projectRoot, context) {
   }
   const coverage = coverageProblem(run)
   if (coverage) return coverage
+  if (context.delivery && t.status === 0) {
+    const check = context.check
+    const issue = deliveryResult(projectRoot, check, passedNames(plan.runner,out), evidence,t.methodEvidence)
+    const info = context.schedule.delivery
+    if (issue) {
+      Object.assign(info,{status:'escalated',reason:issue})
+      const hard = issue === 'new-test-required'
+      const message = hard ? '请新增独立测试文件并直接引用本轮实现，再完整验证。'
+        : issue === 'missing-call-evidence' ? '未确认新增测试实际调用本轮实现，请检查测试或改用完整任务验收。'
+        : '轻量交付证据不足，请使用完整任务流程核对需求与保护范围。'
+      return R(hard?'block':'unevaluated',issue,{runner:plan.runner,testResult:'passed',messages:[message],methodEvidence:t.methodEvidence})
+    }
+    info.status = 'checked'
+    info.called = t.methodEvidence.methods.filter(m=>m.calls>0).map(m=>m.id)
+  }
   if (protection && !selection && !ci && !context.taskId && !parseIncomplete && (t.status === 0 || names.length)) {
     recordRecoveries(projectRoot, protection, passedNames(plan.runner, out))
   }
   if (strict) {
-    const taskEvidence = context.taskId ? { passed: [...passedNames(plan.runner, out)], methodEvidence: t.methodEvidence } : {}
+    const taskEvidence = context.taskId || context.delivery ? { passed: [...passedNames(plan.runner, out)], methodEvidence: t.methodEvidence } : {}
     if (t.status === 0) {
       if (!ci && !context.taskId) clearMarker()
-      return R('pass', 'green', { runner: plan.runner, ...taskEvidence })
+      return R('pass', 'green', { runner: plan.runner, ...taskEvidence,
+        ...(context.delivery ? { messages:['项目补测与完整回归通过，业务需求仍以任务验收为准。'] } : {}) })
     }
     if (!names.length || parseIncomplete) return unknown(run, 'unparsable')
     return R('block', ci ? 'ci-failures' : 'strict-failures', { runner: plan.runner, failing: names, ...taskEvidence, tail: out.slice(-3000) })

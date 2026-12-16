@@ -79,7 +79,7 @@ export function relatedAssets(task, assets) {
   }
 }
 
-const taskFields = ['id','revision','state','reason','used','limit','effectiveLimit','stalled']
+const taskFields = ['id','revision','state','reason','used','limit','effectiveLimit','stalled','managed']
 function assessment(a) {
   if (a) return bounded(a,['regressions','historical','unexpected'])
 }
@@ -129,5 +129,6 @@ export function compactOverview(page) {
 export function compactRun(run) {
   if (run.decision !== 'pass' || run.testResult !== 'passed' || run.pending) return run
   return {...take(run,['runId','runner','decision','reason','scope','testResult','durationMs']),
+    ...(run.schedule?.delivery ? {delivery:run.schedule.delivery} : {}),
     evidence:take(run.evidence,['total','skipped'])}
 }

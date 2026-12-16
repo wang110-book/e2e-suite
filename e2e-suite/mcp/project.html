@@ -160,6 +160,7 @@
   const fields = {
     level:['自主等级', ['关闭','建议','自动测试','主动补测','自主修复','持续进化'].map((v,i)=>'L'+i+' · '+v)],
     mode:['运行模式', modes], profile:['检查强度', profiles],
+    deliveryMode:['交付策略',{standard:'标准',adaptive:'自适应 · 收工时检查独立补测'}],
     testScope:['收工检查范围', {affected:'受影响范围优先',full:'完整入口'}],
     taskRepair:['任务内修复', {true:'开启', false:'关闭'}],
     repairLimit:['每个任务最多修复', Array.from({length:11},(_,i)=>i+' 次')],
@@ -199,6 +200,15 @@
     return line
   }
   const reasons = {
+    'baseline-required':'请先在改动前建立 Node 保护基线', 'no-current-delta':'没有待交付改动',
+    'docs-only':'只有文档变化，没有可验收的代码改动',
+    'missing-revision':'无法确认 Git 提交', 'historical-evidence':'有历史失败或跳过，需完整任务验收',
+    'new-test-required':'缺少直接覆盖本轮实现的独立测试', 'new-test-unverified':'未确认新增用例全部通过',
+    'frozen-test':'受保护测试发生变化', 'missing-call-evidence':'未取得新增测试的实际调用证据',
+    'complex-scope':'改动范围需要完整任务验收', 'sensitive-change':'敏感或未知改动，需要完整任务验收',
+    'unknown-dependency':'依赖关系不明确', 'shared-dependency':'涉及共享依赖',
+    'ambiguous-method':'无法唯一识别方法', 'ambiguous-new-test':'新增用例名称重复',
+    'inventory-unavailable':'无法核对项目文件', 'shared-config':'配置发生变化', 'shared-code':'公共代码变化',
     'baseline-unknown':'缺少修改前证据', 'prepared-failures':'已记录修改前失败', 'coverage-reduced':'受保护用例减少',
     'runner-changed':'测试入口已变化', 'clean-revision-required':'需要干净的 Git 提交', 'already-prepared':'已有基线',
     'unrelated-baseline':'无法确认基线所属分支', 'incomplete-case-evidence':'用例标识不完整或重复',
@@ -382,7 +392,8 @@
       stat('任务操作',flow.calls+' 次'),stat('工具拒绝',flow.rejected+' 次'),
       stat('重复同类拒绝',flow.repeated+' 次'),stat('重试获受理',flow.recovered+' 次'),
       stat('操作累计耗时',flow.durationMs+' ms'),
-      ...Object.entries({runnerMs:'测试与构建进程',gitMs:'资产与快照 Git 操作',indexMs:'读取与索引',recordMs:'运行记录保存',saveMs:'任务保存',
+      ...Object.entries({runnerMs:'测试与构建进程',startupMs:'启动至首个测试进程',workersMs:'测试进程活动窗口',drainMs:'末个测试进程退出后',
+        gitMs:'资产与快照 Git 操作',indexMs:'读取与索引',recordMs:'运行记录保存',saveMs:'任务保存',
         parsedFiles:'解析文件',reusedFiles:'复用解析结果'}).filter(([key])=>flow.cost?.[key]!=null)
         .map(([key,label])=>stat(label,flow.cost[key]+(key.endsWith('Ms')?' ms':' 次'))),
       ...Object.entries(flow.reasons).map(([code,count])=>stat(code,count+' 次')),
@@ -401,7 +412,8 @@
       stat('误拦 / 已复核', q.reviewed ? q.falseBlocks+' / '+q.reviewed+' · '+(100*q.falseBlockRate).toFixed(1)+'%' : '暂无数据'),
       stat('未复核拦截', q.samples ? q.unreviewed : '暂无数据'),
       stat('已报告漏测 / 假绿', q.missed+q.falseGreen ? q.missed+' / '+q.falseGreen : '暂无数据'))
-    $('summary').textContent = ['请求 L'+v.level+' / 可用 L'+c.level, modes[v.mode],profiles[v.profile], v.foregroundBudgetMs/1000+' 秒', c.automatic?'收工自动检查':'手动检查'].join(' · ')
+    $('summary').textContent = ['请求 L'+v.level+' / 可用 L'+c.level, modes[v.mode],profiles[v.profile],
+      v.deliveryMode==='adaptive'?'自适应交付':'标准交付',v.foregroundBudgetMs/1000+' 秒', c.automatic?'收工自动检查':'手动检查'].join(' · ')
     $('limits').textContent = c.reasons.join('。')
     $('scope').querySelector('[value=session]').disabled = !value.sessionAvailable
     $('scope').querySelector('[value=session]').hidden = !value.sessionAvailable
@@ -441,12 +453,22 @@
           'large-change':'大范围改动','subset-fallback':'子集失败，回退全量'
         })[run.schedule.reason] || run.schedule.reason))
         if (run.repeatOf) panel.append(stat('重复问题',run.repeatOf))
+        const delivery=run.schedule?.delivery
+        if (delivery) {
+          panel.append(stat('交付检查',delivery.status==='checked'?'项目回归通过':reasons[delivery.reason]||delivery.reason||'未取得通过证据'))
+          for (const method of delivery.called||[]) panel.append(stat('新增测试调用',method))
+          if (delivery.file) panel.append(stat('涉及文件',delivery.file))
+          for (const file of delivery.added||[]) panel.append(stat('新增测试',file))
+        }
         if (run.parentRunId) panel.append(stat('复验来源',run.parentRunId))
         for (const name of run.missingCases || []) panel.append(stat('缺少受保护用例',name))
         for (const [index,attempt] of run.attempts.entries()) {
           panel.append(el('h2',(attempt.stage==='build'?'构建':'测试')+' · '+(index+1)),
             stat('退出码',attempt.status ?? '未知'))
           const evidence = attempt.evidence
+          if (attempt.timing) panel.append(stat('入口与耗时',attempt.entry+' · '+attempt.timing.elapsedMs+' ms'))
+          if (attempt.timing?.startupMs!=null) panel.append(stat('启动 / 测试进程窗口 / 收尾',
+            [attempt.timing.startupMs,attempt.timing.workersMs,attempt.timing.drainMs].join(' / ')+' ms'))
           if (evidence?.total != null) panel.append(stat('用例 / 跳过',evidence.total+' / '+evidence.skipped))
           if (attempt.problem || attempt.error) panel.append(el('p',attempt.problem || attempt.error))
           for (const target of attempt.targets || []) panel.append(stat('选中目标',target))
@@ -455,6 +477,7 @@
         }
         panel.append(el('h2','运行时策略'))
         for (const [key,[label]] of Object.entries(fields)) {
+          if (!Object.hasOwn(run.policy.values,key)) continue
           panel.append(stat(label,valueText(key,run.policy.values[key])+' · '+scopes[run.policy.sources[key]]))
         }
         panel.append(stat('严格判定',run.policy.strict?'开启':'关闭'))

@@ -10,17 +10,30 @@ export function observeNode(execute) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-node-'))
   const trace = path.join(dir, 'files.jsonl')
   const options = process.env.NODE_OPTIONS || ''
+  const start = Date.now()
   try {
     const result = execute({
       NODE_OPTIONS: (options + ' --require ' + JSON.stringify(probe)).trim(),
       E2E_GATE_NODE_OPTIONS: options,
       E2E_GATE_TRACE: trace,
     })
-    const files = fs.existsSync(trace)
+    const end = Date.now()
+    const records = fs.existsSync(trace)
       ? fs.readFileSync(trace, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line))
       : []
-    return { ...result, files }
+    const files = records.map(r=>r.file)
+    const timing = {elapsedMs:Math.max(0,end-start)}
+    if (files.length) try {
+      const exits = fs.readFileSync(trace+'.end','utf8').trim().split('\n').map(Number)
+      const first = records.reduce((m,r)=>Math.min(m,r.at),end)
+      const last = exits.reduce((m,n)=>Math.max(m,n),start)
+      if (exits.length===files.length && first>=start && first<=last && last<=end) {
+        Object.assign(timing,{startupMs:first-start,workersMs:last-first,drainMs:end-last})
+      }
+    } catch { /* 退出事件未齐时只记录总耗时 */ }
+    return { ...result, files, timing }
   } finally {
+    fs.rmSync(trace+'.end',{force:true})
     fs.rmSync(trace, { force: true })
     fs.rmdirSync(dir)
   }

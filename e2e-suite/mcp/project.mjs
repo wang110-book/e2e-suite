@@ -7,6 +7,8 @@ import { callTask, recentTask } from '../lib/tasks.mjs'
 import { runGate, stateFor, detect } from '../lib/gate-core.mjs'
 import { refuse } from '../lib/task-guidance.mjs'
 import { trackTask, taskFlow } from '../lib/task-flow.mjs'
+import { clearDeliveryCache } from '../lib/delivery.mjs'
+import { clearAssetCache } from '../lib/task-assets.mjs'
 import { compactOverview, compactRun, compactTask, conditional } from '../lib/compact.mjs'
 import { capabilities, settingsFor, changeSettings, fields, hostSession, listRuns, runDetail,
   protectionFor, qualitySummary, reviewRun } from '../lib/project-store.mjs'
@@ -19,6 +21,7 @@ const write = { binding, scope, revision: { type: 'string' }, operationId: { typ
 const patchFields = Object.fromEntries(Object.entries(fields).map(([k, spec]) => [k, { anyOf: [spec, { type: 'null' }] }]))
 const object = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false })
 function tool(name, description, properties, required, readOnly = false) {
+  if (readOnly && properties.binding) required = required.filter(k=>k!=='binding')
   if (name.startsWith('task_') || name === 'project_overview' || name === 'project_run') properties = {...properties,view}
   return { name, description, inputSchema: object(properties, required), annotations: { readOnlyHint: readOnly } }
 }
@@ -70,7 +73,8 @@ export const projectTools = [
     module: { type: 'string' }, from: { type: 'integer' }, until: { type: 'integer' },
     decision: { enum: ['pass', 'block', 'unevaluated'] }, sessionOnly: { type: 'boolean' } }, ['binding'], true),
   tool('run_detail', '查看运行时策略、失败用例和每次尝试的证据。', { binding, id: { type: 'string' } }, ['binding', 'id'], true),
-  tool('project_run', '默认完整运行。开发时 feedbackOnly 可先测关联用例，pending 仍需全量验收。', { binding, once: object(fields), feedbackOnly:{type:'boolean'} }, ['binding']),
+  tool('project_run', '默认完整运行。delivery 检查已有保护与新增测试，不能替代任务。feedbackOnly 仅用于开发反馈。',
+    { binding, once: object(fields), feedbackOnly:{type:'boolean'}, delivery:{type:'boolean'} }, ['binding']),
   tool('baseline_prepare', '改动前在干净的 Git 提交上运行完整 Node 或 pytest 测试，保存保护基线。已有基线不会被覆盖。',
     { binding, requirement: { type: 'string', maxLength: 500 } }, ['binding']),
   tool('run_review', '按用户明确反馈复核某次运行。拦截可标记确认或误拦，漏测和假绿按实际报告记录。',
@@ -119,6 +123,8 @@ function resume(root, session, id) {
 export function createProjectService(session = hostSession(), {defaultView = 'full'} = {}) {
   let projects = []
   function bind(paths) {
+    clearDeliveryCache()
+    clearAssetCache()
     const roots = new Set()
     for (const p of paths) {
       if (!p || !path.isAbsolute(p)) continue
@@ -130,7 +136,8 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
   }
 
   function invoke(name, args) {
-    const schema = projectTools.find(t => t.name === name)?.inputSchema
+    const tool = projectTools.find(t => t.name === name)
+    const schema = tool?.inputSchema
     if (!schema) throw Error('只能使用宿主提供的工作区绑定与声明的字段')
     if (Object.keys(args).some(k => !Object.hasOwn(schema.properties, k))) {
       if (name.startsWith('task_')) refuse('unexpected-fields', '只能使用宿主提供的工作区绑定与声明的字段。请对照工具参数表重新提交。',
@@ -141,13 +148,14 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
     if (missing && name.startsWith('task_')) refuse('missing-field', '缺少参数 ' + missing,
       'review-fields', name, { required: schema.required })
     if (missing) throw Error('缺少参数 ' + missing)
-    const project = projects.find(p => p.binding === args.binding)
-      || (name === 'project_overview' && args.binding === undefined && projects.length === 1 ? projects[0] : null)
+    const implicit = args.binding === undefined && projects.length === 1 && tool.annotations.readOnlyHint
+    const project = implicit ? projects[0] : projects.find(p => p.binding === args.binding)
     if (!project) {
       if (name !== 'project_overview' || args.binding !== undefined) throw Error('工作区绑定已失效，请重新打开控制台')
       return { projects, message: projects.length ? '请选择当前项目' : '尚未绑定本地项目，已禁用写入' }
     }
     const { root } = project
+    if (implicit) args = {...args,binding:project.binding}
     if (fs.realpathSync.native(root) !== root) throw Error('项目路径已变化')
     const compact = (args.view ?? defaultView) === 'compact'
     if (args.view !== undefined && !view.enum.includes(args.view)) throw Error('view 必须是 compact 或 full')
@@ -170,7 +178,9 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
     if (name === 'baseline_prepare') return runGate(root, { prepare: true, session, requirement: args.requirement })
     if (name === 'project_run') {
       if (args.feedbackOnly !== undefined && typeof args.feedbackOnly !== 'boolean') throw Error('feedbackOnly 必须是布尔值')
-      const result = runGate(root, { force:true, full:!args.feedbackOnly, feedbackOnly:args.feedbackOnly, session, once:args.once })
+      if (args.delivery !== undefined && typeof args.delivery !== 'boolean') throw Error('delivery 必须是布尔值')
+      if (args.delivery && args.feedbackOnly) throw Error('交付与局部反馈不能同时请求')
+      const result = runGate(root, { force:true, full:!args.feedbackOnly, feedbackOnly:args.feedbackOnly, delivery:args.delivery, session, once:args.once })
       return compact ? compactRun(result) : result
     }
 
@@ -198,7 +208,7 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
       const value = compactOverview({project,...config,protection,task:recentTask(root,session),
         lastRun:runs.items[0] || legacy(root,'last-run.json'),background:background.get(root) || null,
         message:runs.unreadable ? '部分历史记录无法读取。' : ''})
-      return conditional(value,args,project.binding)
+      return conditional({...value,deliveryMode:config.values.deliveryMode},args,project.binding)
     }
     const old = !config.changes.project.length && legacy(root, 'preview.json')
     return { project, ...config, change, runs, sessionAvailable: !!session, quality: qualitySummary(window), taskFlow: taskFlow(root),
