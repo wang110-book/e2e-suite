@@ -161,9 +161,22 @@ test('S5 旧文件追加仍会拦截，读取任务保留差异和预算，不�
   assert.equal(current.used,0)
   assert.equal(current.guidance.canBackfill,false)
   assert.equal(current.guidance.reason,'protected-file-changed')
+  assert.equal(current.guidance.recovery.change.kind,'appended')
+  assert.deepEqual(current.guidance.recovery.change.added,['extra'])
   assert.deepEqual(current.guidance.protectedFiles,['tests/old.test.mjs'])
   assert.deepEqual(current.guidance.recommendations,[])
   assert.equal(fs.readFileSync(path.join(root,'tests/old.test.mjs'),'utf8'),contents)
+  for (const [text,kind] of [
+    [original.replaceAll('\n','\r\n'),'line-endings'],
+    [original.replace('60','0'),'modified'],
+    [original.replace("test('regular'", "test.skip('regular'"),'missing-names']
+  ]) {
+    write(text,'tests/old.test.mjs')
+    assert.throws(()=>step('verify'), e=>e.details.recovery.change.kind===kind && e.details.retryable===false)
+  }
+  fs.unlinkSync(path.join(root,'tests/old.test.mjs'))
+  assert.throws(()=>step('verify'), e=>e.details.recovery.change.kind==='missing-or-inaccessible')
+  assert.equal(step('get').revision,task.revision)
 })
 
 test('两个功能共用计价方法，补测通过但原价回归，限定补丁后两者通过且旧断言不变', t => {

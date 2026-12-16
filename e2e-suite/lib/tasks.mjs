@@ -5,6 +5,7 @@ import { detect, runGate } from './gate-core.mjs'
 import { capabilities, projectDir, protectionFor, publish, publishProtection, runDetail, sessionKey, settingsFor } from './project-store.mjs'
 import { generateCase, git, hash, ignoredFiles, inventory, localFile, readExample, renderCase, templateMethod } from './task-assets.mjs'
 import { guidance, missingCheck, projectHints, refuse } from './task-guidance.mjs'
+import { describeTestChange } from './frozen-delta.mjs'
 import { checkExample, decodedExample } from './example-input.mjs'
 
 function required(text, max = 300) {
@@ -68,12 +69,14 @@ function currentGuidance(root, session, task, assets) {
   try {
     const baseline = protectionFor(root)
     if ((baseline?.id ?? null) !== task.baselineId) return guidance(root, task, null, 'baseline-changed')
-    assets ||= inventory(root)
+    assets ||= taskInventory(root, task)
     const current = inspect(root, task, assets)
     return { ...suggest(root, task, assets, policy(root, session, baseline).level),
       changedFiles: changedFiles(task, current) }
   } catch (e) {
-    return guidance(root, task, null, e.details?.code || 'guidance-unavailable')
+    const result = guidance(root, task, null, e.details?.code || 'guidance-unavailable')
+    if (e.details?.code === 'protected-file-changed') result.recovery = e.details.recovery
+    return result
   }
 }
 
@@ -187,13 +190,29 @@ function start(root, session, args) {
   return save(root, task, assets)
 }
 
+function blockFrozen(file, change) {
+  refuse('protected-file-changed',
+    '受保护测试已修改或缺失：' + file + '。保留现场并核对差异，新增用例请使用独立文件，禁止自动覆盖。',
+    'review-protected-file', 'task_get', { file, change }, false)
+}
+
+function taskInventory(root, task) {
+  try { return inventory(root) }
+  catch (e) {
+    // Git 仍会列出工作树中已删除的跟踪文件，此时索引可能在 inspect 前中断。
+    for (const file of Object.keys(task.frozen)) {
+      try { localFile(root, file) }
+      catch { blockFrozen(file, { kind:'missing-or-inaccessible' }) }
+    }
+    throw e
+  }
+}
+
 function inspect(root, task, assets) {
   const current = snapshot(root, assets)
   if (current.head !== task.initial.head || current.entry !== task.initial.entry) throw Error('任务提交或测试入口已变动，请重新核对')
   for (const [file, digest] of Object.entries(task.frozen)) {
-    if (assets.hashes[file] !== digest) refuse('protected-file-changed',
-      '受保护测试已修改或缺失：' + file + '。保留现场并核对差异，新增用例请使用独立文件，禁止自动覆盖。',
-      'review-protected-file', 'task_get', { file }, false)
+    if (assets.hashes[file] !== digest) blockFrozen(file, describeTestChange(root, task, file, assets.hashes[file]))
   }
   return current
 }
@@ -283,7 +302,7 @@ function changeBatch(task, current, edit, correction, limit) {
 }
 
 function verify(root, session, task, edit, correction) {
-  const assets = inventory(root)
+  const assets = taskInventory(root, task)
   const before = inspect(root, task, assets)
   const current = policy(root, session, protectionFor(root))
   const limit = Math.min(task.limit, current.limit)
@@ -291,7 +310,7 @@ function verify(root, session, task, edit, correction) {
   const restricted = task.bootstrap?.status === 'unprotected'
   const result = runGate(root, { taskId: task.id, baselineId: task.baselineId, bootstrap: restricted, session, force: true, full: true })
   if (!result.runId) throw Error('没有可保存的运行证据：' + result.reason)
-  const afterAssets = inventory(root)
+  const afterAssets = taskInventory(root, task)
   const after = inspect(root, task, afterAssets)
   const valid = before.files === after.files && result.scope === 'full' && !!result.passed && !result.pending
   const passed = new Set(valid ? result.passed : [])
@@ -499,7 +518,7 @@ export function callTask(root, session, name, args) {
   const task = name === 'task_assets' && args.id === undefined ? null : readTask(root, args.id)
   if (task && task.owner !== sessionKey(session)) throw Error('当前会话无法操作该任务')
   if (name === 'task_assets') {
-    const assets = inventory(root)
+    const assets = task ? taskInventory(root, task) : inventory(root)
     const { tests, methods } = assets
     const blank = typeof args.query === 'string' && /^[ \t]{0,300}$/.test(args.query)
     const query = args.query == null || blank ? '' : required(args.query).toLowerCase()
@@ -538,7 +557,7 @@ export function callTask(root, session, name, args) {
     delete task.pendingEdit
     return verify(root, session, task, edit)
   }
-  const assets = inventory(root)
+  const assets = taskInventory(root, task)
   const current = inspect(root, task, assets)
   if (name === 'task_backfill' || name === 'task_correct_test') {
     if (Math.min(task.level, config.level) < 3) refuse('level-required',

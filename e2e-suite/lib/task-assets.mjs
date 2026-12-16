@@ -50,6 +50,12 @@ export function localFile(root, file, create = false) {
   return target
 }
 
+export function testNames(file, text) {
+  return file.endsWith('.py')
+    ? [...text.matchAll(/^\s*(?:async\s+)?def\s+(test_\w+)\s*\(/gm)].map(m => file + '::' + m[1])
+    : [...text.matchAll(/\b(?:test|it)\s*\(\s*(['"])(.*?)\1/g)].map(m => m[2])
+}
+
 export function inventory(root) {
   const files = git(root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '.')
     .split('\0').filter(f => source.test(f) && !/(^|\/)(?:\.|node_modules\/)/.test(f))
@@ -64,10 +70,7 @@ export function inventory(root) {
     hashes[file] = hash(raw)
     const text = raw.toString('utf8')
     if (isTest(file) || declaresTests(text)) {
-      const names = file.endsWith('.py')
-        ? [...text.matchAll(/^\s*(?:async\s+)?def\s+(test_\w+)\s*\(/gm)].map(m => file + '::' + m[1])
-        : [...text.matchAll(/\b(?:test|it)\s*\(\s*(['"])(.*?)\1/g)].map(m => m[2])
-      tests.push({ file, names, text })
+      tests.push({ file, names: testNames(file, text), text })
     } else {
       const pattern = /^(?:export\s+)?(?:async\s+)?(?:(?:def|function)\s+([a-zA-Z_]\w*)\s*\(([^)]*)\)|(?:const|let)\s+([a-zA-Z_]\w*)\s*=\s*(?:async\s*)?\(([^)]*)\)\s*=>)/gm
       for (const match of text.matchAll(pattern)) {
