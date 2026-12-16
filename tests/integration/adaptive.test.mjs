@@ -9,6 +9,7 @@ import {createProjectService} from '../../e2e-suite/mcp/project.mjs'
 import {runDetail,settingsFor} from '../../e2e-suite/lib/project-store.mjs'
 import {inspectDelivery} from '../../e2e-suite/lib/delivery.mjs'
 import {git} from '../../e2e-suite/lib/task-assets.mjs'
+import {detect} from '../../e2e-suite/lib/gate-core.mjs'
 
 const script = name=>fileURLToPath(new URL('../../e2e-suite/'+name,import.meta.url))
 const src='export function fee(n){return n*2}\n'
@@ -26,11 +27,48 @@ function fixture(t) {
   const call=(name,args={})=>svc.call(name,{binding,...args})
   const write=(file,text)=>fs.writeFileSync(path.join(root,file),text)
   const update=patch=>call('settings_update',{revision:svc.call('project_overview').revision,operationId:JSON.stringify(patch),patch})
-  const stop=(session='one')=>spawnSync(process.execPath,[script('hooks/gate-hook.mjs')],{
+  const stop=(session='one',event_id)=>spawnSync(process.execPath,[script('hooks/gate-hook.mjs')],{
     cwd:root,env:{...process.env,ZCODE_PROJECT_DIR:root,E2E_SUITE_SESSION_ID:session},
-    input:JSON.stringify({cwd:root,hook_event_name:'Stop'}),windowsHide:true,encoding:'utf8'})
+    input:JSON.stringify({cwd:root,hook_event_name:'Stop',event_id}),windowsHide:true,encoding:'utf8'})
   return {root,svc,call,page,write,update,stop}
 }
+
+test('显式原生入口保留完整证据，包生命周期与自定义参数必须走 npm',t=>{
+  const {root,write,call}=fixture(t)
+  const previous=process.env.E2E_SUITE_NODE_ENTRY
+  t.after(()=>{ if (previous===undefined) delete process.env.E2E_SUITE_NODE_ENTRY
+    else process.env.E2E_SUITE_NODE_ENTRY=previous })
+  delete process.env.E2E_SUITE_NODE_ENTRY
+  assert.equal(detect(root).test.cmd,'npm')
+  process.env.E2E_SUITE_NODE_ENTRY='native'
+  const result=call('baseline_prepare')
+  const attempt=runDetail(root,result.runId).attempts.at(-1)
+  assert.equal(attempt.entry,'node')
+  const {elapsedMs,startupMs,workersMs,drainMs}=attempt.timing
+  assert.equal(startupMs+workersMs+drainMs,elapsedMs)
+  assert.equal(attempt.evidence.total,1)
+  for(const scripts of [{pretest:'echo hi'},{posttest:'echo done'},{test:'node --test tests'}]){
+    write('package.json',JSON.stringify({scripts:{test:'node --test',...scripts}}))
+    assert.equal(detect(root).test.cmd,'npm')
+  }
+})
+
+test('托管会话仅合并相同收工事件，变更、重复失败和主动复验始终重新执行',t=>{
+  const {call,write,update,stop}=fixture(t)
+  update({deliveryMode:'adaptive'})
+  const {id}=call('task_start',{title:'费用',files:['fee.mjs'],checks:[{behavior:'计价',test:'old'}]})
+  const current=()=>call('task_get',{id,view:'full'})
+  assert.equal(stop('one','evt').status,0)
+  assert.match(stop('one','evt').stderr,/重复收工/)
+  assert.equal(current().history.length,1)
+  write('fee.mjs',src.replace('n*2','0'))
+  assert.equal(stop('one','evt').status,2)
+  assert.equal(stop('one','evt').status,2)
+  assert.equal(current().history.length,3)
+  write('fee.mjs',src)
+  assert.equal(call('task_verify',{id,revision:current().revision}).state,'verified')
+  assert.equal(current().history.length,4)
+})
 
 test('自适应收工要求独立补测，变更重新验收，冻结用例即使全绿也不能修改',t=>{
   const {root,call,page,write,update,stop}=fixture(t)

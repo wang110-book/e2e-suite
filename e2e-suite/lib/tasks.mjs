@@ -314,7 +314,7 @@ function changeBatch(task, current, edit, correction, limit) {
   return { kind, implementation, outside, testFiles, charged: kind === 'external-repair' }
 }
 
-function verify(root, session, task, edit, correction, requestHash) {
+function verify(root, session, task, edit, correction, requestHash, stopKey) {
   const assets = taskInventory(root, task)
   const before = inspect(root, task, assets)
   const current = policy(root, session, protectionFor(root))
@@ -377,6 +377,7 @@ function verify(root, session, task, edit, correction, requestHash) {
     sourceDigest:before.files,
     ...(task.history.at(-1)?.sourceDigest === before.files ? {sameSourceAs:task.history.at(-1).runId} : {}),
     ...(requestHash ? {requestHash, inputRevision:task.revision} : {}),
+    ...(stopKey ? {stopKey,stopRevision:task.revision+1} : {}),
     related, unrelated, missing, regressions, assessment, edit, correction, changes, methodEvidence: result.methodEvidence }
   task.history.push(entry)
   task.snapshot = before
@@ -533,7 +534,7 @@ function repair(root, session, task, args, assets, current) {
   return verify(root, session, task, edit)
 }
 
-export function callTask(root, session, name, args) {
+export function callTask(root, session, name, args, stopKey) {
   if (name === 'task_start') return start(root, session, args)
   const task = name === 'task_assets' && args.id === undefined ? null : readTask(root, args.id)
   if (task && task.owner !== sessionKey(session)) throw Error('当前会话无法操作该任务')
@@ -603,7 +604,7 @@ export function callTask(root, session, name, args) {
   if (name === 'task_verify') {
     const edit = task.pendingEdit
     delete task.pendingEdit
-    return verify(root, session, task, edit, undefined, requestHash)
+    return verify(root, session, task, edit, undefined, requestHash, stopKey)
   }
   const config = policy(root, session, baseline)
   const assets = taskInventory(root, task)

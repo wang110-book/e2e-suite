@@ -1,10 +1,10 @@
 import { settingsFor, projectIdentity } from './project-store.mjs'
 import { callTask, recentTask } from './tasks.mjs'
 import { trackTask } from './task-flow.mjs'
-import { git } from './task-assets.mjs'
+import { git, hash } from './task-assets.mjs'
 
 // 同一模块、同一提交、同一会话的显式任务优先。收工只允许复验，不替用户修复。
-export function finishManaged(root, workspace, session) {
+export function finishManaged(root, workspace, session, eventId) {
   if (!session || projectIdentity(root) !== projectIdentity(workspace)) return
   const config = settingsFor(root,session)
   if (config.values.deliveryMode !== 'adaptive' || !config.capabilities.automatic) return
@@ -12,7 +12,18 @@ export function finishManaged(root, workspace, session) {
   if (!task?.managed || git(root,'rev-parse','--verify','HEAD').trim() !== task.commit) return
   const ref = {id:task.id,revision:task.revision}
   try {
-    const result = trackTask({root},session,'task_verify',ref,()=>callTask(root,session,'task_verify',ref))
+    const last = task.history.at(-1)
+    const stopKey = typeof eventId === 'string' && eventId.trim() && eventId.length<=200
+      ? hash(JSON.stringify([session,eventId,config.revision,task.id])) : undefined
+    // 仅宿主重复投递同一事件时确认旧收据。无事件标识、代码变化或任何歧义均重新验证。
+    if (stopKey && last?.stopKey === stopKey && last.stopRevision === task.revision && task.state === 'verified') {
+      const current = callTask(root,session,'task_get',{id:task.id,view:'compact'})
+      if (current.state === 'verified' && current.guidance?.changedFiles?.length === 0) {
+        return {decision:'unevaluated',reason:'duplicate-stop',runId:last.runId,duplicate:true,
+          messages:['重复收工事件，未发起新验收。原运行 '+last.runId]}
+      }
+    }
+    const result = trackTask({root},session,'task_verify',ref,()=>callTask(root,session,'task_verify',ref,stopKey))
     const entry = result.history.at(-1)
     const ok = result.state === 'verified'
     const decision = ok ? 'pass' : entry?.decision === 'block' && result.state !== 'completed-with-history'

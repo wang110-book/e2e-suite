@@ -22,7 +22,7 @@ import { observeNode, nodeFailures, nodeFailCount, checkEvidence, passedNames } 
 import { observeMethods } from './method-evidence.mjs'
 import { nodeTargets } from './feedback.mjs'
 import { inspectDelivery, deliveryResult } from './delivery.mjs'
-import { measure } from './task-cost.mjs'
+import { count, measure } from './task-cost.mjs'
 import { appendRun, hostSession, projectIdentity, settingsFor, protectionFor, publishProtection, capabilities as available,
   recordRecoveries, resetProtection, listRuns } from './project-store.mjs'
 import fs from 'node:fs'
@@ -287,9 +287,15 @@ export function detect(projectRoot, { allowEmpty = false } = {}) {
       else if (has('vitest.config.js') || has('vitest.config.ts') || has('vitest.config.mjs')) runner = 'vitest'
       else if (has('.mocharc.json') || has('.mocharc.js') || has('.mocharc.yml')) runner = 'mocha'
       const parser = { 'node-test': nodeFailures, jest: parseJest, vitest: parseVitest, mocha: parseMocha, generic: parseGeneric }[runner]
+      // 仅宿主显式启用。存在生命周期脚本或自定义入口时始终使用包管理器。
+      const native = process.env.E2E_SUITE_NODE_ENTRY === 'native' && pm === 'npm' &&
+        script.trim() === 'node --test' && !pkg.scripts.pretest && !pkg.scripts.posttest &&
+        !pkg.workspaces && !pkg.packageManager && !has('.npmrc') && !has('bun.lock') &&
+        !has('node_modules/.bin/node') && !has('node_modules/.bin/node.cmd')
       return {
         runner,
-        test: { cmd: pm, args: pm === 'npm' ? ['test', '--silent'] : ['run', 'test'] },
+        test: native ? {cmd:process.execPath,args:['--test']} :
+          { cmd: pm, args: pm === 'npm' ? ['test', '--silent'] : ['run', 'test'] },
         parse: (o) => parser(stripAnsi(o)),
         failCount: runner === 'node-test' ? nodeFailCount : testCount,
       }
@@ -728,7 +734,11 @@ function evaluateGate(projectRoot, context) {
       (plan.runner === 'pytest' && [2, 3, 4].includes(result.status))
     const problem = failure?.kind === 'timeout' ? 'test-timeout' : failure ? 'test-tool-missing' : toolError ? 'runner-error' : issue ||
       (result.status === 0 && (names.length || failedCount > 0) ? 'inconsistent-result' : null)
+    if (result.timing?.startupMs != null) {
+      for (const key of ['startupMs','workersMs','drainMs']) count(key,result.timing[key])
+    }
     attempts.push({ stage: 'test', scope: selection ? 'subset' : 'full', status: result.status,
+      ...(result.timing ? {timing:result.timing,entry:step.cmd===process.execPath?'node':step.cmd} : {}),
       problem, evidence: observed, failing: names,
       targets: selection && ['pytest', 'gotest'].includes(plan.runner)
         ? selection.args.slice(plan.runner === 'gotest' ? 1 : plan.test.args.length) : undefined })
@@ -741,7 +751,7 @@ function evaluateGate(projectRoot, context) {
   const baseBefore = protection || loadBaseline(st)
   const incomplete = !baseBefore || baseBefore.partial || !baseBefore.failing?.length
   if (context.feedbackOnly && context.schedule.reason === 'unmapped' && plan.runner === 'node-test' &&
-      plan.test.cmd === 'npm' && !context.taskId && !ci && !context.prepare && !injectedPlan) {
+      ['npm',process.execPath].includes(plan.test.cmd) && !context.taskId && !ci && !context.prepare && !injectedPlan) {
     const targets = nodeTargets(projectRoot, dirtyFiles)
     if (targets?.length) {
       selection = { targets }

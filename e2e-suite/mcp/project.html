@@ -392,7 +392,8 @@
       stat('任务操作',flow.calls+' 次'),stat('工具拒绝',flow.rejected+' 次'),
       stat('重复同类拒绝',flow.repeated+' 次'),stat('重试获受理',flow.recovered+' 次'),
       stat('操作累计耗时',flow.durationMs+' ms'),
-      ...Object.entries({runnerMs:'测试与构建进程',gitMs:'资产与快照 Git 操作',indexMs:'读取与索引',recordMs:'运行记录保存',saveMs:'任务保存',
+      ...Object.entries({runnerMs:'测试与构建进程',startupMs:'启动至首个测试进程',workersMs:'测试进程活动窗口',drainMs:'末个测试进程退出后',
+        gitMs:'资产与快照 Git 操作',indexMs:'读取与索引',recordMs:'运行记录保存',saveMs:'任务保存',
         parsedFiles:'解析文件',reusedFiles:'复用解析结果'}).filter(([key])=>flow.cost?.[key]!=null)
         .map(([key,label])=>stat(label,flow.cost[key]+(key.endsWith('Ms')?' ms':' 次'))),
       ...Object.entries(flow.reasons).map(([code,count])=>stat(code,count+' 次')),
@@ -465,6 +466,9 @@
           panel.append(el('h2',(attempt.stage==='build'?'构建':'测试')+' · '+(index+1)),
             stat('退出码',attempt.status ?? '未知'))
           const evidence = attempt.evidence
+          if (attempt.timing) panel.append(stat('入口与耗时',attempt.entry+' · '+attempt.timing.elapsedMs+' ms'))
+          if (attempt.timing?.startupMs!=null) panel.append(stat('启动 / 测试进程窗口 / 收尾',
+            [attempt.timing.startupMs,attempt.timing.workersMs,attempt.timing.drainMs].join(' / ')+' ms'))
           if (evidence?.total != null) panel.append(stat('用例 / 跳过',evidence.total+' / '+evidence.skipped))
           if (attempt.problem || attempt.error) panel.append(el('p',attempt.problem || attempt.error))
           for (const target of attempt.targets || []) panel.append(stat('选中目标',target))

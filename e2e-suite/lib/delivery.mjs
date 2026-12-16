@@ -8,6 +8,22 @@ const inTests = f => isTest(f) || /(^|\/)(tests?|spec|__tests__|fixtures|mocks|h
 const sensitive = /(^|[\/._-])(auth|permissions?|security|billing|payments?|migrations?|schema|shared|common|config|database|db|index)([\/._-]|$)/i
 const split = s => s.split('\0').filter(Boolean)
 
+// 只复用已固定提交的路径清单。始终重新检查工作树、基线和内容摘要。
+const trees = new Map()
+function pathsAt(root,commit) {
+  if (!/^(?:[a-f\d]{40}|[a-f\d]{64})$/.test(commit)) throw Error('无效提交')
+  const key = JSON.stringify([root,commit])
+  if (trees.has(key)) return trees.get(key)
+  const paths = new Set(split(git(root,'--no-replace-objects','ls-tree','-r','--name-only','-z',commit,'--','.')))
+  if (paths.size <= 20000) {
+    if (trees.size >= 4) trees.delete(trees.keys().next().value)
+    trees.set(key,paths)
+  }
+  return paths
+}
+
+export function clearDeliveryCache() { trees.clear() }
+
 function snapshot(root, baseline, head, risk) {
   if (!head) return {issue:'missing-revision'}
   const prefix = git(root,'rev-parse','--show-prefix').trimEnd()
@@ -22,9 +38,9 @@ function snapshot(root, baseline, head, risk) {
   }
   if (!baseline || baseline.runner !== 'node-test') return { issue:'baseline-required' }
   if (baseline.failing.length || baseline.skipped) return { issue:'historical-evidence' }
-  const tracked = new Set(split(git(root,'ls-tree','-r','--name-only','-z','HEAD','--','.')))
+  const tracked = pathsAt(root,head)
   const original = split(git(root,'diff','--name-only','--relative','--no-renames','-z',baseline.commit,'--','.'))
-  const originalFiles = new Set(split(git(root,'ls-tree','-r','--name-only','-z',baseline.commit,'--','.')))
+  const originalFiles = pathsAt(root,baseline.commit)
   const frozen = changed.find(f=>inTests(f) && tracked.has(f)) ||
     original.find(f=>inTests(f) && originalFiles.has(f))
   if (frozen) return { issue:'frozen-test', file:frozen }

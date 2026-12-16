@@ -22,9 +22,10 @@ const SERVER = { name: 'e2e-suite', version: '1.2.5' }
 const projects = createProjectService(undefined, {defaultView:'compact'})
 const envRoot = process.env.ZCODE_PROJECT_DIR || process.env.CLAUDE_PROJECT_DIR
 projects.bind([envRoot])
-let useRoots = false, pendingRoots = 0
+let useRoots = false, pendingRoots = 0, awaitingRoots = false
 
 function requestRoots() {
+  awaitingRoots = true
   projects.bind([]) // 切换工作区立即失效，不能在等待响应时写回旧项目
   reply({ jsonrpc: '2.0', id: 'roots-' + (++pendingRoots), method: 'roots/list' })
 }
@@ -63,6 +64,7 @@ const TOOLS = [
 // 由宿主启动配置选择，不能通过仓库内的共享配置改变。完整目录仍是默认入口。
 const daily = new Set(['project_overview','baseline_prepare','project_run','task_start','task_get','task_verify','run_detail'])
 const catalog = process.env.E2E_SUITE_TOOLSET === 'daily' ? TOOLS.filter(t=>daily.has(t.name)) : TOOLS
+const catalogJSON = JSON.stringify({tools:catalog})
 
 function resolveRoot(args) {
   if (args?.project_root) return findRoot(args.project_root)
@@ -122,8 +124,9 @@ process.stdin.on('data', (chunk) => {
     if (!msg || typeof msg !== 'object') continue
     const { id, method, params } = msg
     if (!method) {
-      if (useRoots && id === 'roots-' + pendingRoots && Array.isArray(msg.result?.roots)) {
+      if (useRoots && awaitingRoots && id === 'roots-' + pendingRoots && Array.isArray(msg.result?.roots)) {
         projects.bind(fromRoots(msg.result.roots))
+        awaitingRoots = false
       }
       continue
     }
@@ -133,6 +136,7 @@ process.stdin.on('data', (chunk) => {
     }
     try {
       if (method === 'initialize') {
+        awaitingRoots = false
         useRoots = !!params?.capabilities?.roots
         projects.bind(useRoots ? [] : [envRoot])
         respond(id, { protocolVersion: params?.protocolVersion || '2024-11-05',
@@ -148,7 +152,7 @@ process.stdin.on('data', (chunk) => {
       } else if (method === 'ping') {
         respond(id, {})
       } else if (method === 'tools/list') {
-        respond(id, { tools: catalog })
+        process.stdout.write('{"jsonrpc":"2.0","id":'+JSON.stringify(id)+',"result":'+catalogJSON+'}\n')
       } else if (method === 'tools/call') {
         if (params?.name === 'project_run' && params.arguments?.feedbackOnly === true && !params.arguments.once) {
           feedback(params.arguments).then(out=>success(id,out),e=>respond(id,{

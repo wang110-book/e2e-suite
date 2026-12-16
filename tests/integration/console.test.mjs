@@ -76,6 +76,7 @@ test('MCP：文本工具和 UI 资源可读取真实运行状态，根目录更�
       { jsonrpc: '2.0', id: 'roots-1', result: { roots: [root] } },
       req(2, 'tools/list'),
       req(3, 'tools/call', { name: 'project_overview' }),
+      { jsonrpc:'2.0', id:'roots-1', result:{roots:[]} },
       req(6, 'tools/call', { name: 'project_overview', arguments: { view:'full' } }),
       req(4, 'resources/read', { uri: resourceUri }),
       req(undefined, 'notifications/roots/list_changed'),

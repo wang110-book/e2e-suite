@@ -7,6 +7,8 @@ import { callTask, recentTask } from '../lib/tasks.mjs'
 import { runGate, stateFor, detect } from '../lib/gate-core.mjs'
 import { refuse } from '../lib/task-guidance.mjs'
 import { trackTask, taskFlow } from '../lib/task-flow.mjs'
+import { clearDeliveryCache } from '../lib/delivery.mjs'
+import { clearAssetCache } from '../lib/task-assets.mjs'
 import { compactOverview, compactRun, compactTask, conditional } from '../lib/compact.mjs'
 import { capabilities, settingsFor, changeSettings, fields, hostSession, listRuns, runDetail,
   protectionFor, qualitySummary, reviewRun } from '../lib/project-store.mjs'
@@ -121,6 +123,8 @@ function resume(root, session, id) {
 export function createProjectService(session = hostSession(), {defaultView = 'full'} = {}) {
   let projects = []
   function bind(paths) {
+    clearDeliveryCache()
+    clearAssetCache()
     const roots = new Set()
     for (const p of paths) {
       if (!p || !path.isAbsolute(p)) continue
