@@ -2,7 +2,13 @@
 
 [产品需求](product.md) · [技术架构](architecture.md) · [实施路线](roadmap.md)
 
-本文件对应 Phase 4.1 开发分支。项目级配置和运行记录由 [project-store.mjs](../../e2e-suite/lib/project-store.mjs) 管理。已发布的 v1.2.5 尚未包含这些能力。
+本文件对应 Phase 4.4 开发分支。项目级配置和运行记录由 [project-store.mjs](../../e2e-suite/lib/project-store.mjs) 管理。已发布的 v1.2.5 尚未包含这些能力。
+
+### 交付策略
+
+个人全局、本机项目和已识别的会话可设置 `deliveryMode`，默认为 `standard`。在控制台选 `adaptive` 后，已启用自动检查的项目在 Stop 时检查独立补测及全量回归。共享配置不能启用此选项。已有的检查强度、修复授权和预算分别生效。没有明确会话标识时不自动接管业务任务。
+
+手动宿主可给 `project_run` 传 `delivery: true` 请求一次完整交付检查。此参数与 `feedbackOnly` 互斥，未传时仍是一般完整运行。详见[交付策略和证据边界](phase-4-4.md)。
 
 ## 设置保存到哪里
 

@@ -93,7 +93,7 @@ test('MCP：文本工具和 UI 资源可读取真实运行状态，根目录更�
     const taskTools = result(2).tools.filter(t => t.name.startsWith('task_'))
     assert.deepEqual(taskTools.map(t => t.name).sort(),
       ['task_assets', 'task_backfill', 'task_characterize', 'task_correct_test', 'task_get', 'task_repair', 'task_start', 'task_verify'])
-    assert.ok(taskTools.every(t => t.inputSchema.required.includes('binding')))
+    assert.ok(taskTools.every(t => t.inputSchema.required.includes('binding') === !t.annotations.readOnlyHint))
     assert.equal(taskTools.find(t => t.name === 'task_repair').annotations.readOnlyHint, false)
     assert.equal(result(3).structuredContent.lastRun?.reason, 'green', '工作区路径别名应共享最近运行记录')
     assert.deepEqual(JSON.parse(result(3).content[0].text), result(3).structuredContent)

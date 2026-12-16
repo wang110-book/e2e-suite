@@ -60,6 +60,10 @@ const TOOLS = [
   },
 ]
 
+// 由宿主启动配置选择，不能通过仓库内的共享配置改变。完整目录仍是默认入口。
+const daily = new Set(['project_overview','baseline_prepare','project_run','task_start','task_get','task_verify','run_detail'])
+const catalog = process.env.E2E_SUITE_TOOLSET === 'daily' ? TOOLS.filter(t=>daily.has(t.name)) : TOOLS
+
 function resolveRoot(args) {
   if (args?.project_root) return findRoot(args.project_root)
   if (useRoots) {
@@ -144,7 +148,7 @@ process.stdin.on('data', (chunk) => {
       } else if (method === 'ping') {
         respond(id, {})
       } else if (method === 'tools/list') {
-        respond(id, { tools: TOOLS })
+        respond(id, { tools: catalog })
       } else if (method === 'tools/call') {
         if (params?.name === 'project_run' && params.arguments?.feedbackOnly === true && !params.arguments.once) {
           feedback(params.arguments).then(out=>success(id,out),e=>respond(id,{

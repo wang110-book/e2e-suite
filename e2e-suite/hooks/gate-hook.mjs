@@ -7,6 +7,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { hostSession, settingsFor } from '../lib/project-store.mjs'
 import { findRoot, markEdit, runGate, log, stateFor } from '../lib/gate-core.mjs'
+import { finishManaged } from '../lib/managed.mjs'
 
 let raw = ''
 for await (const chunk of process.stdin) raw += chunk
@@ -46,7 +47,7 @@ if (event === 'Stop') {
   // 门禁自身崩溃绝不能变成会话阻塞（"门禁坏了不卡人"）：未捕获异常按 unevaluated 处理。
   let r
   try {
-    r = runGate(projectRoot, { workspace, session })
+    r = finishManaged(projectRoot,workspace,session) || runGate(projectRoot, { workspace, session })
   } catch (e) {
     try { log(st, `门禁异常 — ${e?.stack || e}`) } catch {}
     process.stderr.write(`[test-gate] ⚠ 本次门禁无法评估（内部异常：${e?.message || e}）——未通过把关，请手动确认测试状态\n`)

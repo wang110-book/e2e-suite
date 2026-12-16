@@ -19,8 +19,8 @@ export function methodTargets(root, assets, declared) {
   })
 }
 
-// 仅在任务复验时包裹原本的一次完整运行；证据文件不进入项目或冻结清单。
-export function observeMethods(runner, methods, execute) {
+// 复用一次全量执行。轻量交付仍核对每份报告，但仅累计独立补测进程内的调用。
+export function observeMethods(runner, methods, execute, testFiles) {
   if (!methods?.length || !['node-test', 'pytest'].includes(runner)) return execute()
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-methods-'))
   const spec = { version: 1, nonce: randomUUID(), methods }
@@ -52,6 +52,7 @@ export function observeMethods(runner, methods, execute) {
         const seen = new Set(records.map(r => r.testFile))
         complete &&= !!result.files?.length && result.files.every(f => seen.has(f)) &&
           records.every(r => result.files.includes(r.testFile))
+        if (testFiles) complete &&= testFiles.size > 0 && [...testFiles].every(f=>seen.has(f))
       } else complete &&= records.length === 1
       const observed = methods.map(m => {
         let calls = 0
@@ -60,7 +61,7 @@ export function observeMethods(runner, methods, execute) {
             e.name === m.name && e.digest === m.digest && e.line === m.line &&
             (runner !== 'node-test' || e.offset === m.offset))
           if (matches.length !== 1 || !Number.isSafeInteger(matches[0].calls) || matches[0].calls < 0) complete = false
-          else {
+          else if (!testFiles || testFiles.has(r.testFile)) {
             calls += matches[0].calls
             if (!Number.isSafeInteger(calls)) complete = false
           }

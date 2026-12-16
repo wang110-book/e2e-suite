@@ -115,7 +115,8 @@ function policy(root, session, baseline, allowEmpty = false) {
   const { values, layers, revision } = settingsFor(root, session)
   const runner = detect(root, { allowEmpty })?.runner
   const allowed = capabilities(values, !!runner, !!baseline && baseline.runner === runner, layers)
-  return { level: allowed.level, limit: values.repairLimit, revision }
+  return { level: allowed.level, limit: values.repairLimit, revision,
+    managed:!!session && allowed.automatic && values.deliveryMode === 'adaptive' }
 }
 
 function start(root, session, args) {
@@ -188,8 +189,9 @@ function start(root, session, args) {
   const existing = initialRun.failing || []
   const protectedCases = [...new Set([...(baseline?.cases || []), ...(initialRun.passed || [])])].filter(n => !existing.includes(n))
   const runner = baseline?.runner || initialRun.runner
-  const { level, limit } = policy(root, session, baseline || { runner }, !baseline)
+  const { level, limit, managed } = policy(root, session, baseline || { runner }, !baseline)
   const task = { id, title, owner: sessionKey(session), baselineId: baseline?.id ?? null, beforeRun: initialRun.runId,
+    ...(managed ? {managed:true} : {}),
     ...(baseline ? {} : { bootstrap: { status: 'unprotected', levelCeiling: level, source: before } }),
     commit: before.head,
     checks, methods, files, protectedCases, existing, runner, revision: 0,
