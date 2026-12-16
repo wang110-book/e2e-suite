@@ -56,11 +56,13 @@ if (process.env.NODE_TEST_CONTEXT === 'child-v8' && process.env.E2E_GATE_METHOD_
     const { createHook } = require('node:async_hooks')
     const methods = spec.methods.map(m => ({ ...m, calls: 0 }))
     const resources = new Map(), stack = [], files = new Map()
+    const parsedScripts = new Map(), trustedScripts = new Set()
     let owner = null, counting = false, sawTest = false
 
     const stop = error => {
       issue ||= error?.message === 'asynchronous-inspector-callback'
-        ? 'asynchronous-inspector-callback' : 'incomplete-method-probe'
+        ? 'asynchronous-inspector-callback'
+        : error?.message?.startsWith('untrusted-script-') ? error.message : 'incomplete-method-probe'
       hook?.disable()
       write(false)
       disconnect()
@@ -80,6 +82,28 @@ if (process.env.NODE_TEST_CONTEXT === 'child-v8' && process.env.E2E_GATE_METHOD_
         }
         const targets = methods.filter(m => m.file === files.get(script.url))
         if (!targets.length) continue
+        // Coverage carries a caller-selected URL: vm.Script({ filename }), eval
+        // sourceURL, or an isolated vm module can impersonate a real source file.
+        // Require Debugger's actual parsed script identity and exact on-disk source.
+        // For CJS, accept only Node's native loader compilation, not a vm clone
+        // in the default context. An unsupported origin fails closed.
+        if (!trustedScripts.has(script.scriptId)) {
+          const parsed = parsedScripts.get(script.scriptId)
+          const loader = parsed?.stackTrace?.callFrames?.[0]?.url === 'node:internal/modules/cjs/loader'
+          const normalOrigin = parsed?.isModule === true || (parsed?.isModule === false && loader)
+          if (parsed?.url !== script.url || parsed?.executionContextAuxData?.isDefault !== true ||
+              parsed?.hasSourceURL !== false || !normalOrigin ||
+              targets.some(m => m.file.endsWith('.mjs') && parsed.isModule !== true ||
+                m.file.endsWith('.cjs') && parsed.isModule !== false)) {
+            throw Error('untrusted-script-origin')
+          }
+          const content = post('Debugger.getScriptSource', { scriptId: script.scriptId })?.scriptSource
+          if (typeof content !== 'string' || targets.some(m =>
+            createHash('sha256').update(content).digest('hex') !== m.digest)) {
+            throw Error('untrusted-script-source')
+          }
+          trustedScripts.add(script.scriptId)
+        }
         if (!Array.isArray(script.functions)) throw Error('invalid function coverage')
         for (const fn of script.functions) {
           const range = fn.ranges?.[0]
@@ -116,6 +140,11 @@ if (process.env.NODE_TEST_CONTEXT === 'child-v8' && process.env.E2E_GATE_METHOD_
 
     session = new Session()
     session.connect()
+    session.on('Debugger.scriptParsed', event => {
+      const item = event?.params
+      if (typeof item?.scriptId === 'string') parsedScripts.set(item.scriptId, item)
+    })
+    post('Debugger.enable')
     post('Profiler.enable')
     post('Profiler.startPreciseCoverage', { callCount: true, detailed: true })
     hook = createHook({

@@ -32,8 +32,13 @@ export function observeMethods(runner, methods, execute) {
   if (runner === 'node-test') env.E2E_GATE_METHOD_DIR = traces
   else {
     env.E2E_GATE_METHOD_TRACE = path.join(traces, 'pytest.json')
-    env.PYTEST_PLUGINS = [process.env.PYTEST_PLUGINS, 'e2e_method_probe'].filter(Boolean).join(',')
-    env.PYTHONPATH = [probeDir, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter)
+    // `python -m pytest` puts the project root ahead of PYTHONPATH. A project
+    // e2e_method_probe.py could otherwise shadow our collector and forge calls.
+    // Give each run a private, unguessable import name before pytest starts.
+    const plugin = 'e2e_method_probe_' + randomUUID().replaceAll('-', '')
+    fs.copyFileSync(path.join(probeDir, 'e2e_method_probe.py'), path.join(dir, plugin + '.py'))
+    env.PYTEST_PLUGINS = [process.env.PYTEST_PLUGINS, plugin].filter(Boolean).join(',')
+    env.PYTHONPATH = [dir, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter)
   }
   try {
     const result = execute(env)

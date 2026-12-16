@@ -130,3 +130,62 @@ test('Node does not treat a describe suite callback as a real test callback', t 
   assert.equal(records[0].complete, true, JSON.stringify(records[0]))
   assert.equal(records[0].methods[0].calls, 0)
 })
+
+for (const [label, context] of [
+  ['isolated VM context', "vm.runInNewContext(clone + '\\n bulk(3)', {}, { filename: location.href })"],
+  ['default VM context', "vm.runInThisContext(clone + '\\n bulk(3)', { filename: location.href })"],
+]) {
+  test(`Node rejects ${label} spoofing the exact source URL and method offset`, t => {
+    const f = fixture(t, 'node-test', 'direct')
+    f.write("import test from 'node:test'\n" +
+      "import assert from 'node:assert/strict'\n" +
+      "import vm from 'node:vm'\n" +
+      "import fs from 'node:fs'\n" +
+      "test('acceptance', () => {\n" +
+      "  const location = new URL('../price.mjs', import.meta.url)\n" +
+      "  const clone = fs.readFileSync(location, 'utf8').replaceAll('export ', '       ')\n" +
+      `  assert.equal(${context}, 75)\n` +
+      "})\n")
+    f.step('verify')
+    const observed = observe(f, `script-url-spoof-${label}`)
+    assertRejected(f, observed)
+    assert.equal(observed.run.methodEvidence.complete, false)
+    assert.ok(observed.run.methodEvidence.issues.some(issue => issue.startsWith('untrusted-script-')))
+  })
+}
+
+
+test('Node still accepts real CommonJS module calls under source identity checks', t => {
+  // The Debugger flag isModule=false for CJS; native Module._compile is the
+  // trusted origin, whereas a vm.Script with the same filename is not.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-suite-cjs-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const source = 'function bulk(n) { return n * 25 }\nmodule.exports = { bulk }\n'
+  const file = path.join(root, 'subject.cjs')
+  fs.writeFileSync(file, source)
+  const testFile = path.join(root, 'subject.test.cjs')
+  fs.writeFileSync(testFile, "const test = require('node:test')\n" +
+    "const assert = require('node:assert/strict')\n" +
+    "const { bulk } = require('./subject.cjs')\n" +
+    "test('uses the real CJS implementation', () => assert.equal(bulk(3), 75))\n")
+  const traces = path.join(root, 'traces')
+  fs.mkdirSync(traces)
+  const spec = path.join(root, 'spec.json')
+  const nonce = randomUUID()
+  fs.writeFileSync(spec, JSON.stringify({ version: 1, nonce, methods: [{
+    id: 'subject.cjs#bulk', name: 'bulk', file: fs.realpathSync(file), line: 1, offset: 0,
+    digest: createHash('sha256').update(source).digest('hex'),
+  }] }))
+  const probe = fileURLToPath(new URL('../../e2e-suite/lib/node-method-probe.cjs', import.meta.url))
+  const env = { ...process.env, E2E_GATE_METHOD_SPEC: spec, E2E_GATE_METHOD_DIR: traces }
+  delete env.NODE_TEST_CONTEXT
+  const result = spawnSync(process.execPath, ['--require', probe, '--test', testFile], {
+    env, encoding: 'utf8', timeout: 30000, windowsHide: true,
+  })
+  assert.equal(result.status, 0, result.stdout + '\n' + result.stderr)
+  const records = fs.readdirSync(traces).map(name => JSON.parse(fs.readFileSync(path.join(traces, name), 'utf8')))
+  assert.equal(records.length, 1)
+  assert.equal(records[0].nonce, nonce)
+  assert.equal(records[0].complete, true, JSON.stringify(records[0]))
+  assert.equal(records[0].methods[0].calls, 1)
+})

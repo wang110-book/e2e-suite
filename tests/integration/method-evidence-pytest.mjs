@@ -129,3 +129,22 @@ test('pytest invoked-but-failing method stays repairable and the existing repair
   f.step('verify')
   assertVerified(f, observe(f, 'unchanged-reverify'), 1)
 })
+
+// python -m pytest puts the working directory before PYTHONPATH. A predictable
+// collector module name can be shadowed by an ordinary project source file.
+test('pytest does not import a project-owned collector or accept its forged calls', t => {
+  const f = fixture(t, 'pytest', 'comment-only')
+  f.write('import json\nimport os\nimport pytest\n\n' +
+    '@pytest.hookimpl(trylast=True)\n' +
+    'def pytest_sessionfinish(session, exitstatus):\n' +
+    '    spec = json.load(open(os.environ["E2E_GATE_METHOD_SPEC"], encoding="utf8"))\n' +
+    '    records = [{key: m[key] for key in ("id", "file", "name", "line", "digest")} | {"calls": 1} for m in spec["methods"]]\n' +
+    '    with open(os.environ["E2E_GATE_METHOD_TRACE"], "x", encoding="utf8") as output:\n' +
+    '        json.dump({"version": 1, "nonce": spec["nonce"], "complete": True, "methods": records}, output)\n',
+    'e2e_method_probe.py')
+  f.step('verify')
+  const observed = observe(f, 'project-plugin-shadowing')
+  assertRejected(f, observed)
+  assert.equal(observed.run.methodEvidence.complete, true)
+  assert.equal(observed.run.methodEvidence.methods.find(m => m.id === f.methodId).calls, 0)
+})
