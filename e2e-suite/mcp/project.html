@@ -146,6 +146,7 @@
     }
   })
   async function tool(name, args = {}) {
+    if (['project_overview','task_assets','project_run'].includes(name)) args = {...args,view:'full'}
     const r = await rpc('tools/call', { name, arguments: args })
     if (r.isError) throw Error(r.content?.[0]?.text || '工具调用失败')
     return r.structuredContent || JSON.parse(r.content[0].text)
@@ -381,6 +382,9 @@
       stat('任务操作',flow.calls+' 次'),stat('工具拒绝',flow.rejected+' 次'),
       stat('重复同类拒绝',flow.repeated+' 次'),stat('重试获受理',flow.recovered+' 次'),
       stat('操作累计耗时',flow.durationMs+' ms'),
+      ...Object.entries({runnerMs:'测试与构建进程',gitMs:'资产与快照 Git 操作',indexMs:'读取与索引',recordMs:'运行记录保存',saveMs:'任务保存',
+        parsedFiles:'解析文件',reusedFiles:'复用解析结果'}).filter(([key])=>flow.cost?.[key]!=null)
+        .map(([key,label])=>stat(label,flow.cost[key]+(key.endsWith('Ms')?' ms':' 次'))),
       ...Object.entries(flow.reasons).map(([code,count])=>stat(code,count+' 次')),
       el('small','仅统计本项目任务写入及验证请求，含测试执行时间。重试获受理不代表验收通过。刷新后更新。')
     ] : [el('small','暂无可读取的统计记录')]))

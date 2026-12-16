@@ -5,8 +5,11 @@ import { detect, runGate } from './gate-core.mjs'
 import { capabilities, projectDir, protectionFor, publish, publishProtection, runDetail, sessionKey, settingsFor } from './project-store.mjs'
 import { generateCase, git, hash, ignoredFiles, inventory, localFile, readExample, renderCase, templateMethod } from './task-assets.mjs'
 import { guidance, missingCheck, projectHints, refuse } from './task-guidance.mjs'
+import { describeTestChange } from './frozen-delta.mjs'
+import { assetPage, compactTask, conditional, relatedAssets } from './compact.mjs'
 import { checkExample, decodedExample } from './example-input.mjs'
 import { methodTargets, methodWasCalled } from './method-evidence.mjs'
+import { measure } from './task-cost.mjs'
 
 function required(text, max = 300) {
   if (typeof text !== 'string' || !text.trim() || text.length > max || /[\r\n\0]/.test(text)) throw Error('请填写有效的单行任务字段')
@@ -50,7 +53,7 @@ export function recentTask(root, session) {
 function save(root, task, assets, level = task.level) {
   task.revision++
   task.updated = new Date().toISOString()
-  publish(path.join(dir(root), task.id), version(task.revision), task)
+  measure('saveMs', () => publish(path.join(dir(root), task.id), version(task.revision), task))
   const result = report(task)
   if (assets) result.guidance = suggest(root, task, assets, level)
   return result
@@ -65,16 +68,20 @@ function suggest(root, task, assets, level) {
   catch { return guidance(root, task, null, 'guidance-unavailable') }
 }
 
-function currentGuidance(root, session, task, assets) {
+function currentGuidance(root, session, task, assets, token) {
   try {
     const baseline = protectionFor(root)
     if ((baseline?.id ?? null) !== task.baselineId) return guidance(root, task, null, 'baseline-changed')
-    assets ||= inventory(root)
+    assets ||= taskInventory(root, task)
     const current = inspect(root, task, assets)
-    return { ...suggest(root, task, assets, policy(root, session, baseline).level),
+    const config = policy(root, session, baseline)
+    if (token) Object.assign(token,{files:current.files,policy:config.revision})
+    return { ...suggest(root, task, assets, config.level),
       changedFiles: changedFiles(task, current) }
   } catch (e) {
-    return guidance(root, task, null, e.details?.code || 'guidance-unavailable')
+    const result = guidance(root, task, null, e.details?.code || 'guidance-unavailable')
+    if (e.details?.code === 'protected-file-changed') result.recovery = e.details.recovery
+    return result
   }
 }
 
@@ -105,10 +112,10 @@ function snapshot(root, assets) {
 }
 
 function policy(root, session, baseline, allowEmpty = false) {
-  const { values, layers } = settingsFor(root, session)
+  const { values, layers, revision } = settingsFor(root, session)
   const runner = detect(root, { allowEmpty })?.runner
   const allowed = capabilities(values, !!runner, !!baseline && baseline.runner === runner, layers)
-  return { level: allowed.level, limit: values.repairLimit }
+  return { level: allowed.level, limit: values.repairLimit, revision }
 }
 
 function start(root, session, args) {
@@ -190,16 +197,33 @@ function start(root, session, args) {
     externalAttempts: 0, externalBatches: 0, stalled: 0, history: [], added: [],
     frozen: Object.fromEntries(assets.tests.map(t => [t.file, assets.hashes[t.file]])),
     state: 'planned', reason: baseline ? 'awaiting-verification' : 'characterization-required' }
-  return save(root, task, assets)
+  const related = relatedAssets(task, assets)
+  return { ...save(root, task, assets), relatedAssets: related }
+}
+
+function blockFrozen(file, change) {
+  refuse('protected-file-changed',
+    '受保护测试已修改或缺失：' + file + '。保留现场并核对差异，新增用例请使用独立文件，禁止自动覆盖。',
+    'review-protected-file', 'task_get', { file, change }, false)
+}
+
+function taskInventory(root, task) {
+  try { return inventory(root) }
+  catch (e) {
+    // Git 仍会列出工作树中已删除的跟踪文件，此时索引可能在 inspect 前中断。
+    for (const file of Object.keys(task.frozen)) {
+      try { localFile(root, file) }
+      catch { blockFrozen(file, { kind:'missing-or-inaccessible' }) }
+    }
+    throw e
+  }
 }
 
 function inspect(root, task, assets) {
   const current = snapshot(root, assets)
   if (current.head !== task.initial.head || current.entry !== task.initial.entry) throw Error('任务提交或测试入口已变动，请重新核对')
   for (const [file, digest] of Object.entries(task.frozen)) {
-    if (assets.hashes[file] !== digest) refuse('protected-file-changed',
-      '受保护测试已修改或缺失：' + file + '。保留现场并核对差异，新增用例请使用独立文件，禁止自动覆盖。',
-      'review-protected-file', 'task_get', { file }, false)
+    if (assets.hashes[file] !== digest) blockFrozen(file, describeTestChange(root, task, file, assets.hashes[file]))
   }
   return current
 }
@@ -288,8 +312,8 @@ function changeBatch(task, current, edit, correction, limit) {
   return { kind, implementation, outside, testFiles, charged: kind === 'external-repair' }
 }
 
-function verify(root, session, task, edit, correction) {
-  const assets = inventory(root)
+function verify(root, session, task, edit, correction, requestHash) {
+  const assets = taskInventory(root, task)
   const before = inspect(root, task, assets)
   const current = policy(root, session, protectionFor(root))
   const limit = Math.min(task.limit, current.limit)
@@ -298,7 +322,7 @@ function verify(root, session, task, edit, correction) {
   const result = runGate(root, { taskId: task.id, baselineId: task.baselineId, bootstrap: restricted, session, force: true, full: true,
     methods: methodTargets(root, assets, task.methods) })
   if (!result.runId) throw Error('没有可保存的运行证据：' + result.reason)
-  const afterAssets = inventory(root)
+  const afterAssets = taskInventory(root, task)
   const after = inspect(root, task, afterAssets)
   const valid = before.files === after.files && result.scope === 'full' && !!result.passed && !result.pending
   const passed = new Set(valid ? result.passed : [])
@@ -347,6 +371,10 @@ function verify(root, session, task, edit, correction) {
     if (passed.has(added.test)) added.passedRun ||= result.runId
   }
   const entry = { runId: result.runId, at: new Date().toISOString(), decision: result.decision, reason: result.reason,
+    total:result.evidence?.total, skipped:result.evidence?.skipped,
+    sourceDigest:before.files,
+    ...(task.history.at(-1)?.sourceDigest === before.files ? {sameSourceAs:task.history.at(-1).runId} : {}),
+    ...(requestHash ? {requestHash, inputRevision:task.revision} : {}),
     related, unrelated, missing, regressions, assessment, edit, correction, changes, methodEvidence: result.methodEvidence }
   task.history.push(entry)
   task.snapshot = before
@@ -460,7 +488,7 @@ function correct(root, session, task, args, assets) {
   return finishCorrection(root, session, task)
 }
 
-function finishCorrection(root, session, task) {
+function finishCorrection(root, session, task, requestHash) {
   const { change } = task.pendingCorrection
   const digest = hash(fs.readFileSync(localFile(root, change.file)))
   delete task.pendingCorrection
@@ -471,7 +499,7 @@ function finishCorrection(root, session, task) {
   if (digest !== change.after) throw Error('纠错文件与记录不一致，请核对')
   const added = task.added.find(t => t.file === change.file)
   added.digest = task.frozen[change.file] = digest
-  return verify(root, session, task, undefined, change)
+  return verify(root, session, task, undefined, change, requestHash)
 }
 
 function repair(root, session, task, args, assets, current) {
@@ -508,17 +536,46 @@ export function callTask(root, session, name, args) {
   const task = name === 'task_assets' && args.id === undefined ? null : readTask(root, args.id)
   if (task && task.owner !== sessionKey(session)) throw Error('当前会话无法操作该任务')
   if (name === 'task_assets') {
-    const assets = inventory(root)
-    const { tests, methods } = assets
+    const assets = task ? taskInventory(root, task) : inventory(root)
     const blank = typeof args.query === 'string' && /^[ \t]{0,300}$/.test(args.query)
     const query = args.query == null || blank ? '' : required(args.query).toLowerCase()
     const match = value => JSON.stringify(value).toLowerCase().includes(query)
     const hints = task ? { id: task.id, revision: task.revision, guidance: currentGuidance(root, session, task, assets) }
       : projectHints(root, assets, detect(root, { allowEmpty: true })?.runner)
+    if (args.view === 'compact' || args.offset !== undefined || args.limit !== undefined) {
+      return assetPage(assets, m => lookupMethod(root, m), match, args, hints)
+    }
+    const { tests, methods } = assets
     return { ...hints, tests: tests.filter(match).slice(0, 100),
       methods: methods.map(m => lookupMethod(root, m)).filter(match).slice(0, 100) }
   }
-  if (name === 'task_get') return { ...report(task), guidance: currentGuidance(root, session, task) }
+  if (name === 'task_get') {
+    const scope = {binding:args.binding,owner:task.owner}
+    const value = { ...report(task), guidance: currentGuidance(root, session, task, undefined, scope) }
+    if (args.view !== 'compact') return value
+    const compact = compactTask(name, value)
+    if (task.history.length && scope.files !== task.snapshot.files) {
+      compact.recordedState = compact.state
+      compact.state = 'pending'
+      compact.reason = scope.files ? 'snapshot-changed' : value.guidance.reason
+      compact.verificationRequired = true
+      delete compact.assessment
+    }
+    if (!scope.files) return compact
+    return conditional(compact, args, scope)
+  }
+  // 只确认同一次已完成请求。回执不含通过状态，不能当作当前工作区的验证。
+  const requestHash = name === 'task_verify' && args.requestId !== undefined ? hash(required(args.requestId,100)) : null
+  if (requestHash) {
+    const last = task.history.at(-1)
+    if (last?.requestHash === requestHash && last.inputRevision === args.revision && task.revision === args.revision + 1) {
+      return {duplicate:true,executed:false,id:task.id,revision:task.revision,runId:last.runId,
+        message:'已处理同一请求，本次未执行。新验收请使用最新版本和新请求标识。'}
+    }
+    if (task.history.some(h=>h.requestHash===requestHash)) {
+      refuse('request-reused','请求标识已使用，请核对最新任务后为新复验提供新标识。','refresh-task','task_get')
+    }
+  }
   if (task.revision !== args.revision) refuse('stale-revision', '任务已变化，请重新读取 task_get 并核对最新结果，勿直接重放写入。',
     'refresh-task', 'task_get', { id: task.id })
   const baseline = protectionFor(root)
@@ -527,10 +584,9 @@ export function callTask(root, session, name, args) {
   if (name === 'task_characterize') return characterize(root, session, task)
   if (restricted && name !== 'task_verify') refuse('characterization-required',
     '无修改前保护，先在原实现上新增测试并调用 task_characterize', 'characterize-first', 'task_characterize')
-  const config = policy(root, session, baseline)
   if (task.pendingCorrection) {
     if (name !== 'task_verify') throw Error('纠错尚未完成，先调用 task_verify 核对')
-    return finishCorrection(root, session, task)
+    return finishCorrection(root, session, task, requestHash)
   }
   if (task.pendingTest) {
     const { file, digest } = task.pendingTest
@@ -545,9 +601,10 @@ export function callTask(root, session, name, args) {
   if (name === 'task_verify') {
     const edit = task.pendingEdit
     delete task.pendingEdit
-    return verify(root, session, task, edit)
+    return verify(root, session, task, edit, undefined, requestHash)
   }
-  const assets = inventory(root)
+  const config = policy(root, session, baseline)
+  const assets = taskInventory(root, task)
   const current = inspect(root, task, assets)
   if (name === 'task_backfill' || name === 'task_correct_test') {
     if (Math.min(task.level, config.level) < 3) refuse('level-required',

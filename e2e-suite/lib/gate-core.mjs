@@ -20,6 +20,8 @@
  */
 import { observeNode, nodeFailures, nodeFailCount, checkEvidence, passedNames } from './evidence.mjs'
 import { observeMethods } from './method-evidence.mjs'
+import { nodeTargets } from './feedback.mjs'
+import { measure } from './task-cost.mjs'
 import { appendRun, hostSession, projectIdentity, settingsFor, protectionFor, publishProtection, capabilities as available,
   recordRecoveries, resetProtection, listRuns } from './project-store.mjs'
 import fs from 'node:fs'
@@ -554,13 +556,13 @@ export function runGate(projectRoot, options = {}) {
         const previous = listRuns(workspace, { limit: 1 }).items[0]
         if (previous?.issue === result.issue) result.repeatOf = previous.id
       }
-      const run = appendRun(workspace, session, { runner, decision, reason, scope, testResult, evidence,
+      const run = measure('recordMs', () => appendRun(workspace, session, { runner, decision, reason, scope, testResult, evidence,
         failing, fresh, policy, attempts, changedFiles: context.changedFiles, commit: context.commit,
         module, protection: result.protection, schedule: result.schedule, pending: result.pending,
         issue: result.issue, repeatOf: result.repeatOf, missingCases: result.missingCases, parentRunId: options.parentRunId,
         taskId: options.taskId, passed: result.passed, methodEvidence: result.methodEvidence,
         durationMs: Date.now() - started, trigger: options.taskId ? 'task' : options.parentRunId ? 'background' : options.prepare ? 'prepare'
-          : options.ci ? 'ci' : options.force ? 'manual' : 'stop' })
+          : options.ci ? 'ci' : options.force ? 'manual' : 'stop' }))
       result.runId = run.id
       if (context.clearMarker) context.clearMarker()
     } catch (error) {
@@ -577,8 +579,8 @@ function evaluateGate(projectRoot, context) {
   function executeStep(step, env) {
     const remaining = deadline - Date.now()
     if (remaining <= 0) return { error: { code: 'ETIMEDOUT' }, status: null }
-    return runStep(projectRoot, { ...step, env: { ...step.env, ...env },
-      timeout: Math.min(step.timeout || 300000, remaining) })
+    return measure('runnerMs', () => runStep(projectRoot, { ...step, env: { ...step.env, ...env },
+      timeout: Math.min(step.timeout || 300000, remaining) }))
   }
   let nsWarnings = [], selection = null, evidence = null
   const R = (decision, reason, extra = {}) => {
@@ -687,7 +689,7 @@ function evaluateGate(projectRoot, context) {
 
   // TIA：pytest/go 能把脏文件映射到测试目标；映射不全 → 安全侧全量（只多跑不漏跑）
   let testStep = plan.test
-  const selected = context.schedule.reason === 'unmapped' && plan.select ? plan.select(projectRoot, dirtyFiles) : null
+  const selected = !context.feedbackOnly && context.schedule.reason === 'unmapped' && plan.select ? plan.select(projectRoot, dirtyFiles) : null
   if (selected && selected.args) {
     context.schedule.reason = 'affected'
     testStep = { ...plan.test, args: selected.args }
@@ -702,7 +704,7 @@ function evaluateGate(projectRoot, context) {
       ? observeNode(extra => execute({ ...env, ...extra })) : execute(env))
     const out = (result.stdout || '') + '\n' + (result.stderr || '')
     const failure = spawnFailure(result)
-    const { evidence: observed, issue } = checkEvidence(projectRoot, plan.runner, result, out, expected)
+    const { evidence: observed, issue } = checkEvidence(projectRoot, plan.runner, result, out, selection?.targets || expected)
     evidence = observed
     const names = [...new Set((plan.parse?.(out) || []).map(x => x.name))]
     const failedCount = plan.failCount?.(out) ?? null
@@ -723,6 +725,22 @@ function evaluateGate(projectRoot, context) {
       (evidence.missing.length ? '，缺少执行证据：' + evidence.missing.join(', ') : '')] })
   const baseBefore = protection || loadBaseline(st)
   const incomplete = !baseBefore || baseBefore.partial || !baseBefore.failing?.length
+  if (context.feedbackOnly && context.schedule.reason === 'unmapped' && plan.runner === 'node-test' &&
+      plan.test.cmd === 'npm' && !context.taskId && !ci && !context.prepare && !injectedPlan) {
+    const targets = nodeTargets(projectRoot, dirtyFiles)
+    if (targets?.length) {
+      selection = { targets }
+      const preview = attempt({cmd:process.execPath,args:['--test', ...targets.map(f=>'./'+f)]})
+      attempts.at(-1).targets = targets
+      if (!preview.problem && preview.result.status === 0 && evidence.total > 0 && !evidence.skipped && !evidence.missing.length) {
+        context.schedule.reason = 'development-feedback'
+        return R('unevaluated','feedback-only',{ runner:plan.runner, targets,
+          messages:['关联测试通过，尚未全量验证。请用 task_verify 或正常项目运行完成验收。'] })
+      }
+      selection = null
+      context.schedule.reason = 'subset-fallback'
+    }
+  }
   let run = attempt(testStep)
   if (run.problem) return unknown(run)
   if (selection && run.result.status !== 0 && incomplete) {
