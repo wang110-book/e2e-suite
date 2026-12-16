@@ -18,7 +18,7 @@ const SERVER = { name: 'e2e-suite', version: '1.2.5' }
 // 解析 SKILL.md 的「## 家族契约（e2e-suite）」块；detached 与无契约块的不入列。
 // 发现与排序逻辑在 lib/family.mjs（供 MCP、CLI 与自测共用）。
 
-const projects = createProjectService()
+const projects = createProjectService(undefined, {defaultView:'compact'})
 const envRoot = process.env.ZCODE_PROJECT_DIR || process.env.CLAUDE_PROJECT_DIR
 projects.bind([envRoot])
 let useRoots = false, pendingRoots = 0
@@ -142,7 +142,7 @@ process.stdin.on('data', (chunk) => {
         respond(id, { tools: TOOLS })
       } else if (method === 'tools/call') {
         const out = callTool(params?.name, params?.arguments)
-        respond(id, { content: [{ type: 'text', text: JSON.stringify(out, null, 2) }], structuredContent: out, isError: false })
+        respond(id, { content: [{ type: 'text', text: JSON.stringify(out) }], structuredContent: out, isError: false })
       } else {
         respondErr(id, -32601, `method not found: ${method}`)
       }

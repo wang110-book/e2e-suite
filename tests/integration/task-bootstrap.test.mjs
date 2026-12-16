@@ -80,7 +80,10 @@ test('跳过、失败或冒充需求的用例不能升级保护',t=>{
   step('start',spec)
   for(const content of [original.replace("test('","test.skip('"),original.replace(',4)',',5)'),original.replace('ordinary','cap')]){
     write('check.test.mjs',content)
-    assert.equal(step('characterize').state,'pending')
+    const attempt=step('characterize',{view:'compact'})
+    assert.equal(attempt.state,'pending')
+    assert.equal(attempt.bootstrap.lastAttempt.accepted,false)
+    assert.ok(attempt.bootstrap.lastAttempt.runId)
     assert.equal(protectionFor(root),null)
   }
   write('check.test.mjs',original)

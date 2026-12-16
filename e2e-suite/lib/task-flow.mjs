@@ -11,13 +11,16 @@ export function trackTask(project, session, name, args, invoke) {
   if (!project || !operations.has(name) || (name === 'task_backfill' && args.previewOnly === true)) return invoke()
   const start = performance.now()
   let code = null
+  let duplicate = false
   try {
-    return invoke()
+    const result = invoke()
+    duplicate = !!result?.duplicate
+    return result
   } catch (error) {
     code = error.details?.code || 'other'
     throw error
   } finally {
-    try {
+    if (!duplicate) try {
       const ms = Math.round(performance.now() - start)
       const target = name === 'task_start' ? args.title : [args.id, args.test, args.failure, name === 'task_correct_test' ? args.file : null]
       const key = hash(JSON.stringify([sessionKey(session),name,target]))

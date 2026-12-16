@@ -76,6 +76,7 @@ test('MCP：文本工具和 UI 资源可读取真实运行状态，根目录更�
       { jsonrpc: '2.0', id: 'roots-1', result: { roots: [root] } },
       req(2, 'tools/list'),
       req(3, 'tools/call', { name: 'project_overview' }),
+      req(6, 'tools/call', { name: 'project_overview', arguments: { view:'full' } }),
       req(4, 'resources/read', { uri: resourceUri }),
       req(undefined, 'notifications/roots/list_changed'),
       { jsonrpc: '2.0', id: 'roots-1', result: { roots: [root] } },
@@ -96,6 +97,11 @@ test('MCP：文本工具和 UI 资源可读取真实运行状态，根目录更�
     assert.equal(taskTools.find(t => t.name === 'task_repair').annotations.readOnlyHint, false)
     assert.equal(result(3).structuredContent.lastRun?.reason, 'green', '工作区路径别名应共享最近运行记录')
     assert.deepEqual(JSON.parse(result(3).content[0].text), result(3).structuredContent)
+    assert.ok(result(3).structuredContent.etag)
+    assert.equal(result(3).structuredContent.layers, undefined)
+    assert.ok(result(6).structuredContent.layers)
+    assert.equal(result(6).structuredContent.project.binding, result(3).structuredContent.project.binding)
+    assert.ok(result(3).content[0].text.length < result(6).content[0].text.length)
     assert.match(result(4).contents[0].text, /ui\/initialize/)
     assert.equal(result(4).contents[0].mimeType, 'text/html;profile=mcp-app')
     assert.equal(outs.filter(p => p.method === 'roots/list').length, 2)

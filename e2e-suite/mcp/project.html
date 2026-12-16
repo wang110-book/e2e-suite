@@ -146,6 +146,7 @@
     }
   })
   async function tool(name, args = {}) {
+    if (['project_overview','task_assets','project_run'].includes(name)) args = {...args,view:'full'}
     const r = await rpc('tools/call', { name, arguments: args })
     if (r.isError) throw Error(r.content?.[0]?.text || '工具调用失败')
     return r.structuredContent || JSON.parse(r.content[0].text)

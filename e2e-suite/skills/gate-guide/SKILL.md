@@ -17,7 +17,8 @@ description: 测试门禁和任务验收。当用户要求开发功能并保护�
 
 - 冻结文件变化时先查看 recovery.change 的 kind、missing、added 和 truncated。它们仅描述文本与静态名称差异，不能证明旧断言等价。不要自动还原或覆盖用户改动；新增用例应写入独立文件。
 
-- 建任务前从 task_assets 复制已有方法的完整 id，检查 testFiles 和 recommendedTestFile。在任务 files 已授权的现有实现文件里新增方法时，声明完整 id 和 planned: true。计划方法需实际实现并复验，不扩大写入范围。建任务后先读 guidance.protectedFiles，冻结文件不可追加或改写。手写测试也用独立文件。
+- 同一工作区复用 binding。读过实现、已知目标文件和验收条件时直接 task_start，使用返回的 relatedAssets 和 guidance。只在信息不足时查 task_assets。现有方法用文件#符号；授权文件内新方法显式填 planned: true。原测试均冻结，手写补测也须独立文件。
+- MCP 默认只返回摘要。truncated 表示还有未展示内容，完整记录加 view: "full"。资产用 page.next 翻页。条件读取可传上次 etag 到 ifNoneMatch，unchanged 只表示读取结果未变。task_verify 成功可直接报告三项结论和 runId，不要例行再读 task_get。重发同一个验收请求才复用 requestId，duplicate 是旧收据，不能用它声明当前已通过。
 - 交接时检查原任务的 added、history 和失败证据。若未通过的生成用例存在重复编码，优先用 task_correct_test 保留断言。修复前查看 task_get 的 guidance.changedFiles，非空时先 task_verify 更新快照，再判断是否仍需修复。
 - 补测前检查 guidance.canBackfill，从 recommendations 选对应需求的 test 和 file，从 methodIds 选语义匹配的完整 文件#符号。不要猜测或自动替换业务条件。建议失效时用 task_get 更新，或带 id 调用 task_assets。
 - 工具拒绝时看 structuredContent.recovery 和 message。按提示先调整参数、读取最新任务或复验，勿重复原请求。retryable 为 false 时停止该自动操作。发现冻结文件变化时保留现场，禁止自动覆盖、重置或删除用户修改。
@@ -27,7 +28,7 @@ description: 测试门禁和任务验收。当用户要求开发功能并保护�
 - 有副作用的方法，cleanup 填已有测试的准确名称或 checks 中声明的专门清理用例 ID。清理方式填 cleanupNote。清理用例必须真实执行并通过。
 - 分别查看 assessment.requirements、protection、health。completed-with-history 表示本次需求已完成但完整入口仍有历史失败。列出历史失败，不改无关模块。仅 verified 可报告整体通过。
 
-1. 调用 `project_overview` 取得当前工作区的 binding。修改前用 `task_assets` 查找可复用用例和共享方法，阅读实现与调用方。按用户意图写出可验证行为和明确的目标值，不得用当前实现的返回值替代需求。
+1. 初次进入工作区或绑定失效时用 `project_overview` 取得 binding。阅读实现与调用方，按用户意图写出可验证行为和目标值，不得用当前实现的返回值替代需求。
 2. 干净的 Node 原生测试或 pytest 模块可用 `task_start` 启动完整检查。传入 title、checks（behavior 和运行器实际 test 名）、files（只列获准修复的实现文件）。methods 使用文件#符号、purpose、output、sideEffects。存在副作用时指定独立的 cleanup 用例。保留返回的 id 和每轮最新 revision。已有本地改动时保留用户现场，标明未建立任务的原因。
 3. 复用已有用例。L3 以上可用 `task_backfill` 为缺少覆盖的纯函数补充示例。数组和对象直接嵌入 args，例如 `[[{"qty":1,"price":10000}],{"member":true}]`。遇到 `ambiguous-json` 时按位置重发原生值。业务确实要求 JSON 文本时才能用 `literalStrings` 确认，例如 `["/args/0"]`。可先用 `previewOnly: true` 检查实际类型。复杂用例由会话按项目规范编写并验证清理步骤。先检查失败是否指向目标行为，实现功能后调用 `task_verify`。
    - 已生成但从未通过的本任务测试若存在重复编码，使用 `task_correct_test`，传入 binding、id、revision、file、decode 和 reason。例如 `decode: ["/args/0","/args/1"]`。该工具保留原始模板、预期与断言，并自动复验。不要用 shell 覆写或删除原文件，不要复制一份测试来规避保护。

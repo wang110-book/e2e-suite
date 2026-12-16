@@ -7,6 +7,7 @@ import { callTask, recentTask } from '../lib/tasks.mjs'
 import { runGate, stateFor, detect } from '../lib/gate-core.mjs'
 import { refuse } from '../lib/task-guidance.mjs'
 import { trackTask, taskFlow } from '../lib/task-flow.mjs'
+import { compactOverview, compactRun, compactTask, conditional } from '../lib/compact.mjs'
 import { capabilities, settingsFor, changeSettings, fields, hostSession, listRuns, runDetail,
   protectionFor, qualitySummary, reviewRun } from '../lib/project-store.mjs'
 
@@ -18,10 +19,13 @@ const write = { binding, scope, revision: { type: 'string' }, operationId: { typ
 const patchFields = Object.fromEntries(Object.entries(fields).map(([k, spec]) => [k, { anyOf: [spec, { type: 'null' }] }]))
 const object = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false })
 function tool(name, description, properties, required, readOnly = false) {
+  if (name.startsWith('task_') || name === 'project_overview' || name === 'project_run') properties = {...properties,view}
   return { name, description, inputSchema: object(properties, required), annotations: { readOnlyHint: readOnly } }
 }
 
 const text = { type: 'string' }
+const view = { enum:['compact','full'], description:'MCP 默认 compact，完整详情用 full' }
+const ifNoneMatch = { type:'string',pattern:'^[a-f0-9]{32}$',description:'上次摘要的 etag，仅适用于 compact' }
 const strings = { type: 'array', items: text }
 const taskRef = { binding, id: text, revision: { type: 'integer' } }
 const jsonType = { enum: ['array', 'object', 'null', 'number', 'string', 'boolean'] }
@@ -33,11 +37,12 @@ const method = object({ id: text, purpose: text, output: text, sideEffects: { an
   cleanup: { type: 'string', description: '清理用例的准确 ID，必须已存在或在 checks 中声明' }, cleanupNote: text },
   ['id', 'purpose', 'output', 'sideEffects'])
 export const projectTools = [
-  tool('task_assets', '查找完整方法 ID、测试文件和推荐新文件路径。query 可填符号或文件名。带任务 id 可查 guidance 及冻结文件。调用方为静态候选。', { binding, query: text, id: text }, ['binding'], true),
-  tool('task_start', '改动前建立任务。先查 task_assets。checks 填行为和用例名，files 仅列获准修复的实现。会完整验证。空项目先加特征测试并调用 task_characterize。',
+  tool('task_assets', '按需查找方法和用例，默认每类 10 条。用 page.next 作下一页 offset。带任务 id 可查冻结提示。调用方为静态候选。',
+    { binding, query: text, id: text, offset:{type:'integer',minimum:0}, limit:{type:'integer',minimum:1,maximum:100} }, ['binding'], true),
+  tool('task_start', '已知目标文件可直接建任务，返回 relatedAssets 和 guidance。checks 填行为和用例名，files 仅列获准修复的实现。空项目先加特征测试并调用 task_characterize。',
     { binding, title: text, files: strings, checks: { type: 'array', items: check }, methods: { type: 'array', items: method } },
     ['binding', 'title', 'files', 'checks']),
-  tool('task_get', '读取最新版本、需求、保护、预算和历史。guidance 给出冻结文件、纯函数 ID、可补条件和新测试文件建议。', { binding, id: text }, ['binding', 'id'], true),
+  tool('task_get', '按需读最新版本、保护、预算、变更和最近结论。完整历史用 full。unchanged 仅表示摘要未变。', { binding, id: text, ifNoneMatch }, ['binding', 'id'], true),
   tool('task_characterize', '仅用于零测试受限任务。在未改动的旧实现上执行新写的特征测试。全部通过后保护这些用例，不得把新需求当作历史行为。',
     taskRef, ['binding','id','revision']),
   tool('task_backfill', 'L3 补测。args 中直接传入原生数组、对象等，禁止逐项 JSON.stringify。previewOnly 可预览。遇到 ambiguous-json 按路径重发，确认字面字符串用 literalStrings。',
@@ -49,12 +54,12 @@ export const projectTools = [
   tool('task_correct_test', 'L3 仅纠正本任务尚未通过的生成用例。decode 指定重复编码的参数位置，例如 ["/args/0"]。保持断言和预期不变，自动严格复验。',
     { ...taskRef, file: text, decode: strings, reason: text, ...exampleTypes },
     ['binding', 'id', 'revision', 'file', 'decode', 'reason']),
-  tool('task_verify', '严格运行完整测试，对照任务需求与原有保护。以任务状态和运行证据共同判断验收。',
-    taskRef, ['binding', 'id', 'revision']),
+  tool('task_verify', '严格运行完整测试。成功后可直接报告三项结论及 runId。duplicate 表示旧操作回执，本次未执行。',
+    { ...taskRef, requestId:{type:'string',minLength:1,maxLength:100,description:'可选。仅重发同一请求时复用，新复验用新值。'} }, ['binding', 'id', 'revision']),
   tool('task_repair', '仅在任务 repairable 时，应用当前会话针对关联失败的单处实现补丁并立即全量复验。不可改测试、放宽验收或修复无关问题。',
     { ...taskRef, failure: text, file: text, before: text, after: text, reason: text },
     ['binding', 'id', 'revision', 'failure', 'file', 'before', 'after', 'reason']),
-  { ...tool('project_overview', '打开项目控制台。读取配置、生效来源、可用能力和最近运行，多根时按 binding 选择。', { binding }, [], true),
+  { ...tool('project_overview', '取得工作区 binding、能力和最近结论。同一工作区复用 binding。设置来源和历史用 full。', { binding, ifNoneMatch }, [], true),
     _meta: { ui: { resourceUri, surface: 'project', visibility: ['model', 'app'] } } },
   tool('settings_get', '只读配置、版本号、作用域和近期变更。', { binding }, ['binding'], true),
   tool('settings_update', '按用户要求更新指定作用域。默认当前项目，字段为 null 时恢复继承。操作 ID 在重试时复用。',
@@ -111,7 +116,7 @@ function resume(root, session, id) {
   return job
 }
 
-export function createProjectService(session = hostSession()) {
+export function createProjectService(session = hostSession(), {defaultView = 'full'} = {}) {
   let projects = []
   function bind(paths) {
     const roots = new Set()
@@ -144,7 +149,15 @@ export function createProjectService(session = hostSession()) {
     }
     const { root } = project
     if (fs.realpathSync.native(root) !== root) throw Error('项目路径已变化')
-    if (name.startsWith('task_')) return callTask(root, session, name, args)
+    const compact = (args.view ?? defaultView) === 'compact'
+    if (args.view !== undefined && !view.enum.includes(args.view)) throw Error('view 必须是 compact 或 full')
+    if (args.ifNoneMatch !== undefined && (!compact || typeof args.ifNoneMatch !== 'string' || !/^[a-f0-9]{32}$/.test(args.ifNoneMatch))) {
+      throw Error('ifNoneMatch 仅接受 compact 返回的 etag')
+    }
+    if (name.startsWith('task_')) {
+      const result = callTask(root, session, name, {...args,view:compact?'compact':'full'})
+      return compact && name !== 'task_assets' && name !== 'task_get' ? compactTask(name,result) : result
+    }
     if (name === 'runs_list') {
       if (args.sessionOnly !== undefined && typeof args.sessionOnly !== 'boolean') throw Error('sessionOnly 必须是布尔值')
       if (args.decision !== undefined && !['pass', 'block', 'unevaluated'].includes(args.decision)) throw Error('未知判定')
@@ -155,7 +168,10 @@ export function createProjectService(session = hostSession()) {
     if (name === 'run_review') return reviewRun(root, args.id, args.verdict, args.note)
     if (name === 'project_resume') return resume(root, session, args.id)
     if (name === 'baseline_prepare') return runGate(root, { prepare: true, session, requirement: args.requirement })
-    if (name === 'project_run') return runGate(root, { force: true, full: true, session, once: args.once })
+    if (name === 'project_run') {
+      const result = runGate(root, { force: true, full: true, session, once: args.once })
+      return compact ? compactRun(result) : result
+    }
 
     let change
     if (name === 'settings_update' || name === 'settings_revert') change = changeSettings(root, session, args)
@@ -166,16 +182,23 @@ export function createProjectService(session = hostSession()) {
       change = changeSettings(root, session, { revision: oldVersion ? config.revision : args.revision,
         operationId: randomUUID(), patch: { autoRepair: args.autoRepair } })
     }
-    const config = settingsFor(root, session, {}, true)
+    const brief = compact && name === 'project_overview'
+    const config = settingsFor(root, session, {}, !brief)
     const runner = detect(root)?.runner || null
     const baseline = protectionFor(root)
     config.capabilities = capabilities(config.values, !!runner, !!baseline && baseline.runner === runner, config.layers)
     config.runner = runner
     if (name === 'settings_get') return { project, ...config, sessionAvailable: !!session }
-    const window = listRuns(root, { limit: 50 })
+    const window = listRuns(root, { limit: brief ? 1 : 50 })
     const runs = window.items.length > 10 ? listRuns(root) : window
     const protection = baseline && { id: baseline.id, at: baseline.at, commit: baseline.commit, requirement: baseline.requirement,
       total: baseline.total, failing: baseline.failing.length, skipped: baseline.skipped }
+    if (brief) {
+      const value = compactOverview({project,...config,protection,task:recentTask(root,session),
+        lastRun:runs.items[0] || legacy(root,'last-run.json'),background:background.get(root) || null,
+        message:runs.unreadable ? '部分历史记录无法读取。' : ''})
+      return conditional(value,args,project.binding)
+    }
     const old = !config.changes.project.length && legacy(root, 'preview.json')
     return { project, ...config, change, runs, sessionAvailable: !!session, quality: qualitySummary(window), taskFlow: taskFlow(root),
       protection, background: background.get(root) || null, task: recentTask(root, session),
