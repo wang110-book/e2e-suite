@@ -164,3 +164,25 @@ test('pytest 实跑：未收集到测试不能建立失败基线', () => {
     assert.equal(CORE.status(dir).baseline, null)
   } finally { cleanup(dir) }
 })
+
+test('pytest 区间批量补测保留布尔值与边界，变异验证只读原工程',t=>{
+  const dir=tmpProject({'pytest.ini':'[pytest]\n','price.py':'def free(n): return n >= 10\n',
+    'tests/test_old.py':'def test_old(): assert True\n'})
+  t.after(()=>cleanup(dir))
+  commitFixture(dir)
+  const svc=createProjectService('one',{defaultView:'compact'})
+  svc.bind([dir])
+  const {binding}=svc.call('project_overview').project
+  const method='price.py#free',file='tests/test_range.py',name=file+'::test_range'
+  const task=svc.call('task_start',{binding,title:'包邮',files:['price.py'],
+    checks:[{test:name,behavior:'十件起免运费'}],methods:[{id:method,purpose:'包邮',output:'布尔值',sideEffects:false}]})
+  const ref={binding,id:task.id,test:name}
+  const added=svc.call('task_backfill',{...ref,revision:task.revision,method,file,
+    matrix:{exhaustive:true,ranges:[{args:[0],index:0,max:20,bands:[[0,false],[10,true]]}]}})
+  const done=svc.call('task_verify',{binding,id:task.id,revision:added.revision})
+  assert.equal(done.state,'verified')
+  assert.equal(done.behavior.passed,21)
+  const probe=svc.call('task_probe',{...ref,revision:done.revision,limit:1,budgetMs:20000})
+  assert.equal(probe.killed,1,JSON.stringify(probe))
+  assert.match(fs.readFileSync(path.join(dir,'price.py'),'utf8'),/>=/)
+})
