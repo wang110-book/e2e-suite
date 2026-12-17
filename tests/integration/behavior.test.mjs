@@ -4,13 +4,13 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {createProjectService} from '../../e2e-suite/mcp/project.mjs'
 import {variants} from '../../e2e-suite/lib/behavior-probe.mjs'
-import {expandBehavior} from '../../e2e-suite/lib/behavior.mjs'
+import {expandBehavior,planBehavior,requirementRange} from '../../e2e-suite/lib/behavior.mjs'
 import {tmpProject,cleanup,commitFixture} from '../harness/project.mjs'
 
 const source='export function price(n,member){return n>=10 ? 0 : member ? 2 : 5}\n'
 const group={args:[0,false],index:0,max:20,bands:[[0,5],[10,0]]}
 const matrix={ranges:[group,{...group,args:[0,true],bands:[[0,2],[10,0]]}],examples:[[[8,false],5]]}
-const setup=(t,implementation=source)=>{
+const setup=(t,implementation=source,behavior='会员运费2普通5，十件起免运')=>{
   const root=tmpProject({'package.json':'{"scripts":{"test":"node --test"}}',
     'price.mjs':implementation,'tests/old.test.mjs':"import test from 'node:test';test('old',()=>{})"})
   t.after(()=>cleanup(root))
@@ -21,7 +21,7 @@ const setup=(t,implementation=source)=>{
   const call=(name,args={})=>svc.call(name,{binding,...args})
   const method='price.mjs#price'
   const task=call('task_start',{title:'十件包邮',files:['price.mjs'],
-    checks:[{test:'shipping',behavior:'会员运费2普通5，十件起免运'}],
+    checks:[{test:'shipping',behavior}],
     methods:[{id:method,purpose:'计价',output:'元',sideEffects:false}]})
   const ref=({id,revision})=>({id,revision})
   const data={...ref(task),test:'shipping',method,file:'tests/shipping.test.mjs',matrix}
@@ -78,6 +78,7 @@ test('批量补测先预览，一次写入并实际验证，隔离变异不改�
   assert.throws(()=>call('task_probe',{...ref(done),test:'shipping'}),/源码已变化/)
   const failed=call('task_verify',{...ref(done),view:'repair'})
   assert.equal(failed.assessment.requirements,'failed')
+  assert.equal(failed.failureKind,'requirement')
   assert.equal(failed.behavior.passed,0)
 })
 
@@ -100,6 +101,7 @@ test('弱样本未杀死阈值变异时报告存活，不签发新的验收结�
   const done=call('task_verify',ref(added))
   const probe=call('task_probe',{...ref(done),test:'shipping'})
   assert.equal(probe.survived,1,JSON.stringify(probe))
+  assert.equal(probe.review.action,'check-threshold')
   assert.equal(probe.decision,undefined)
   assert.equal(call('task_get',{id:done.id}).revision,done.revision)
 })
@@ -125,4 +127,32 @@ test('补测依据独立业务预期，可直接检出原实现潜在错误',t=>
   assert.equal(fail.assessment.requirements,'failed')
   assert.equal(fail.behavior.passed,0)
   assert.throws(()=>call('task_probe',{...ref(fail),test:'shipping'}),/已严格通过/)
+})
+
+test('需求分段仅接受连续整数和一致单位，低预算与异步降为抽样，保留手动策略',()=>{
+  const check={behavior:'0至9件收5元，10至599件收0元。'}
+  for (const bad of ['0至9件收5元，11至20件收0元','0至9件收5元，10至20克收0元',
+    '会员0至9件收5元','0至9件收5元，10至20件收0分','0至9件收true元','折扣待定']) {
+    assert.equal(requirementRange(bad),undefined)
+    assert.throws(()=>planBehavior({matrix:{auto:true}},{behavior:bad},{}))
+  }
+  const args={matrix:{auto:true}},ctx={budgetMs:5000,risky:true}
+  assert.equal(planBehavior(args,check,ctx).summary.count,600)
+  for (const limited of [{async:true},{budgetMs:1000},{risky:false}]) {
+    assert.equal(planBehavior(args,check,{...ctx,...limited}).summary.count,10)
+  }
+  assert.equal(planBehavior({matrix},check,ctx).summary.count,20)
+  assert.throws(()=>planBehavior({matrix:{auto:true,exhaustive:false}},check,ctx))
+})
+
+test('从明确需求生成紧凑验收，未通过的生成测试先核对业务依据',t=>{
+  const {call,ref,data}=setup(t,source.replace('>=','>'),'0至9件收5元，10至20件收0元')
+  const added=call('task_backfill',{...data,matrix:{auto:true}})
+  assert.equal(added.addedCount,1)
+  assert.equal(added.added[0].behavior.source,'requirement')
+  assert.equal(added.behavior.planned,21)
+  assert.equal(added.behavior.gaps,0)
+  const fail=call('task_verify',{...ref(added),view:'repair'})
+  assert.equal(fail.failureKind,'check-expectation')
+  assert.equal(fail.assessment.requirements,'failed')
 })

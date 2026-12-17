@@ -131,6 +131,12 @@ export function probeBehavior(root,task,args,assets,config) {
       if (status==='budget') { report.reason='budget';break }
     }
   } else report.reason=report.control==='budget'?'budget':'control-failed'
+  if (report.survived) {
+    const boundary=report.results.some(r=>r.outcome==='survived' && /^[<>=!]/.test(r.from))
+    report.review={action:boundary?'check-threshold':'check-distinct-output',
+      gaps:added.behavior?.partitions.reduce((sum,p)=>sum+p.unsampled,0),
+      note:'先核对等价变体，再按需求新增独立断言，勿修改冻结测试'}
+  }
   report.unrun=plan.length-report.results.length
   report.durationMs=Math.round(performance.now()-start)
   return report

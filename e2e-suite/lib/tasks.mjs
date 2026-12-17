@@ -8,7 +8,7 @@ import { guidance, missingCheck, projectHints, refuse } from './task-guidance.mj
 import { describeTestChange } from './frozen-delta.mjs'
 import { assetPage, compactTask, conditional, relatedAssets } from './compact.mjs'
 import { probeBehavior } from './behavior-probe.mjs'
-import { expandBehavior, behaviorSummary } from './behavior.mjs'
+import { planBehavior, behaviorSummary } from './behavior.mjs'
 import { checkExample, decodedExample } from './example-input.mjs'
 import { methodTargets, methodWasCalled } from './method-evidence.mjs'
 import { measure } from './task-cost.mjs'
@@ -476,7 +476,7 @@ function verify(root, session, task, {edit, correction, requestHash, stopKey, br
   return repairBrief(saved,brief.binding,current,afterAssets,{changedFiles:changedFiles(task,after)})
 }
 
-function backfill(root, task, args, assets) {
+function backfill(root, task, args, assets, config) {
   const check = missingCheck(task, assets, args.test)
   if (!check) {
     const { eligibleChecks } = suggest(root, task, assets, task.level)
@@ -490,7 +490,13 @@ function backfill(root, task, args, assets) {
     refuse('ineligible-method', '只有明确声明无副作用的方法可使用自动模板。请核对 task_get 的完整方法 ID，复杂用例请单独编写。',
       'review-methods', 'task_get', { methodIds }, methodIds.length > 0)
   }
-  const matrix=expandBehavior(args)
+  let matrix
+  if (args.matrix!==undefined) {
+    const entry=assets.methods.find(m=>m.id===args.method)
+    const line=fs.readFileSync(localFile(root,entry.file),'utf8').split('\n')[entry.definition.line-1]
+    matrix=planBehavior(args,check,{async:/\basync\b/.test(line),budgetMs:config.budgetMs,
+      risky:task.history.some(h=>h.regressions.length) || /金额|折扣|计费|运费|积分|配额|price|charge|quota/i.test(check.behavior+' '+declared.purpose)})
+  }
   if (args.via!==undefined && (!matrix || !task.files.includes(args.via))) throw Error('via 仅可引用本任务授权的公开入口并与 matrix 一起使用')
   const preview=matrix ? {behavior:matrix.summary,...(matrix.spans?{spans:matrix.spans}:{samples:matrix.samples})} : checkExample(args)
   let content
@@ -594,6 +600,8 @@ function independentTests(root,task,current,assets) {
   // 配置、夹具和其他未进入源码快照的改动需要先复验。
   const prefix=git(root,'rev-parse','--show-prefix').replace(/\r?\n$/,'')
   const dirty=git(root,'status','--porcelain=v1','-z','--no-renames','--untracked-files=all','--','.').split('\0').filter(Boolean)
+  // 未跟踪且受忽略规则隐藏的新文件不能成为下一轮的持久保护。
+  if (ignoredFiles(root,files).size) return
   if (dirty.some(row=>!row.slice(3).startsWith(prefix) ||
       !Object.hasOwn(current.hashes,row.slice(3+prefix.length)))) return
   return extra
@@ -725,7 +733,7 @@ export function callTask(root, session, name, args, stopKey) {
         const changes=changedFiles(task,current)
         const extra=changes?.length && task.state==='repairable' ? independentTests(root,task,current,assets) : null
         const out=repairBrief(report(task),args.binding,config,assets,{changedFiles:extra ? [] : changes})
-        if (extra) out.pendingTests=extra.map(t=>t.file)
+        if (extra) { out.pendingTests=extra.map(t=>t.file); delete out.behavior }
         return out
       } catch(e) {
         return repairBrief(report(task),args.binding,null,null,{reason:e.details?.code,recovery:e.details?.recovery})
@@ -811,7 +819,7 @@ export function callTask(root, session, name, args, stopKey) {
     if (Math.min(task.level, config.level) < 3) refuse('level-required',
       '补测需要 L3 及以上。停止自动写入，保留当前设置。', 'stop-writing', 'task_get', {}, false)
     if (name === 'task_correct_test') return correct(root, session, task, args, assets)
-    return backfill(root, task, args, assets)
+    return backfill(root, task, args, assets, config)
   }
   if (name !== 'task_repair' || Math.min(task.level, config.level) < 4 || used(task) >= Math.min(config.limit, task.limit) || task.stalled >= 2) {
     refuse('repair-stopped', '任务修复未授权或预算已用尽。停止自动修复，保留当前任务和预算。',

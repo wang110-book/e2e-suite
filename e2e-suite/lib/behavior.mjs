@@ -6,6 +6,51 @@ function invalid(message) {
   refuse('invalid-matrix',message,'review-example','task_backfill')
 }
 
+// 仅接受完整、连续、无歧义的单参数整数规则。缺一段或单位不一致时不能外推。
+export function requirementRange(text) {
+  if (typeof text!=='string'||text.length>1000) return
+  const rows=text.trim().replace(/。$/,'').split(/[，；;,]/)
+  if (!rows.length || rows.length>16) return
+  let unit,output,max
+  const bands=[]
+  for (const row of rows) {
+    const match=/^\s*(-?\d+)\s*(?:至|到|~|\.\.)\s*(-?\d+)\s*(件|克|分钟|个|次|%)?\s*(?:收取|收|返回|为|=>|=)\s*(-?\d+|true|false)\s*(元|分)?\s*$/.exec(row)
+    if (!match) return
+    const [,a,b,u,y,o]=match
+    const lo=Number(a), hi=Number(b)
+    const value=y==='true'?true:y==='false'?false:Number(y)
+    if (![lo,hi].every(Number.isSafeInteger) || lo>hi || typeof value==='number'&&!Number.isSafeInteger(value) ||
+        o && typeof value!=='number' || bands.length && (u!==unit || o!==output || lo!==max+1)) return
+    bands.push([lo,value])
+    unit=u
+    output=o
+    max=hi
+  }
+  return {args:[bands[0][0]],index:0,max,bands}
+}
+
+// 旧调用保持原抽样策略。自动策略只基于明确的规则、已知风险和运行预算。
+export function planBehavior(input,check,context) {
+  const m=input.matrix
+  if (!m || !Object.hasOwn(m,'auto')) return expandBehavior(input)
+  if (m.auto!==true || m.exhaustive!==undefined) invalid('auto 只能为 true，不能与 exhaustive 共用')
+  const {auto,...matrix}=m
+  const fromCheck=matrix.ranges===undefined && matrix.examples===undefined
+  if (fromCheck) {
+    const range=requirementRange(check.behavior)
+    if (!range) invalid('请明确单参数连续整数分段，或提供 matrix.ranges、examples')
+    matrix.ranges=[range]
+  }
+  const ranges=matrix.ranges
+  const total=Array.isArray(ranges)?ranges.reduce((n,g)=>n+(g?.max-g?.bands?.[0]?.[0]+1),0):0
+  const limit=context.async || context.budgetMs<3000 ? 0 : context.risky ? 12000 : 512
+  matrix.exhaustive=!matrix.examples?.length && total>0 && total<=limit
+  const result=expandBehavior({...input,matrix})
+  result.summary.strategy=matrix.exhaustive?'all':ranges?.length?'sample':'examples'
+  result.summary.source=fromCheck?'requirement':'matrix'
+  return result
+}
+
 // 不读取被测代码。分段预期是需求给出的常量，每组只改变一个整数维度。
 export function expandBehavior(input) {
   if (input.matrix===undefined) return null
@@ -111,5 +156,6 @@ export function behaviorSummary(task) {
   const executed=checks.filter(a=>a.behaviorRun===runId && runId)
   const conditions=checks.length
   const unchecked=task.checks.filter(c=>c.status!=='passed').length
-  return {planned,passed:executed.reduce((n,a)=>n+a.behavior.count,0),conditions,unchecked,runId}
+  const gaps=checks.reduce((n,a)=>n+a.behavior.partitions.reduce((sum,p)=>sum+p.unsampled,0),0)
+  return {planned,gaps,passed:executed.reduce((n,a)=>n+a.behavior.count,0),conditions,unchecked,runId}
 }

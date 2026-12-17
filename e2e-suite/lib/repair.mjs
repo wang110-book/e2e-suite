@@ -18,6 +18,18 @@ function take(target,key,list,limit=5) {
   if (list.length>limit) (target.truncated ??= {})[key]=list.length
 }
 
+// 只分类证据，不把一次失败归因于某段实现，不授予额外写权限。
+export function failureKind(task,last) {
+  if (/timeout|spawn|unavailable|runner-error|interrupted/.test(last.reason)) return 'execution'
+  if (last.changedAssertions?.length) return 'assertion-change'
+  if (last.missing.length) return 'missing-evidence'
+  if (last.regressions.length) return 'regression'
+  if (last.related.some(test=>task.added.some(a=>a.test===test && !a.passedRun))) return 'check-expectation'
+  if (last.related.length) return 'requirement'
+  if (last.assessment?.unexpected?.length) return 'unexpected'
+  if (last.assessment?.historical?.length) return 'history'
+}
+
 // 失败列表来自完整运行；静态文件位置和方法描述只帮助定位，不提供写权限。
 export function repairBrief(task, binding, config, assets, guidance) {
   const last=task.history.at(-1)
@@ -44,6 +56,8 @@ export function repairBrief(task, binding, config, assets, guidance) {
     take(result,'checks',task.checks)
     return {...result,next:'task_verify'}
   }
+  const kind=failureKind(task,last)
+  if (kind) result.failureKind=kind
   const a=task.assessment
   if (a) {
     result.assessment={requirements:a.requirements,protection:a.protection,health:a.health}
