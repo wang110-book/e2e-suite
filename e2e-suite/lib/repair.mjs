@@ -32,6 +32,7 @@ export function repairBrief(task, binding, config, assets, guidance) {
     result.reason=!config ? guidance?.reason || 'snapshot-unavailable' : changed?.length ? 'snapshot-changed' : 'verification-required'
     result.next=!config?'review':'task_verify'
     result.recovery=guidance?.recovery
+    if (task.pendingEdit?.edits && assets) result.interrupted=patchResults(task.pendingEdit,assets.hashes)
     take(result,'changedFiles',changed)
     return result
   }
@@ -80,9 +81,12 @@ export function repairBrief(task, binding, config, assets, guidance) {
     if (focus.length>5) (result.truncated ??= {}).focus=focus.length
     if (task.stalled) {
       const prior=task.history.findLast(h=>h.edit || h.changes?.charged)
-      if (prior) result.lastAttempt={runId:prior.runId,file:prior.edit?.file,reason:prior.edit?.reason}
+      if (prior) result.lastAttempt={runId:prior.runId,file:prior.edit?.file,
+        files:prior.edit?.edits?.map(e=>e.file),reason:prior.edit?.reason}
     }
   }
+  if (last.changes?.patches) result.patches=last.changes.patches
+  if (last.changes?.charged) result.externalRepair=true
   if (last.progress) {
     result.progress={status:last.progress.status}
     take(result.progress,'cleared',last.progress.cleared)
@@ -98,15 +102,36 @@ export function selectTarget(args,last,task) {
     refuse('ambiguous-target','请明确指定 '+key+'，不会从多个目标中推测。','select-target','task_repair',
       {field:key,choices:list.slice(0,8),total:list.length})
   }
-  return {...args,failure:choose('failure',last.related),file:choose('file',task.files)}
+  return {...args,failure:choose('failure',last.related),file:args.edits===undefined ? choose('file',task.files) : undefined}
+}
+
+export function patchInputs(args) {
+  if (args.edits===undefined) return
+  const list=args.edits
+  if (['file','before','after'].some(k=>args[k]!==undefined) || !Array.isArray(list) ||
+    list.length<2 || list.length>8 || list.some(p=>!p || typeof p.file!=='string' ||
+      typeof p.before!=='string' || typeof p.after!=='string' ||
+      Object.keys(p).some(k=>!['file','before','after'].includes(k))) ||
+    new Set(list.map(p=>p.file)).size!==list.length) {
+    refuse('invalid-batch','请单独使用 edits，提供 2 至 8 个不同文件的 file、before 和 after。',
+      'review-patch','task_repair')
+  }
+}
+
+export function patchResults(edit, hashes) {
+  return edit.edits.map(({file,before,after})=>({file,
+    status:hashes[file]===after?'applied':hashes[file]===before?'unchanged':'modified'}))
 }
 
 export function repairRequest(task,args) {
+  patchInputs(args)
   if (args.requestId===undefined) return
   const id=args.requestId
   if (typeof id!=='string' || !id.trim() || id.length>100 || /[\r\n\0]/.test(id)) throw Error('无效修复请求标识')
   const key=hash(id.trim())
-  const signature=hash(JSON.stringify([args.revision,args.failure??null,args.file??null,args.before,args.after,args.reason]))
+  const fields=[args.revision,args.failure??null,args.file??null,args.before,args.after,args.reason]
+  if (args.edits!==undefined) fields.push(args.edits.map(({file,before,after})=>[file,before,after]))
+  const signature=hash(JSON.stringify(fields))
   const pending=task.pendingEdit?.request
   const done=task.history.findLast(h=>h.edit?.request?.key===key)
   if (pending?.key===key || done) {

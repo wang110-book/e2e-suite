@@ -1,0 +1,119 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import {createHash} from 'node:crypto'
+import {git, hash, localFile} from './task-assets.mjs'
+import {projectDir, publish, runDetail, listRuns, sessionKey} from './project-store.mjs'
+import {methodWasCalled} from './method-evidence.mjs'
+
+const directory=(root,baseline)=>path.join(projectDir(root),'coverage',baseline.id)
+const revision=/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
+
+// 仅在干净的开工提交上追加通过过的用例。保持初始基线的失败集合与计数不变。
+export function rememberCoverage(root,baseline,head,run) {
+  if (!baseline || !revision.test(head) || run.scope!=='full' || !run.policy?.strict ||
+      run.pending || !run.passed?.length || !run.runId) return
+  const initial=new Set(baseline.cases)
+  const cases=[...new Set(run.passed.filter(n=>!initial.has(n)))].sort()
+  if (!cases.length) return
+  const dir=directory(root,baseline)
+  const file=head+'-'+hash(JSON.stringify(cases))+'.json'
+  if (fs.existsSync(path.join(dir,file))) return
+  if (git(root,'status','--porcelain=v1','-z','--untracked-files=all','--','.') ||
+      git(root,'rev-parse','--verify','HEAD').trim()!==head) return
+  try { publish(dir,file,{commit:head,runId:run.runId,cases}) }
+  catch (e) { if (!fs.existsSync(path.join(dir,file))) throw e }
+}
+
+// 任务完成时文件可能尚未提交。仅保存已执行、可唯一定位的用例和 Git 对象摘要。
+// 不把未提交的用例强加给同一提交上的其他分支。
+export function stageCoverage(root,task,assets,passed,runId) {
+  const dir=directory(root,{id:task.baselineId})
+  const required=new Set(task.checks.map(c=>c.test))
+  for (const name of task.protectedCases) required.delete(name)
+  if (!required.size) return
+  const paths=new Map()
+  for (const test of assets.tests) for (const name of test.names) {
+    if (required.has(name) && passed.has(name)) paths.set(name,paths.has(name)?null:test.file)
+  }
+  const files=new Map()
+  for (const [name,file] of paths) if (file) {
+    if (!files.has(file)) files.set(file,[])
+    files.get(file).push(name)
+  }
+  for (const [file,cases] of files) {
+    const raw=fs.readFileSync(localFile(root,file))
+    if (hash(raw)!==assets.hashes[file]) throw Error('测试文件在记录时发生变动')
+    const blob=bytes=>createHash(task.commit.length===64?'sha256':'sha1')
+      .update('blob '+bytes.length+'\0').update(bytes).digest('hex')
+    const blobs=[blob(raw)]
+    if (raw.includes('\r\n')) blobs.push(blob(Buffer.from(raw.toString('utf8').replaceAll('\r\n','\n'))))
+    const data={commit:task.commit,file,cases,blobs}
+    const name=task.commit+'-'+hash(JSON.stringify(data))+'.pending'
+    const dest=path.join(dir,name)
+    if (!fs.existsSync(dest)) {
+      try { publish(dir,name,{...data,runId}) }
+      catch(e) { if (!fs.existsSync(dest)) throw e }
+    }
+  }
+}
+
+// 仅继承当前提交的祖先，合并提交取并集。同目录切换到兄弟分支时不串用。
+export function inheritedCoverage(root,baseline,head) {
+  const dir=directory(root,baseline)
+  if (!fs.existsSync(dir)) return []
+  const files=fs.readdirSync(dir).filter(f=>f.endsWith('.json') || f.endsWith('.pending'))
+  if (!files.length) return []
+  if (!revision.test(head) || !revision.test(baseline.commit)) throw Error('无法核对提交')
+  const lineage=new Set([head,baseline.commit])
+  if (head!==baseline.commit && files.some(f=>!lineage.has(f.split('-')[0]))) {
+    for (const id of git(root,'--no-replace-objects','rev-list',head,'^'+baseline.commit).trim().split('\n')) {
+      lineage.add(id.trim())
+    }
+  }
+  const names=new Set(), pending=[]
+  for (const file of files) {
+    const commit=file.split('-')[0]
+    if (!revision.test(commit)) throw Error('跨轮用例记录名称异常')
+    if (!lineage.has(commit)) continue
+    if (file.endsWith('.pending')) {
+      if (head!==commit) pending.push(file)
+      continue
+    }
+    const data=JSON.parse(fs.readFileSync(path.join(dir,file),'utf8'))
+    if (data.commit!==commit || !Array.isArray(data.cases) || !data.cases.every(n=>typeof n==='string') ||
+        file!==commit+'-'+hash(JSON.stringify(data.cases))+'.json') throw Error('跨轮用例记录异常')
+    for (const name of data.cases) names.add(name)
+  }
+  // 已由干净开工记录覆盖的用例无需再查 Git。检索整个区间以捕获先提交后删测。
+  for (const record of pending) {
+    const {runId,...data}=JSON.parse(fs.readFileSync(path.join(dir,record),'utf8'))
+    const {commit,file,cases,blobs}=data
+    if (record!==commit+'-'+hash(JSON.stringify(data))+'.pending' || !revision.test(commit) ||
+        typeof file!=='string' || !Array.isArray(cases) || !Array.isArray(blobs)) throw Error('跨轮候选异常')
+    if (cases.every(n=>names.has(n))) continue
+    const objects=new Set(git(root,'--no-replace-objects','--literal-pathspecs','rev-list',
+      '--objects','--no-object-names',head,'^'+commit,'--',file).trim().split(/\r?\n/))
+    if (blobs.some(id=>objects.has(id))) for (const name of cases) names.add(name)
+  }
+  return [...names]
+}
+
+// 复用仅用于同一份已完成的运行记录。不能用收据声称重新执行或代替新验收。
+export function matchingRun(root,session,task,id,baseline,config,current) {
+  const last=task.history.at(-1)
+  if (!session || task.state!=='verified' || last?.runId!==id || !last.inputsCovered || last.sourceDigest!==current.files ||
+      task.snapshot.files!==current.files || !baseline || task.assessment?.runId!==id) return false
+  try {
+    const latest=listRuns(root,{limit:1})
+    if (latest.unreadable || latest.items[0]?.id!==id) return false
+    const run=runDetail(root,id)
+    if (run.session!==sessionKey(session) || run.taskId!==task.id || run.commit!==current.head ||
+        run.protection?.id!==baseline.id || run.runner!==task.runner || run.scope!=='full' ||
+        run.policy?.revision!==config.revision || !run.policy.strict || run.decision!=='pass' ||
+        run.testResult!=='passed' || run.pending || run.failing?.length || !run.passed?.length) return false
+    const passed=new Set(run.passed)
+    return [...task.protectedCases,...inheritedCoverage(root,baseline,current.head),
+      ...task.checks.map(c=>c.test)].every(name=>passed.has(name)) &&
+      task.methods.every(m=>(!m.cleanup || passed.has(m.cleanup)) && methodWasCalled(run.methodEvidence,m))
+  } catch { return false }
+}

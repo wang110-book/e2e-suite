@@ -122,10 +122,16 @@ export function handoffInventory(root, initial, paths) {
   return indexFiles(root,[...new Set([...Object.keys(initial), ...paths])],undefined,true)
 }
 
+export const taskEntries=['package.json','pytest.ini','pyproject.toml','setup.cfg','tox.ini']
+
 export function inventory(root, graph) {
   const files = git(root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '.')
-    .split('\0').filter(indexed)
-  return indexFiles(root, files, graph)
+    .split('\0').filter(Boolean)
+  const sources=files.filter(indexed)
+  const assets=indexFiles(root,sources,graph)
+  // 复用旧证据前，旧运行与本次核对均不得存在未纳入快照的 Git 输入。
+  assets.inputsCovered=files.length===sources.length+files.filter(f=>taskEntries.includes(f)).length
+  return assets
 }
 
 function indexFiles(root, files, graph, testsOnly=false) {

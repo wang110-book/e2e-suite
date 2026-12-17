@@ -60,11 +60,13 @@ export const projectTools = [
   tool('task_correct_test', 'L3 仅纠正本任务尚未通过的生成用例。decode 指定重复编码的参数位置，例如 ["/args/0"]。保持断言和预期不变，自动严格复验。',
     { ...taskRef, file: text, decode: strings, reason: text, ...exampleTypes },
     ['binding', 'id', 'revision', 'file', 'decode', 'reason']),
-  tool('task_verify', '严格运行完整测试。成功后可直接报告三项结论及 runId。duplicate 表示旧操作回执，本次未执行。',
-    { ...taskRef, requestId:{type:'string',minLength:1,maxLength:100,description:'可选。仅重发同一请求时复用，新复验用新值。'} }, ['binding', 'id', 'revision']),
-  tool('task_repair', '仅 repairable。单个关联失败或唯一授权文件可分别省略 failure 或 file。单处唯一替换，自动完整复验。重发复用 requestId。',
-    { ...taskRef, failure: text, file: text, before: text, after: text, reason: text, requestId:{type:'string',minLength:1,maxLength:100} },
-    ['binding', 'id', 'revision', 'before', 'after', 'reason']),
+  tool('task_verify', '完整验收。view=repair 时可省略唯一未完成任务的 id 和 revision。reuseRunId 仅核对上次通过证据，失效则重跑。duplicate 是旧回执。',
+    { ...taskRef, reuseRunId:text, requestId:{type:'string',minLength:1,maxLength:100,description:'可选。仅重发同一请求时复用，新复验用新值。'} }, ['binding']),
+  tool('task_repair', '仅 repairable。单个关联失败或唯一授权文件可分别省略 failure 或 file。多文件用 edits 替代 file/before/after，每文件一处，统一完整复验。重发复用 requestId。',
+    { ...taskRef, failure: text, file: text, before: text, after: text, reason: text,
+      edits:{type:'array',minItems:2,maxItems:8,items:object({file:text,before:text,after:text},['file','before','after'])},
+      requestId:{type:'string',minLength:1,maxLength:100} },
+    ['binding', 'id', 'revision', 'reason']),
   { ...tool('project_overview', '取得工作区 binding、能力和最近结论。同一工作区复用 binding。设置来源和历史用 full。', { binding, ifNoneMatch }, [], true),
     _meta: { ui: { resourceUri, surface: 'project', visibility: ['model', 'app'] } } },
   tool('settings_get', '只读配置、版本号、作用域和近期变更。', { binding }, ['binding'], true),
@@ -147,7 +149,11 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
         'review-fields', name, { allowed: Object.keys(schema.properties) })
       throw Error('只能使用宿主提供的工作区绑定与声明的字段')
     }
-    const required = name==='task_get' && args.view!=='repair' ? ['id'] : schema.required
+    const autoVerify=name==='task_verify' && args.view==='repair' && args.id===undefined &&
+      args.revision===undefined && args.requestId===undefined && args.reuseRunId===undefined
+    const required = name==='task_get' && args.view!=='repair' ? ['id']
+      : name==='task_verify' && !autoVerify ? ['binding','id','revision']
+      : name==='task_repair' && args.edits===undefined ? [...schema.required,'before','after'] : schema.required
     const missing = required.find(k => args[k] === undefined)
     if (missing && name.startsWith('task_')) refuse('missing-field', '缺少参数 ' + missing,
       'review-fields', name, { required })

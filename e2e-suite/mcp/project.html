@@ -368,7 +368,8 @@
       if (delta?.outside?.length) d.append(stat('范围外变更，请核对',delta.outside.join('、')))
       if (delta?.testFiles?.length) d.append(stat('外部测试变更',delta.testFiles.join('、')))
       if (item.budget) d.append(stat('当时修复预算',item.budget.used+' / '+item.budget.limit))
-      if (item.edit) d.append(stat(item.edit.file,item.edit.reason))
+      if (item.edit) d.append(stat(item.edit.edits?'批量修复 · '+item.edit.edits.length+' 个文件':item.edit.file,item.edit.reason))
+      for (const p of delta?.patches||[]) d.append(stat(p.file,({applied:'已应用',unchanged:'原文未变',modified:'内容另有变化'})[p.status]))
       if (item.progress) {
         d.append(stat('与上轮失败对比',({improved:'失败减少',unchanged:'未改善',incomplete:'证据不足',
           'new-failures':'出现新的关联失败'})[item.progress.status]))

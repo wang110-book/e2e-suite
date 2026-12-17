@@ -10,8 +10,9 @@ import { assetPage, compactTask, conditional, relatedAssets } from './compact.mj
 import { checkExample, decodedExample } from './example-input.mjs'
 import { methodTargets, methodWasCalled } from './method-evidence.mjs'
 import { measure } from './task-cost.mjs'
-import { progress, repairBrief, repairRequest, selectTarget } from './repair.mjs'
-import { handoffStatus, handoffInventory } from './task-assets.mjs'
+import { progress, repairBrief, repairRequest, selectTarget, patchResults } from './repair.mjs'
+import { handoffStatus, handoffInventory, taskEntries } from './task-assets.mjs'
+import { rememberCoverage, matchingRun, stageCoverage } from './continuity.mjs'
 
 function required(text, max = 300) {
   if (typeof text !== 'string' || !text.trim() || text.length > max || /[\r\n\0]/.test(text)) throw Error('请填写有效的单行任务字段')
@@ -52,7 +53,7 @@ export function recentTask(root, session) {
   return null
 }
 
-function resumable(root,session) {
+export function resumable(root,session) {
   if (!session) throw Error('无稳定会话标识，请显式提供任务 id')
   const folder=dir(root), matches=[]
   if (!fs.existsSync(folder)) return {matches}
@@ -121,7 +122,7 @@ function lookupMethod(root, method) {
 }
 
 function snapshot(root, assets, readHead) {
-  const entry = ['package.json', 'pytest.ini', 'pyproject.toml', 'setup.cfg', 'tox.ini'].map(file => {
+  const entry = taskEntries.map(file => {
     const p = path.join(root, file)
     return fs.existsSync(p) ? hash(fs.readFileSync(p)) : null
   })
@@ -205,6 +206,7 @@ function start(root, session, args) {
     }
   }
   if (JSON.stringify(before) !== JSON.stringify(snapshot(root, inventory(root)))) throw Error('采集期间项目变化，请重新核对')
+  rememberCoverage(root,baseline,before.head,initialRun)
   const existing = initialRun.failing || []
   const protectedCases = [...new Set([...(baseline?.cases || []), ...(initialRun.passed || [])])].filter(n => !existing.includes(n))
   const runner = baseline?.runner || initialRun.runner
@@ -323,7 +325,8 @@ function changeBatch(task, current, edit, correction, limit) {
   }
   const changed = changedFiles(task, current)
   const tests = new Set([...previous.tests, ...current.tests])
-  const external = changed.filter(f => !(f === edit?.file && current.hashes[f] === edit.after) &&
+  const patches=edit?.edits ?? (edit ? [edit] : [])
+  const external = changed.filter(f => !patches.some(p=>f===p.file && current.hashes[f]===p.after) &&
     f !== correction?.file && !task.added.some(t => t.file === f && t.digest === current.hashes[f]))
   const implementation = external.filter(f => task.files.includes(f))
   const outside = external.filter(f => !task.files.includes(f) && !tests.has(f))
@@ -341,12 +344,26 @@ function changeBatch(task, current, edit, correction, limit) {
   return { kind, implementation, outside, testFiles, charged: kind === 'external-repair' }
 }
 
+function verifiedReceipt(root,session,task,args,baseline) {
+  if (typeof args.reuseRunId!=='string' || !/^\d{13}-[a-f0-9-]{36}$/.test(args.reuseRunId) ||
+      args.requestId!==undefined) throw Error('请单独提供有效的 reuseRunId，不与 requestId 混用')
+  if (task.state!=='verified' || task.history.at(-1)?.runId!==args.reuseRunId) return
+  const assets=taskInventory(root,task)
+  if (!assets.inputsCovered) return
+  const current=inspect(root,task,assets)
+  if (!matchingRun(root,session,task,args.reuseRunId,baseline,policy(root,session,baseline),current)) return
+  if (readTask(root,task.id).revision!==task.revision) return
+  return {id:task.id,revision:task.revision,runId:args.reuseRunId,duplicate:true,executed:false,
+    message:'已核对上次完整通过的证据。本次未运行，若需新验收请省略 reuseRunId。'}
+}
+
 function verify(root, session, task, {edit, correction, requestHash, stopKey, brief} = {}) {
   const assets = taskInventory(root, task)
   const before = inspect(root, task, assets)
   const current = policy(root, session, protectionFor(root))
   const limit = Math.min(task.limit, current.limit)
   const changes = changeBatch(task, before, edit, correction, limit)
+  if (edit?.edits) changes.patches=patchResults(edit,before.hashes)
   const restricted = task.bootstrap?.status === 'unprotected'
   const result = runGate(root, { taskId: task.id, baselineId: task.baselineId, bootstrap: restricted, session, force: true, full: true,
     methods: methodTargets(root, assets, task.methods) })
@@ -403,6 +420,7 @@ function verify(root, session, task, {edit, correction, requestHash, stopKey, br
     progress:previous?.length || edit || changes.charged ? progress(previous,related,valid,missing) : undefined,
     total:result.evidence?.total, skipped:result.evidence?.skipped,
     sourceDigest:before.files,
+    ...(assets.inputsCovered && afterAssets.inputsCovered ? {inputsCovered:true} : {}),
     ...(task.history.at(-1)?.sourceDigest === before.files ? {sameSourceAs:task.history.at(-1).runId} : {}),
     ...(requestHash ? {requestHash, inputRevision:task.revision} : {}),
     ...(stopKey ? {stopKey,stopRevision:task.revision+1} : {}),
@@ -438,6 +456,13 @@ function verify(root, session, task, {edit, correction, requestHash, stopKey, br
       }
     }
   } else task.reason = 'incomplete'
+  if (task.state==='verified' || task.state==='completed-with-history') {
+    try { stageCoverage(root,task,afterAssets,passed,result.runId) }
+    catch {
+      task.state='pending'
+      task.reason='coverage-record-unavailable'
+    }
+  }
   const saved=save(root, task, brief ? undefined : afterAssets, current.level)
   if (!brief) return saved
   return repairBrief(saved,brief.binding,current,afterAssets,{changedFiles:changedFiles(task,after)})
@@ -541,23 +566,30 @@ function repair(root, session, task, args, assets, current, request) {
   if (task.state==='repairable' && last?.related.length) args=selectTarget(args,last,task)
   if (task.state !== 'repairable' || !last?.related.includes(args.failure)) refuse('unrelated-failure',
     '没有可自动修复的关联失败。请核对任务状态，勿改动无关模块。', 'review-failures', 'task_get', {}, false)
-  if (!task.files.includes(args.file) || task.frozen[args.file]) refuse('out-of-scope',
+  const patches=args.edits ?? [args]
+  if (patches.some(p=>!task.files.includes(p.file) || task.frozen[p.file])) refuse('out-of-scope',
     '超出任务修复范围。请保留原文件并核对允许修复的实现文件。', 'review-scope', 'task_get', {}, false)
   if (task.snapshot.files !== current.files) refuse('snapshot-changed', '运行后源码已变化，请先重新验证。调用 task_verify 后重新检查关联失败和剩余预算。',
     'verify-first', 'task_verify', { changedFiles: changedFiles(task, current) })
-  const target = localFile(root, args.file)
-  const source = fs.readFileSync(target, 'utf8')
-  const { before, after } = args
-  if (typeof before !== 'string' || !before.trim() || typeof after !== 'string' || before === after ||
-      before.length > 8192 || after.length > 8192 || source.indexOf(before) < 0 || source.indexOf(before) !== source.lastIndexOf(before)) {
-    refuse('invalid-patch','补丁需要唯一匹配的原文和不同的替换内容，最多各 8192 字',
-      'review-patch','task_repair',{file:args.file})
-  }
-  if (hash(source) !== assets.hashes[args.file]) throw Error('仅支持未发生变化的 UTF-8 源文件')
-  const next = source.replace(before, () => after)
-  const edit = { failure: args.failure, file: args.file, before: hash(source), after: hash(next), reason: required(args.reason) }
+  // 整批预检后才登记预算；原文和替换后的源码不写入历史。
+  const targetHashes={...current.hashes}
+  const writes=patches.map(({file,before,after})=>{
+    const source=fs.readFileSync(localFile(root,file),'utf8')
+    if (typeof before !== 'string' || !before.trim() || typeof after !== 'string' || before === after ||
+        before.length > 8192 || after.length > 8192 || source.indexOf(before)<0 || source.indexOf(before)!==source.lastIndexOf(before)) {
+      refuse('invalid-patch','补丁需要唯一匹配的原文和不同的替换内容，最多各 8192 字',
+        'review-patch','task_repair',{file})
+    }
+    const digest=hash(source)
+    if (digest!==assets.hashes[file]) throw Error('仅支持未发生变化的 UTF-8 源文件')
+    const next=source.replace(before,()=>after)
+    targetHashes[file]=hash(next)
+    return {next,change:{file,before:digest,after:targetHashes[file]}}
+  })
+  const edit={failure:args.failure,reason:required(args.reason),
+    ...(args.edits ? {edits:writes.map(w=>w.change)} : writes[0].change)}
   if (request) edit.request=request
-  const targetDigest=hash(JSON.stringify({...current.hashes,[args.file]:edit.after}))
+  const targetDigest=hash(JSON.stringify(targetHashes))
   // 仅识别同一轮连续失败。已经通过或证据中断后，不沿用旧结论拒绝新的补丁。
   let prior
   for (let i=task.history.length-1; i>=0; i--) {
@@ -577,7 +609,7 @@ function repair(root, session, task, args, assets, current, request) {
   fs.writeFileSync(marker,'',{flag:'wx',mode:0o600})
   try {
     save(root, task)
-    replaceFile(root, args.file, edit.before, next)
+    for (const {change,next} of writes) replaceFile(root,change.file,change.before,next)
     delete task.pendingEdit
     delete task.writer
     return verify(root, session, task, {edit,brief:args.view==='repair'?args:null})
@@ -602,7 +634,9 @@ export function callTask(root, session, name, args, stopKey) {
   if (name === 'task_start') return start(root, session, args)
   const brief=args.view==='repair'?args:null
   let task, readHead, readStatus
-  if (name==='task_get' && brief && args.id===undefined) {
+  const autoVerify=name==='task_verify' && brief && args.id===undefined && args.revision===undefined &&
+    args.requestId===undefined && args.reuseRunId===undefined
+  if ((name==='task_get' && brief && args.id===undefined) || autoVerify) {
     // 只在本次只读续接内复用刚解析的提交，写入和验收仍独立检查。
     const {matches,head,status}=resumable(root,session)
     readStatus=status
@@ -610,6 +644,7 @@ export function callTask(root, session, name, args, stopKey) {
     if (matches.length!==1) return {binding:args.binding,next:matches.length?'select-task':'no-open-task',
       candidates:matches.slice(0,5).map(({id,title,state,revision})=>({id,title,state,revision})),more:matches.length>5}
     task=matches[0]
+    if (autoVerify) args={...args,id:task.id,revision:task.revision}
   } else task = name === 'task_assets' && args.id === undefined ? null : readTask(root, args.id)
   if (task && task.owner !== sessionKey(session)) throw Error('当前会话无法操作该任务')
   if (name === 'task_assets') {
@@ -662,6 +697,7 @@ export function callTask(root, session, name, args, stopKey) {
     return conditional(compact, args, scope)
   }
   // 只确认同一次已完成请求。回执不含通过状态，不能当作当前工作区的验证。
+  if (name==='task_verify' && args.reuseRunId!==undefined && args.requestId!==undefined) throw Error('reuseRunId 不与 requestId 混用')
   const requestHash = name === 'task_verify' && args.requestId !== undefined ? hash(required(args.requestId,100)) : null
   if (requestHash) {
     const last = task.history.at(-1)
@@ -687,6 +723,10 @@ export function callTask(root, session, name, args, stopKey) {
   if (name === 'task_characterize') return characterize(root, session, task)
   if (restricted && name !== 'task_verify') refuse('characterization-required',
     '无修改前保护，先在原实现上新增测试并调用 task_characterize', 'characterize-first', 'task_characterize')
+  if (name==='task_verify' && args.reuseRunId!==undefined) {
+    const receipt=verifiedReceipt(root,session,task,args,baseline)
+    if (receipt) return receipt
+  }
   if (task.pendingCorrection) {
     if (name !== 'task_verify') throw Error('纠错尚未完成，先调用 task_verify 核对')
     return finishCorrection(root, session, task, requestHash, brief)

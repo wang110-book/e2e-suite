@@ -23,6 +23,7 @@ import { observeMethods } from './method-evidence.mjs'
 import { nodeTargets } from './feedback.mjs'
 import { inspectDelivery, deliveryResult } from './delivery.mjs'
 import { count, measure } from './task-cost.mjs'
+import { inheritedCoverage } from './continuity.mjs'
 import { appendRun, hostSession, projectIdentity, settingsFor, protectionFor, publishProtection, capabilities as available,
   recordRecoveries, resetProtection, listRuns } from './project-store.mjs'
 import fs from 'node:fs'
@@ -808,12 +809,18 @@ function evaluateGate(projectRoot, context) {
     return R('pass', names.length ? 'prepared-failures' : 'green', { runner: plan.runner, failing: names,
       messages: ['已建立修改前基线，记录 ' + cases.length + ' 项，失败 ' + names.length + ' 项。'] })
   }
+  let inherited=[]
+  if (protection) {
+    try { inherited=inheritedCoverage(projectRoot,protection,context.commit) }
+    catch { return R('unevaluated','coverage-unavailable',{messages:['无法核对跨轮保护记录，请检查提交历史和本地记录。']}) }
+  }
   function coverageProblem(attempted) {
     if (!protection && !bootstrap) return null
     const passed = passedNames(plan.runner, attempted.out)
     const seen = new Set([...passed, ...attempted.names])
     const selectedFiles = selection && new Set(selection.args.slice(plan.test.args.length))
-    const required = bootstrap ? [] : !selection ? protection.cases : protection.cases.filter(name => selectedFiles.has(name.split('::')[0]))
+    const all=bootstrap ? [] : [...new Set([...protection.cases,...inherited])]
+    const required=!selection ? all : all.filter(name=>selectedFiles.has(name.split('::')[0]))
     const missingCases = required.filter(name => !seen.has(name))
     if (missingCases.length || evidence.total == null || (protection && !selection && evidence.total - evidence.skipped < protection.total - protection.skipped)) {
       return R('unevaluated', 'coverage-reduced', { runner: plan.runner, missingCases, failing: attempted.names,

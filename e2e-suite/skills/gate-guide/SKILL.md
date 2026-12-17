@@ -16,8 +16,8 @@ description: 测试门禁和任务验收。当用户要求开发功能并保护�
 ## 在当前会话完成开发任务
 
 - 修复中给 task_verify、task_repair 传 `view: "repair"`。已有最新结果直接用 binding、id、revision 和 next 继续。交接缺少上下文时才用同一视图读 task_get。单根、稳定会话、当前提交只有一个未完成任务时，可同时省去 binding 和 id。多任务按业务目标选择 id。focus 是关联失败与缺失证据，候选路径不能证明故障原因。
-- next 为 task_repair 且原因明确时，提交 before、after、reason 及以上三个标识。仅 requireFailure 或 requireFile 为 true 时需明确 failure 或 file。多目标、出现回归或未改善时先核对范围和上次尝试，不能照搬失败补丁。补丁自动全量复验，返回的 progress 说明失败变化。网络重发复用原 requestId，duplicate 只是旧收据。
-- 已编辑源码或新增测试时先 task_verify。冻结测试被改动或提示 stop-writing 时停止写入，不通过外部编辑绕开限制。需要更多测试、方法或历史时按 id 读取 full。
+- next 为 task_repair 且原因明确时，使用 binding、id、revision、reason。单文件传 before、after，多文件联动用 edits 数组，每项含 file、before、after。每批 2 至 8 个不同授权文件，自动完整复验一次。按 requireFailure 指定关联失败，单文件按 requireFile 指定文件。出现回归或未改善先核对范围，勿重复失败补丁。
+- 已连续编辑源码或新增测试时一次 task_verify。已知 binding 且本会话只有一个未完成任务时，view=repair 可同时省去 id 和 revision。多候选按业务选择，勿猜测。遇到 interrupted 先检查各文件再复验，禁止重放整批或覆盖现场。冻结测试被改动或提示 stop-writing 时停止自动写入。
 - next 为 wait 时已有进程在修复。等它结束后读最新任务，避免并发写入或立即重复复验。若进程退出后仍为 pending 且提示 task_verify，直接恢复验证。
 
 - 查看总览的 deliveryMode。自适应模式下，已建基线的单个 Node 实现改动应在独立文件直接引用并验证该实现。允许宿主 Stop 自动全量检查，缺少 Stop 时可用 project_run 的 delivery。已登记任务、共享模块、复杂改动、需要方法调用证据或明确业务验收时仍用完整任务流程。项目检查通过仅证明本次测试和补测检查通过。
@@ -28,7 +28,7 @@ description: 测试门禁和任务验收。当用户要求开发功能并保护�
 - 冻结文件变化时先查看 recovery.change 的 kind、missing、added 和 truncated。它们仅描述文本与静态名称差异，不能证明旧断言等价。不要自动还原或覆盖用户改动；新增用例应写入独立文件。
 
 - 同一工作区复用 binding。读过实现、已知目标文件和验收条件时直接 task_start，使用返回的 relatedAssets 和 guidance。只在信息不足时查 task_assets。现有方法用文件#符号；授权文件内新方法显式填 planned: true。原测试均冻结，手写补测也须独立文件。
-- MCP 默认只返回摘要。truncated 表示还有未展示内容，完整记录加 view: "full"。资产用 page.next 翻页。条件读取可传上次 etag 到 ifNoneMatch，unchanged 只表示读取结果未变。task_verify 成功可直接报告三项结论和 runId，不要例行再读 task_get。重发同一个验收请求才复用 requestId，duplicate 是旧收据，不能用它声明当前已通过。
+- MCP 默认只返回摘要。truncated 表示还有未展示内容，完整记录加 view: "full"。资产用 page.next 翻页。条件读取可传上次 etag 到 ifNoneMatch，unchanged 只表示读取结果未变。task_verify 成功可直接报告三项结论和 runId，不要例行再读 task_get。原样重发才复用 requestId。仅核对已完成任务的历史证据时可传 reuseRunId 和明确的任务版本，证据失效会重跑。duplicate 是旧收据，不能代替新验收。
 - 若 focus 中有 generated 且从未通过，检查有无重复编码。需要核对时按 id 读 full 的 added 和 history。
 - 补测前检查 guidance.canBackfill，从 recommendations 选对应需求的 test 和 file，从 methodIds 选语义匹配的完整 文件#符号。不要猜测或自动替换业务条件。建议失效时用 task_get 更新，或带 id 调用 task_assets。
 - 工具拒绝时看 structuredContent.recovery 和 message。按提示先调整参数、读取最新任务或复验，勿重复原请求。retryable 为 false 时停止该自动操作。发现冻结文件变化时保留现场，禁止自动覆盖、重置或删除用户修改。
