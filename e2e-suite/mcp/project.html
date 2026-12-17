@@ -312,13 +312,21 @@
       'missing-evidence':'缺少用例执行证据','unrelated-failures':'仍有历史失败，完整入口未通过',
       'unexpected-failures':'出现基线外失败，需核对','characterization-required':'没有历史用例，请在改动实现前新增特征测试。',
       'characterization-overlap':'特征测试与需求用例重名，请分别命名。','characterization-incomplete':'特征验证不足，未建立保护。',
-      'manual-repair':'请检查失败原因，当前不能自动修复','repair-in-progress':'修复待核实，请先完整复验',
+      'manual-repair':'请检查失败原因，当前不能自动修复','repair-in-progress':'正在修复或等待恢复。请先刷新，确认进程已退出后再完整复验。',
       'backfill-in-progress':'补测待核实，请先完整复验',
       'correction-in-progress':'测试纠错待核实，请先完整复验','correction-not-applied':'测试纠错未写入，请检查原文件',
       'all-verified':'需求与原有用例均已通过','awaiting-verification':'需要完整复验','task-failures':'本轮有关联失败'}
     const card = el('article')
     card.append(el('small',states[task.state]+' · '+when(task.updated)),el('h2',task.title),el('p',reasons[task.reason]||task.reason))
     view.replaceChildren(card)
+    const latest=task.history?.at(-1)
+    if (task.reason==='repair-in-progress') {
+      view.append(el('small','以下为上次记录，当前补丁尚未完成验收。'))
+    } else if (latest?.progress && latest.runId===task.assessment?.runId) {
+      const change=latest.progress
+      view.append(stat('最近一次复验',change.status==='incomplete'?'证据不足，暂无法比较':
+        '恢复 '+change.cleared.length+' 项 · 新增关联失败 '+change.introduced.length+' 项'))
+    }
     if (task.bootstrap) view.append(stat('初始用例 0 项', task.bootstrap.status==='characterized'?'原实现特征已验证':'受限任务 · 缺少历史保护'))
     const a = task.assessment
     if (a) {

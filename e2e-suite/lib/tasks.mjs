@@ -11,6 +11,7 @@ import { checkExample, decodedExample } from './example-input.mjs'
 import { methodTargets, methodWasCalled } from './method-evidence.mjs'
 import { measure } from './task-cost.mjs'
 import { progress, repairBrief, repairRequest, selectTarget } from './repair.mjs'
+import { handoffStatus, handoffInventory } from './task-assets.mjs'
 
 function required(text, max = 300) {
   if (typeof text !== 'string' || !text.trim() || text.length > max || /[\r\n\0]/.test(text)) throw Error('请填写有效的单行任务字段')
@@ -32,7 +33,7 @@ function readTask(root, id) {
 
 const used = task => task.attempts + (task.externalAttempts || 0)
 function report(task) {
-  const { initial, frozen, snapshot, owner, pendingCorrection, ...view } = task
+  const { initial, frozen, snapshot, owner, pendingCorrection, writer, ...view } = task
   if (task.bootstrap) {
     const { source, ...summary } = task.bootstrap
     view.bootstrap = { ...summary, initialDigest: source.files }
@@ -55,7 +56,8 @@ function resumable(root,session) {
   if (!session) throw Error('无稳定会话标识，请显式提供任务 id')
   const folder=dir(root), matches=[]
   if (!fs.existsSync(folder)) return {matches}
-  const head=git(root,'rev-parse','--verify','HEAD').trim()
+  const status=handoffStatus(root)
+  const head=status?.head ?? git(root,'rev-parse','--verify','HEAD').trim()
   const owner=sessionKey(session)
   for (const id of fs.readdirSync(folder).filter(i=>/^\d{13}-[0-9a-f-]{36}$/.test(i)).sort().reverse()) {
     const task=readTask(root,id)
@@ -64,7 +66,7 @@ function resumable(root,session) {
       if (matches.length===6) break
     }
   }
-  return {matches,head}
+  return {matches,head,status}
 }
 
 function save(root, task, assets, level = task.level) {
@@ -226,7 +228,15 @@ function blockFrozen(file, change) {
     'review-protected-file', 'task_get', { file, change }, false)
 }
 
-function taskInventory(root, task) {
+function taskInventory(root, task, status) {
+  if (status?.head===task.commit && task.state==='repairable') {
+    try {
+      const first=JSON.parse(fs.readFileSync(path.join(dir(root),task.id,version(1)),'utf8'))
+      if (first.id===task.id && first.commit===task.commit && first.snapshot.hashes) {
+        return handoffInventory(root, first.snapshot.hashes, status.paths)
+      }
+    } catch { /* 旧记录或复杂文件变化时使用完整索引 */ }
+  }
   try { return inventory(root) }
   catch (e) {
     // Git 仍会列出工作树中已删除的跟踪文件，此时索引可能在 inspect 前中断。
@@ -562,19 +572,40 @@ function repair(root, session, task, args, assets, current, request) {
   task.state = 'pending'
   task.reason = 'repair-in-progress'
   task.pendingEdit = edit
-  save(root, task)
-  replaceFile(root, args.file, edit.before, next)
-  delete task.pendingEdit
-  return verify(root, session, task, {edit,brief:args.view==='repair'?args:null})
+  const writer=task.writer={id:randomUUID(),pid:process.pid}
+  const marker=writerPath(root,task)
+  fs.writeFileSync(marker,'',{flag:'wx',mode:0o600})
+  try {
+    save(root, task)
+    replaceFile(root, args.file, edit.before, next)
+    delete task.pendingEdit
+    delete task.writer
+    return verify(root, session, task, {edit,brief:args.view==='repair'?args:null})
+  } finally {
+    try { fs.unlinkSync(marker) } catch { /* 已完成版本不再引用标记 */ }
+  }
+}
+
+function writerPath(root,task) {
+  const {id,pid}=task.writer
+  if (!/^[0-9a-f-]{36}$/.test(id) || !Number.isSafeInteger(pid) || pid<=0) throw Error('无效修复进程记录')
+  return path.join(dir(root),task.id,id+'.writing')
+}
+
+function writing(root,task) {
+  if (!task.pendingEdit || !task.writer || !fs.existsSync(writerPath(root,task))) return false
+  try { process.kill(task.writer.pid,0); return true }
+  catch(e) { return e.code!=='ESRCH' }
 }
 
 export function callTask(root, session, name, args, stopKey) {
   if (name === 'task_start') return start(root, session, args)
   const brief=args.view==='repair'?args:null
-  let task, readHead
+  let task, readHead, readStatus
   if (name==='task_get' && brief && args.id===undefined) {
     // 只在本次只读续接内复用刚解析的提交，写入和验收仍独立检查。
-    const {matches,head}=resumable(root,session)
+    const {matches,head,status}=resumable(root,session)
+    readStatus=status
     readHead=head
     if (matches.length!==1) return {binding:args.binding,next:matches.length?'select-task':'no-open-task',
       candidates:matches.slice(0,5).map(({id,title,state,revision})=>({id,title,state,revision})),more:matches.length>5}
@@ -599,12 +630,15 @@ export function callTask(root, session, name, args, stopKey) {
     const scope = {binding:args.binding,owner:task.owner}
     if (brief) {
       try {
+        if (writing(root,task)) return {binding:args.binding,id:task.id,revision:task.revision,
+          state:'pending',reason:'repair-in-progress',next:'wait'}
         const baseline=protectionFor(root)
         if ((baseline?.id ?? null)!==task.baselineId) {
           return repairBrief(report(task),args.binding,null,null,{reason:'baseline-changed'})
         }
-        const assets=taskInventory(root,task)
-        const current=inspect(root,task,assets,readHead)
+        if (args.id!==undefined && task.state==='repairable') readStatus=handoffStatus(root)
+        const assets=taskInventory(root,task,readStatus)
+        const current=inspect(root,task,assets,readHead ?? readStatus?.head)
         const config=policy(root,session,baseline)
         if (current.files!==task.snapshot.files && !task.snapshot.hashes) {
           return repairBrief(report(task),args.binding,null,null,{reason:'snapshot-changed'})
@@ -640,6 +674,10 @@ export function callTask(root, session, name, args, stopKey) {
     }
   }
   const request=name==='task_repair'?repairRequest(task,args):null
+  if (writing(root,task)) {
+    if (request?.receipt) return {...request.receipt,next:'wait',message:'修复尚在执行，请等待后读取最新任务。'}
+    refuse('repair-in-progress','修复仍在执行，暂勿重复写入或复验。','wait','task_get',{id:task.id})
+  }
   if (request?.receipt) return request.receipt
   if (task.revision !== args.revision) refuse('stale-revision', '任务已变化，请重新读取 task_get 并核对最新结果，勿直接重放写入。',
     'refresh-task', 'task_get', { id: task.id })
@@ -665,6 +703,7 @@ export function callTask(root, session, name, args, stopKey) {
   if (task.pendingEdit && name !== 'task_verify') throw Error('上次修复尚未完成，请先重新验证')
   if (name === 'task_verify') {
     const edit = task.pendingEdit
+    delete task.writer
     delete task.pendingEdit
     return verify(root, session, task, {edit, requestHash, stopKey, brief})
   }

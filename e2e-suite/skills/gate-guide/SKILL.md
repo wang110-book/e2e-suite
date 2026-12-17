@@ -18,6 +18,7 @@ description: 测试门禁和任务验收。当用户要求开发功能并保护�
 - 修复中给 task_verify、task_repair 传 `view: "repair"`。已有最新结果直接用 binding、id、revision 和 next 继续。交接缺少上下文时才用同一视图读 task_get。单根、稳定会话、当前提交只有一个未完成任务时，可同时省去 binding 和 id。多任务按业务目标选择 id。focus 是关联失败与缺失证据，候选路径不能证明故障原因。
 - next 为 task_repair 且原因明确时，提交 before、after、reason 及以上三个标识。仅 requireFailure 或 requireFile 为 true 时需明确 failure 或 file。多目标、出现回归或未改善时先核对范围和上次尝试，不能照搬失败补丁。补丁自动全量复验，返回的 progress 说明失败变化。网络重发复用原 requestId，duplicate 只是旧收据。
 - 已编辑源码或新增测试时先 task_verify。冻结测试被改动或提示 stop-writing 时停止写入，不通过外部编辑绕开限制。需要更多测试、方法或历史时按 id 读取 full。
+- next 为 wait 时已有进程在修复。等它结束后读最新任务，避免并发写入或立即重复复验。若进程退出后仍为 pending 且提示 task_verify，直接恢复验证。
 
 - 查看总览的 deliveryMode。自适应模式下，已建基线的单个 Node 实现改动应在独立文件直接引用并验证该实现。允许宿主 Stop 自动全量检查，缺少 Stop 时可用 project_run 的 delivery。已登记任务、共享模块、复杂改动、需要方法调用证据或明确业务验收时仍用完整任务流程。项目检查通过仅证明本次测试和补测检查通过。
 - 连接未变时复用已有 binding。单项目只读工具可省略绑定。切换项目后重新取绑定。精简工具目录缺少专项能力时，使用完整目录，不绕过验收。

@@ -95,9 +95,40 @@ function parseFile(file, raw, digest) {
   return { digest, links, methods }
 }
 
+const indexed = f => source.test(f) && !/(^|\/)(?:\.|node_modules\/)/.test(f)
+
+// 仅供读取未通过的任务。用首次干净提交的清单加上 Git 报告的新路径。
+// 子目录、删除、冲突、特殊 Git 环境等均退回完整清单。仍逐文件检查链接和实际内容。
+export function handoffStatus(root) {
+  if (!fs.existsSync(path.join(root,'.git')) || process.env.GIT_DIR || process.env.GIT_WORK_TREE || process.env.GIT_INDEX_FILE) return
+  try {
+    const rows=git(root,'--no-optional-locks','status','--porcelain=v2','--branch','--no-ahead-behind',
+      '-z','--no-renames','--untracked-files=all','--','.').split('\0')
+    const head=/^# branch\.oid ([0-9a-f]{40}|[0-9a-f]{64})$/.exec(rows[0])?.[1]
+    if (!head) return
+    const paths=[]
+    for (const row of rows) {
+      if (!row || row.startsWith('# ')) continue
+      const file=row.startsWith('? ') ? row.slice(2)
+        : /^1 [AMT.]{2} N\.\.\. (?:[^ ]+ ){5}(.+)$/.exec(row)?.[1]
+      if (!file) return
+      if (indexed(file)) paths.push(file)
+    }
+    return {head,paths}
+  } catch { return undefined }
+}
+
+export function handoffInventory(root, initial, paths) {
+  return indexFiles(root,[...new Set([...Object.keys(initial), ...paths])],undefined,true)
+}
+
 export function inventory(root, graph) {
   const files = git(root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '.')
-    .split('\0').filter(f => source.test(f) && !/(^|\/)(?:\.|node_modules\/)/.test(f))
+    .split('\0').filter(indexed)
+  return indexFiles(root, files, graph)
+}
+
+function indexFiles(root, files, graph, testsOnly=false) {
   if (files.length > 5000) throw Error('源文件过多，请在具体模块内建立任务')
   return measure('indexMs', () => {
     const tests = [], methods = [], hashes = Object.create(null)
@@ -109,6 +140,16 @@ export function inventory(root, graph) {
       if (bytes > 64 * 1024 * 1024) throw Error('索引超过 64 MiB，请选择更小的模块')
       const digest = hashes[file] = hash(raw)
       let entry = cachedRoot === root && cache.get(file)
+      if (testsOnly) {
+        if (entry?.digest===digest) {
+          if (entry.names) tests.push({file,names:[...entry.names]})
+          count('reusedFiles')
+        } else {
+          const text=raw.toString('utf8')
+          if (isTest(file) || declaresTests(text)) tests.push({file,names:testNames(file,text)})
+        }
+        continue
+      }
       if (entry?.digest === digest) count('reusedFiles')
       else entry = parseFile(file, raw, digest)
       if (bytes <= 8 * 1024 * 1024) next.set(file,entry)
@@ -125,8 +166,10 @@ export function inventory(root, graph) {
     }
     // 每次重建跨文件关系，改名和删除测试不能沿用旧调用方。
     for (const method of methods) method.callers = refs.get(method.name) || []
-    cachedRoot = root
-    cache = next
+    if (!testsOnly) {
+      cachedRoot = root
+      cache = next
+    }
     return { tests, methods, hashes }
   })
 }

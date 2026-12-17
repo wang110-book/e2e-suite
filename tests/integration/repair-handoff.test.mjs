@@ -3,6 +3,9 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import {randomUUID} from 'node:crypto'
+import {spawn,execFileSync} from 'node:child_process'
+import {once} from 'node:events'
+import {handoffStatus} from '../../e2e-suite/lib/task-assets.mjs'
 import {tmpProject,commitFixture,cleanup} from '../harness/project.mjs'
 import {createProjectService} from '../../e2e-suite/mcp/project.mjs'
 import {changeSettings,settingsFor,runDetail} from '../../e2e-suite/lib/project-store.mjs'
@@ -146,6 +149,61 @@ test('缺少用例执行证据不计为恢复，补回证据后仍可验收',t=>
   write('tests/discount.test.mjs',code('discount',3,75))
   write('a.mjs',src.replace(fix.before,fix.after))
   assert.equal(run('task_verify',missing).state,'verified')
+})
+
+test('续接核对新文件、暂存区、相同长度的修改及删除，子目录使用完整清单',t=>{
+  const {root,red,resume,write}=fixture(t)
+  const fail=red()
+  assert.equal(handoffStatus(root).paths.includes('tests/discount.test.mjs'),true)
+  assert.equal(handoffStatus(path.join(root,'tests')),undefined)
+  write('a.mjs',src.replace('30','31'))
+  write('新 模块.mjs','export default 1')
+  execFileSync('git',['add','新 模块.mjs'],{cwd:root,windowsHide:true})
+  assert.deepEqual(resume({id:fail.id}).changedFiles,['a.mjs','新 模块.mjs'])
+  fs.unlinkSync(path.join(root,'tests/discount.test.mjs'))
+  assert.deepEqual(resume().changedFiles,['a.mjs','tests/discount.test.mjs','新 模块.mjs'])
+  fs.unlinkSync(path.join(root,'tests/old.test.mjs'))
+  assert.equal(resume().reason,'protected-file-changed')
+})
+
+test('另一宿主不能抢先复验，真实写入进程退出后可恢复且只扣一次预算',async t=>{
+  const {root,red,resume,run}=fixture(t)
+  const failed=red()
+  const module=new URL('../../e2e-suite/mcp/project.mjs',import.meta.url).href
+  const code=`
+    import {createProjectService} from ${JSON.stringify(module)}
+    import fs from 'node:fs'
+    const service=createProjectService('one')
+    service.bind([process.cwd()])
+    const {id,binding,revision}=service.call('task_get',{view:'repair'})
+    const rename=fs.renameSync
+    fs.renameSync=(from,to)=>{
+      rename(from,to)
+      if (to.endsWith('a.mjs')) {
+        process.send('written')
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,20000)
+      }
+    }
+    service.call('task_repair',{id,binding,revision,...${JSON.stringify(fix)}})
+  `
+  const child=spawn(process.execPath,['--input-type=module','-e',code],{
+    cwd:root,windowsHide:true,stdio:['ignore','ignore','inherit','ipc']})
+  const exit=once(child,'exit')
+  t.after(()=>{if(child.exitCode===null && !child.killed) child.kill()})
+  const [msg]=await Promise.race([once(child,'message'),exit])
+  assert.equal(msg,'written')
+  const busy=resume()
+  assert.equal(busy.next,'wait')
+  assert.equal(run('task_repair',failed,fix).next,'wait')
+  assert.throws(()=>run('task_verify',busy),e=>e.details.code==='repair-in-progress')
+  child.kill()
+  await exit
+  const recovered=resume()
+  assert.equal(recovered.next,'task_verify')
+  const done=run('task_verify',recovered)
+  assert.equal(done.state,'verified')
+  assert.equal(done.budget.used,1)
+  assert.equal(run('task_repair',failed,fix).runId,done.runId)
 })
 
 test('补丁写入中断保留意图，重发只给恢复指引；历史失败不会被交接摘要掩盖',t=>{
