@@ -2,6 +2,28 @@
 
 [配置规范](configuration.md) · [实施路线](roadmap.md) · [门禁技能](../../e2e-suite/skills/gate-guide/SKILL.md)
 
+## Phase 4.7 业务行为补测
+
+举例来说，0 至 20 件商品中，普通用户运费 5 元，会员 2 元，满 10 件均免运费。L3 以上、已声明无副作用且缺少用例的 Node 方法可用以下 `task_backfill` 参数。按实际任务替换引用。预览时加 `previewOnly: true`，预览不写文件也不消耗修复预算。
+
+```json
+{
+  "binding": "<binding>", "id": "<id>", "revision": 1,
+  "method": "price.mjs#price", "test": "shipping", "file": "tests/shipping.test.mjs",
+  "matrix": {
+    "ranges": [
+      {"args":[0,false], "index":0, "max":20, "bands":[[0,5],[10,0]]},
+      {"args":[0,true], "index":0, "max":20, "bands":[[0,2],[10,0]]}
+    ]
+  }
+}
+```
+
+- `index` 从零计数。每组固定其他参数，从初始值到含端点的 max。每段给出起点与预期常量。默认检查两端、相邻值和中点，此例去重后 20 项。可在组内用 `points` 增加指定值。在 matrix 内设 `exhaustive: true` 可遍历此例的 42 个输入，限 12,000 项。异步方法、昂贵计算或很大范围宜先抽样。
+- 非分段行为可用 `"matrix":{"examples":[[[1,false],5],[[10,true],0]]}`。抽样时支持混用示例，同输入不同预期会拒绝。未给定预期的行为留待核对。pytest 改用对应文件及完整的 `文件::test_函数` 名称。Node 需要覆盖公开入口时可在 matrix 外提供已授权、同名直接再导出的 `via` 文件。
+- 执行 `task_verify` 后核对验收结果。只有整组通过且具备方法调用证据才累计该组的样本数。按需用相同 binding、id、最新 revision 和 test 调用 `task_probe`。仅对可信项目执行。它会运行临时副本中的代码，返回变异位置与结果。存活可能表示遗漏或等价变体，无法判定时检查依赖、运行环境和预算。详见[范围及限制](phase-4-7.md)。
+- 已是 `repairable` 时，若只新建了可识别的独立测试文件，可直接使用原失败记录调用 `task_repair`。修复视图中的 `pendingTests` 是待复验文件，`includedTests` 是已纳入补丁的文件。收到 `snapshot-changed` 先复验，禁止删除新测试来绕过检查。
+
 ## Phase 4.6 连续开发
 
 [跨轮保护约定](phase-4-6.md)适用于同一 Git 模块。已建立任务后，直接编辑多个文件和新测试，再调用一次 `task_verify`。已知项目 binding 时可在 repair 视图中同时省略 id、revision，自动续接同会话、当前提交的唯一未完成任务。收到 select-task 时核对候选，收到 no-open-task 时不创建替代任务。没有稳定会话标识时请用完整引用。

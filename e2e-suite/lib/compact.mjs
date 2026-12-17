@@ -87,6 +87,7 @@ function assessment(a) {
 export function compactTask(name, task) {
   if (task.duplicate) return task
   const result = take(task,taskFields)
+  if (task.behavior) result.behavior=task.behavior
   const last = task.history.at(-1)
   const success = task.state === 'verified' && ['task_verify','task_repair','task_correct_test'].includes(name)
   if (task.reason !== 'awaiting-verification') result.assessment = assessment(task.assessment)
@@ -111,7 +112,7 @@ export function compactTask(name, task) {
   }
   result.guidance = hintView(task.guidance)
   if (task.existing.length) result.existing = task.existing
-  if (task.added.length) result.added = task.added.map(a => take(a,['test','file','method','digest','passedRun']))
+  if (task.added.length) result.added = task.added.map(a => take(a,['test','file','method','digest','passedRun','behavior']))
   result.files = task.files
   result.checks = task.checks.map(c=>take(c,['test','status']))
   result.methods = task.methods.map(m=>take(m,['id','status','cleanup','cleanupStatus','sideEffects']))

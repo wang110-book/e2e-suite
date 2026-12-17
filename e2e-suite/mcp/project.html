@@ -338,6 +338,8 @@
     view.append(stat('已用修复次数',(task.used ?? task.attempts)+' / '+(task.effectiveLimit ?? task.limit)),
       stat('插件补丁',task.attempts+' 次'),stat('外部实现变更',(task.externalBatches||0)+' 批，其中计入修复 '+(task.externalAttempts||0)+' 次'),
       el('small','按相邻验证之间的文件变化计数，无法判定修改者。首次实现不扣次。'),el('h2','验收条件'))
+    if (task.behavior) view.append(stat('多样本断言 · 最近一次',task.behavior.passed+' / '+task.behavior.planned+' 项通过'),
+      el('small','仅统计整组执行通过的样本，不表示完整业务覆盖率。'))
     for (const c of task.checks) view.append(stat(c.behavior,labels[c.status]),el('small',c.test))
     const list = el('details')
     list.append(el('summary','原有保护 · '+task.protectedCases.length+' 项'))
@@ -368,6 +370,7 @@
       if (delta?.outside?.length) d.append(stat('范围外变更，请核对',delta.outside.join('、')))
       if (delta?.testFiles?.length) d.append(stat('外部测试变更',delta.testFiles.join('、')))
       if (item.budget) d.append(stat('当时修复预算',item.budget.used+' / '+item.budget.limit))
+      if (item.edit?.includedTests) d.append(stat('随补丁复验',item.edit.includedTests.map(t=>t.file).join('、')))
       if (item.edit) d.append(stat(item.edit.edits?'批量修复 · '+item.edit.edits.length+' 个文件':item.edit.file,item.edit.reason))
       for (const p of delta?.patches||[]) d.append(stat(p.file,({applied:'已应用',unchanged:'原文未变',modified:'内容另有变化'})[p.status]))
       if (item.progress) {

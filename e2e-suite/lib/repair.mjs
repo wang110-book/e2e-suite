@@ -26,6 +26,7 @@ export function repairBrief(task, binding, config, assets, guidance) {
   const result={binding,id:task.id,revision:task.revision,title:task.title,state:task.state,
     reason:task.reason,runId:last?.runId,budget,protectedCount:task.protectedCases.length}
   const changed=guidance?.changedFiles
+  if (task.behavior && !changed?.length && config && assets) result.behavior=task.behavior
   if (!config || !assets || changed?.length || task.pendingEdit || task.pendingCorrection || task.pendingTest) {
     result.recordedState=task.state
     result.state='pending'
@@ -86,6 +87,7 @@ export function repairBrief(task, binding, config, assets, guidance) {
         files:prior.edit?.edits?.map(e=>e.file),reason:prior.edit?.reason}
     }
   }
+  if (last.edit?.includedTests) result.includedTests=last.edit.includedTests.map(t=>t.file)
   if (last.changes?.patches) result.patches=last.changes.patches
   if (last.changes?.charged) result.externalRepair=true
   if (last.progress) {

@@ -51,12 +51,19 @@ export const projectTools = [
   tool('task_get', '交接用 view=repair，唯一未完成任务可省 id，返回 binding。其他视图必填 id，完整历史用 full。', { binding, id: text, ifNoneMatch }, ['binding'], true),
   tool('task_characterize', '仅用于零测试受限任务。在未改动的旧实现上执行新写的特征测试。全部通过后保护这些用例，不得把新需求当作历史行为。',
     taskRef, ['binding','id','revision']),
-  tool('task_backfill', 'L3 补测。args 中直接传入原生数组、对象等，禁止逐项 JSON.stringify。previewOnly 可预览。遇到 ambiguous-json 按路径重发，确认字面字符串用 literalStrings。',
+  tool('task_probe','按需在临时副本复核已通过的纯函数补测。仅报告变异效果，不签发验收。默认最多 3 个、5 秒。',
+    {...taskRef,test:text,limit:{type:'integer',minimum:1,maximum:8},budgetMs:{type:'integer',minimum:100,maximum:30000}},
+    ['binding','id','revision','test']),
+  tool('task_backfill','L3 补测。传原生 args、expected 或 matrix。examples 为 [参数数组,预期] 列表，ranges 每项用 args、index、max、bands 分段表 [[起点,预期]] 和可选 points。previewOnly 可预览。',
     { ...taskRef, test: { ...text, description: 'guidance.eligibleChecks 中的用例 ID' },
       file: { ...text, description: '对应 recommendation 的新测试文件路径，禁止追加到旧文件或填实现文件' },
       method: { ...text, description: 'guidance.methodIds 中的完整 文件#符号' }, args: { type: 'array', items: {} }, expected: {},
+      via:{type:'string',description:'Node 同名直接再导出的公开入口，仅用于 matrix'},
+      matrix:object({exhaustive:{type:'boolean',description:'仅 ranges，最多 12000 个整数输入，默认抽样'},examples:{type:'array',maxItems:64,items:{type:'array',minItems:2,maxItems:2}},
+        ranges:{type:'array',maxItems:8,items:object({args:{type:'array'},index:{type:'integer'},max:{type:'integer'},
+          bands:{type:'array'},points:{type:'array'}},['args','index','max','bands'])}}),
       previewOnly: { type: 'boolean' }, ...exampleTypes },
-    ['binding', 'id', 'revision', 'test', 'file', 'method', 'args', 'expected']),
+    ['binding', 'id', 'revision', 'test', 'file', 'method']),
   tool('task_correct_test', 'L3 仅纠正本任务尚未通过的生成用例。decode 指定重复编码的参数位置，例如 ["/args/0"]。保持断言和预期不变，自动严格复验。',
     { ...taskRef, file: text, decode: strings, reason: text, ...exampleTypes },
     ['binding', 'id', 'revision', 'file', 'decode', 'reason']),
@@ -153,6 +160,7 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
       args.revision===undefined && args.requestId===undefined && args.reuseRunId===undefined
     const required = name==='task_get' && args.view!=='repair' ? ['id']
       : name==='task_verify' && !autoVerify ? ['binding','id','revision']
+      : name==='task_backfill' && args.matrix===undefined ? [...schema.required,'args','expected']
       : name==='task_repair' && args.edits===undefined ? [...schema.required,'before','after'] : schema.required
     const missing = required.find(k => args[k] === undefined)
     if (missing && name.startsWith('task_')) refuse('missing-field', '缺少参数 ' + missing,
@@ -174,7 +182,7 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
     }
     if (name.startsWith('task_')) {
       const result = callTask(root, session, name, {...args,view:args.view ?? defaultView})
-      return compact && name !== 'task_assets' && name !== 'task_get' ? compactTask(name,result) : result
+      return compact && name !== 'task_assets' && name !== 'task_get' && name !== 'task_probe' ? compactTask(name,result) : result
     }
     if (name === 'runs_list') {
       if (args.sessionOnly !== undefined && typeof args.sessionOnly !== 'boolean') throw Error('sessionOnly 必须是布尔值')

@@ -201,6 +201,39 @@ export function generateCase(root, runner, assets, check, example) {
   const entry = assets.methods.find(m => m.id === method)
   if (!entry || !symbol.test(entry.name)) throw Error('方法不在当前索引中')
   if (assets.tests.some(t => t.names.includes(check.test))) throw Error('已有同名用例，请先复用')
+  if (example.samples || example.spans) {
+    let subject=entry
+    // 可选公开入口只允许同名直接再导出，不从任意路径导入另一个实现。
+    if (example.via!==undefined) {
+      const via=example.via
+      if (runner!=='node-test' || !assets.hashes[via] || assets.tests.some(t=>t.file===via)) throw Error('请核对公开入口')
+      const source=fs.readFileSync(localFile(root,via),'utf8')
+      const direct=[...source.matchAll(/^\s*export\s*\{([^}]+)\}\s*from\s*['"](\.[^'"]+)['"]/gm)]
+      if (hash(source)!==assets.hashes[via] || !direct.some(m=>m[1].split(',').some(n=>n.trim()===entry.name) &&
+          path.posix.join(path.posix.dirname(via),m[2])===entry.file)) throw Error('需要同名直接再导出')
+      subject={...entry,file:via}
+    }
+    const lines=renderCase(runner,subject,check.test,{file,...(example.samples || example.spans)[0]}).split('\n')
+    const literal=value=>JSON.stringify(JSON.stringify(value))
+    const assertions=example.spans ? example.spans.flatMap(({args,index,lo,hi,expected})=>runner==='node-test'
+      ? ['  for (let value = '+lo+'; value <= '+hi+'; value++) {',
+        '    const args = JSON.parse('+literal(args)+')',
+        '    args['+index+'] = value',
+        '    const actual = subject(...args)',
+        '    assert.deepStrictEqual(typeof actual?.then === "function" ? await actual : actual, JSON.parse('+literal(expected)+'), "input " + value)',
+        '  }']
+      : ['    for value in range('+lo+', '+hi+' + 1):',
+        '        args = json.loads('+literal(args)+')',
+        '        args['+index+'] = value',
+        '        assert json.dumps(subject(*args), sort_keys=True) == json.dumps(json.loads('+literal(expected)+'), sort_keys=True), value'])
+      : example.samples.map(({args,expected})=>runner==='node-test'
+      ? '  { const actual = subject(...JSON.parse('+literal(args)+')); assert.deepStrictEqual(typeof actual?.then === "function" ? await actual : actual, JSON.parse('+literal(expected)+')) }'
+      : '    assert json.dumps(subject(*json.loads('+literal(args)+')), sort_keys=True) == json.dumps(json.loads('+literal(expected)+'), sort_keys=True)')
+    const body=lines.findIndex(line=>/^\s+(?:const )?actual = /.test(line))
+    if (body<0) throw Error('无法生成多样本断言')
+    lines.splice(body,2,...assertions)
+    return lines.join('\n')
+  }
   return renderCase(runner, entry, check.test, example)
 }
 
