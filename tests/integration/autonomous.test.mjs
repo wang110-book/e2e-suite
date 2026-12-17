@@ -173,7 +173,8 @@ test('跨服务中断后凭摘要接续已生成测试，不重放写入也不�
   const write=fs.writeFileSync
   fs.writeFileSync=function(target,...args) {
     const result=write.call(fs,target,...args)
-    if (target===path.join(f.root,file)) throw Error('模拟进程中断')
+    if (typeof target==='string' && path.basename(target)===path.basename(file) &&
+        fs.realpathSync(target)===fs.realpathSync(path.join(f.root,file))) throw Error('模拟进程中断')
     return result
   }
   try {assert.throws(()=>f.verify(start),/模拟进程中断/)}
