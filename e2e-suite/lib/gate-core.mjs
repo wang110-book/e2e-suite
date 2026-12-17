@@ -23,6 +23,8 @@ import { observeMethods } from './method-evidence.mjs'
 import { nodeTargets } from './feedback.mjs'
 import { inspectDelivery, deliveryResult } from './delivery.mjs'
 import { count, measure } from './task-cost.mjs'
+import {baselineAssertions,changedAssertions} from './assertion-history.mjs'
+import { inheritedCoverage } from './continuity.mjs'
 import { appendRun, hostSession, projectIdentity, settingsFor, protectionFor, publishProtection, capabilities as available,
   recordRecoveries, resetProtection, listRuns } from './project-store.mjs'
 import fs from 'node:fs'
@@ -580,7 +582,7 @@ export function runGate(projectRoot, options = {}) {
       const run = measure('recordMs', () => appendRun(workspace, session, { runner, decision, reason, scope, testResult, evidence,
         failing, fresh, policy, attempts, changedFiles: context.changedFiles, commit: context.commit,
         module, protection: result.protection, schedule: result.schedule, pending: result.pending,
-        issue: result.issue, repeatOf: result.repeatOf, missingCases: result.missingCases, parentRunId: options.parentRunId,
+        issue: result.issue, repeatOf: result.repeatOf, missingCases: result.missingCases, changedAssertions:result.changedAssertions, parentRunId: options.parentRunId,
         taskId: options.taskId, passed: result.passed, methodEvidence: result.methodEvidence,
         durationMs: Date.now() - started, trigger: options.taskId ? 'task' : options.parentRunId ? 'background' : options.prepare ? 'prepare'
           : options.ci ? 'ci' : options.force ? 'manual' : 'stop' }))
@@ -802,18 +804,26 @@ function evaluateGate(projectRoot, context) {
     }
     try {
       publishProtection(projectRoot, { commit: context.commit, runner: plan.runner, requirement: context.requirement || '',
-        cases, failing: names, total: evidence.total, skipped: evidence.skipped })
+        cases, failing: names, total: evidence.total, skipped: evidence.skipped,
+        assertions:baselineAssertions(projectRoot,passedNames(plan.runner,out)) })
       context.protection = protectionFor(projectRoot)
     } catch (error) { return R('unevaluated', 'prepare-conflict', { messages: [error.message] }) }
     return R('pass', names.length ? 'prepared-failures' : 'green', { runner: plan.runner, failing: names,
       messages: ['已建立修改前基线，记录 ' + cases.length + ' 项，失败 ' + names.length + ' 项。'] })
+  }
+  let inherited=[]
+  const assertions=[...(protection?.assertions || [])]
+  if (protection) {
+    try { inherited=inheritedCoverage(projectRoot,protection,context.commit,assertions) }
+    catch { return R('unevaluated','coverage-unavailable',{messages:['无法核对跨轮保护记录，请检查提交历史和本地记录。']}) }
   }
   function coverageProblem(attempted) {
     if (!protection && !bootstrap) return null
     const passed = passedNames(plan.runner, attempted.out)
     const seen = new Set([...passed, ...attempted.names])
     const selectedFiles = selection && new Set(selection.args.slice(plan.test.args.length))
-    const required = bootstrap ? [] : !selection ? protection.cases : protection.cases.filter(name => selectedFiles.has(name.split('::')[0]))
+    const all=bootstrap ? [] : [...new Set([...protection.cases,...inherited])]
+    const required=!selection ? all : all.filter(name=>selectedFiles.has(name.split('::')[0]))
     const missingCases = required.filter(name => !seen.has(name))
     if (missingCases.length || evidence.total == null || (protection && !selection && evidence.total - evidence.skipped < protection.total - protection.skipped)) {
       return R('unevaluated', 'coverage-reduced', { runner: plan.runner, missingCases, failing: attempted.names,
@@ -826,6 +836,14 @@ function evaluateGate(projectRoot, context) {
   }
   const coverage = coverageProblem(run)
   if (coverage) return coverage
+  // 完整入口仍须报告实际回归，旧断言变化只在没有新增失败时要求复核。
+  if (!selection && assertions.length && (t.status===0 ||
+      (!parseIncomplete && names.length && names.every(n=>protection.failing.includes(n))))) {
+    const changed=changedAssertions(projectRoot,assertions)
+    if (changed.length) return R('unevaluated','assertion-review',{
+      runner:plan.runner,changedAssertions:changed,failing:names,testResult:t.status===0?'passed':'failed',
+      messages:['旧测试的断言或位置发生变化，请核对需求和原预期。未确认等价：'+changed.slice(0,5).join(', ')]})
+  }
   if (context.delivery && t.status === 0) {
     const check = context.check
     const issue = deliveryResult(projectRoot, check, passedNames(plan.runner,out), evidence,t.methodEvidence)

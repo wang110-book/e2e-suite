@@ -1,15 +1,25 @@
 import { settingsFor, projectIdentity } from './project-store.mjs'
-import { callTask, recentTask } from './tasks.mjs'
+import { callTask, recentTask, resumable } from './tasks.mjs'
 import { trackTask } from './task-flow.mjs'
-import { git, hash } from './task-assets.mjs'
+import { hash } from './task-assets.mjs'
+import { runGate } from './gate-core.mjs'
 
 // 同一模块、同一提交、同一会话的显式任务优先。收工只允许复验，不替用户修复。
 export function finishManaged(root, workspace, session, eventId) {
   if (!session || projectIdentity(root) !== projectIdentity(workspace)) return
   const config = settingsFor(root,session)
   if (config.values.deliveryMode !== 'adaptive' || !config.capabilities.automatic) return
-  const task = recentTask(root,session)
-  if (!task?.managed || git(root,'rev-parse','--verify','HEAD').trim() !== task.commit) return
+  const {matches,head}=resumable(root,session)
+  if (matches.length>1) {
+    if (!matches.some(t=>t.managed)) return
+    // 不能替用户选择任务，也不能因歧义漏掉现有项目的回归。
+    const check=runGate(root,{workspace,session,force:true,full:true})
+    if (check.decision==='block') return check
+    return {decision:'unevaluated',reason:'ambiguous-task',runId:check.runId,
+      messages:[...(check.messages||[]),'当前提交存在多个未完成任务，请按任务 id 选择并完整复验。']}
+  }
+  const task=matches[0] ?? recentTask(root,session)
+  if (!task?.managed || head!==task.commit) return
   const ref = {id:task.id,revision:task.revision}
   try {
     const last = task.history.at(-1)
