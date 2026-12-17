@@ -14,7 +14,8 @@ export function requirementRange(text) {
   let unit,output,max
   const bands=[]
   for (const row of rows) {
-    const match=/^\s*(-?\d+)\s*(?:至|到|~|\.\.)\s*(-?\d+)\s*(件|克|分钟|个|次|%)?\s*(?:收取|收|返回|为|=>|=)\s*(-?\d+|true|false)\s*(元|分)?\s*$/.exec(row)
+    const normalized=row.replace(/(件|克|分钟|个|次|%)?\s*免费\s*$/,(_,unit)=>(unit||'')+'收0元')
+    const match=/^\s*(-?\d+)\s*(?:至|到|~|\.\.)\s*(-?\d+)\s*(件|克|分钟|个|次|%)?\s*(?:收取|收|返回|为|=>|=)\s*(-?\d+|true|false)\s*(元|分)?\s*$/.exec(normalized)
     if (!match) return
     const [,a,b,u,y,o]=match
     const lo=Number(a), hi=Number(b)

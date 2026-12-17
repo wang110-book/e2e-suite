@@ -38,6 +38,8 @@ export function repairBrief(task, binding, config, assets, guidance) {
   const budget={used:task.used,limit,remaining:config ? Math.max(0,limit-task.used) : null,stalled:task.stalled}
   const result={binding,id:task.id,revision:task.revision,title:task.title,state:task.state,
     reason:task.reason,runId:last?.runId,budget,protectedCount:task.protectedCases.length}
+  if (task.resumedTest) result.resumedTest=task.resumedTest.file
+  if (task.pendingTest) result.resume={file:task.pendingTest.file,action:'verify-without-matrix'}
   const changed=guidance?.changedFiles
   if (task.behavior && !changed?.length && config && assets) result.behavior=task.behavior
   if (!config || !assets || changed?.length || task.pendingEdit || task.pendingCorrection || task.pendingTest) {
@@ -55,12 +57,16 @@ export function repairBrief(task, binding, config, assets, guidance) {
   }
   if (!last || task.reason==='awaiting-verification' || task.reason==='correction-not-applied') {
     take(result,'checks',task.checks)
-    take(result,'testPlan',task.testPlan)
+    if (task.testPlan && task.autoBackfill!==false && Math.min(config.level,task.level)>=3) {
+      take(result,'testPlan',task.testPlan)
+      result.autoBackfill=task.testPlan[0].strategy!=='supply-matrix'
+    }
     if (task.autoBackfill===false) result.autoBackfill=false
     return {...result,next:'task_verify'}
   }
   const kind=failureKind(task,last)
   if (kind) result.failureKind=kind
+  if (task.coverageSource && task.added.length) result.coverageSource=task.coverageSource
   const a=task.assessment
   if (a) {
     result.assessment={requirements:a.requirements,protection:a.protection,health:a.health}

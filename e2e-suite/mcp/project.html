@@ -338,6 +338,11 @@
     view.append(stat('已用修复次数',(task.used ?? task.attempts)+' / '+(task.effectiveLimit ?? task.limit)),
       stat('插件补丁',task.attempts+' 次'),stat('外部实现变更',(task.externalBatches||0)+' 批，其中计入修复 '+(task.externalAttempts||0)+' 次'),
       el('small','按相邻验证之间的文件变化计数，无法判定修改者。首次实现不扣次。'),el('h2','验收条件'))
+    const origins={plan:'计划自动生成',combined:'验收时提供矩阵',explicit:'单独补测',existing:'手写或复用',disabled:'已关闭',level:'权限不足','missing-rule':'缺少明确依据','not-applicable':'计划未适用'}
+    if (task.coverageSource) view.append(stat('测试来源',task.coverageSource.split('+').map(k=>origins[k]||k).join('、')))
+    if (task.resumedTest) view.append(stat('续接补测',task.resumedTest.file))
+    const runs=task.history.filter(h=>Number.isFinite(h.elapsedMs))
+    if (runs.length) view.append(stat('完整验证耗时',runs.at(-1).elapsedMs+' ms · 累计 '+runs.reduce((s,r)=>s+r.elapsedMs,0)+' ms'))
     if (task.behavior) view.append(stat('多样本断言 · 最近一次',task.behavior.passed+' / '+task.behavior.planned+' 项通过'),
       stat('声明域内未抽样',String(task.behavior.gaps ?? '未知')),
       el('small','按组统计，多组可能重复。仅累计整组通过的输入。'))

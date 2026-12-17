@@ -58,12 +58,13 @@ function at([lo],i) {
 }
 
 // 小整数域逐点覆盖；大域取端点、同值、相邻值及可复现的内部组合。
-export function combinations(rule,limit=64) {
+export function combinations(rule,limit=64,sampleLimit=64) {
   const dims=rule.domains
   const anchors=rule.anchors ?? []
   check(Array.isArray(anchors) && anchors.length<=32 && anchors.every(a=>Array.isArray(a)))
   const size=dims.reduce((n,d)=>n*width(d),1)
-  const cap=size<=limit ? size : 64
+  check(Number.isInteger(sampleLimit) && sampleLimit>=64 && sampleLimit<=4096)
+  const cap=size<=limit ? size : Math.min(size,sampleLimit)
   const seen=new Set(), examples=[]
   function add(args) {
     const key=JSON.stringify(args)
@@ -122,8 +123,20 @@ export function combinations(rule,limit=64) {
         }
       }
     }
+    // 先覆盖常用的小值和成对组合，再在每个维度分层抽样。只计算预期，不调用业务方法。
+    if (cap>64) {
+      for (let i=0;i<dims.length;i++) for (let j=i+1;j<dims.length;j++) {
+        for (let a=0;a<Math.min(16,width(dims[i]));a++) for (let b=0;b<Math.min(16,width(dims[j]));b++) {
+          add(dims.map((d,k)=>at(d,k===i?a:k===j?b:0)))
+        }
+      }
+      const divisions=Math.min(128,Math.floor(cap/4))
+      for (let n=0;n<divisions;n++) {
+        add(dims.map((d,j)=>point(d,((n*(2*j+1)+j*17)%divisions+0.5)/divisions)))
+      }
+    }
     let seed=0x4831
-    for (let n=0;n<256 && examples.length<64;n++) {
+    for (let n=0;n<4*cap && examples.length<cap;n++) {
       add(dims.map(d=>{
         seed=(Math.imul(seed,1664525)+1013904223)>>>0
         return at(d,Math.floor(seed/4294967296*width(d)))
@@ -131,6 +144,14 @@ export function combinations(rule,limit=64) {
     }
   }
   return {examples,size}
+}
+
+export function samplingPlan(budgetMs,asynchronous,perCallUs) {
+  // 每个方法最多使用前台预算的十分之一。未知成本保留原有保守策略。
+  if (asynchronous || budgetMs<3000) return {limit:64,sampleLimit:64,reason:'limited'}
+  const limit=perCallUs ? Math.max(64,Math.min(4096,Math.floor(100*budgetMs/perCallUs))) : 4096
+  const cap=perCallUs ? Math.min(1024,limit) : 64
+  return {limit,sampleLimit:cap,reason:perCallUs?'cost':'default'}
 }
 
 const file='e2e.behaviors.json'
@@ -163,13 +184,14 @@ export function bindPlans(root,task) {
     const range=requirementRange(c.behavior)
     if (Object.hasOwn(rules,c.test)) {
       const rule=rules[c.test]
-      check(rule && typeof rule==='object' && Object.keys(rule).every(k=>['method','domains','expect','anchors'].includes(k)))
+      check(rule && typeof rule==='object' && Object.keys(rule).every(k=>['method','domains','expect','anchors','perCallUs'].includes(k)))
       if (!pure.some(m=>m.id===rule.method)) continue
       check(Array.isArray(rule.domains) && rule.domains.length>=1 && rule.domains.length<=3)
       for (const d of rule.domains) {
         check(Array.isArray(d) && d.length===2 && ((d[0]===false && d[1]===true) ||
           (d.every(Number.isSafeInteger) && d[1]>=d[0] && d[1]-d[0]<1000000000)))
       }
+      check(rule.perCallUs===undefined || (Number.isSafeInteger(rule.perCallUs) && rule.perCallUs>0))
       const {examples,size}=combinations(rule)
       if (range) {
         // 两套依据无法完整比较时不选择任何一方。
@@ -178,7 +200,7 @@ export function bindPlans(root,task) {
       }
       task.rules ??= Object.create(null)
       task.rules[c.test]=rule
-      plans.push({test:c.test,method:rule.method,strategy:'property',maxInputs:size<=4096?size:64})
+      plans.push({test:c.test,method:rule.method,strategy:'property',maxInputs:size<=4096?size:rule.perCallUs?1024:64})
     } else if (range && pure.length===1 && task.checks.length===1) {
       plans.push({test:c.test,method:pure[0].id,strategy:'range'})
     }

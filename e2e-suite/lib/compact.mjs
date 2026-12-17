@@ -89,6 +89,8 @@ export function compactTask(name, task) {
   const result = take(task,taskFields)
   if (task.behavior) result.behavior=task.behavior
   if (task.expectationReview) result.expectationReview=task.expectationReview
+  if (task.coverageSource && task.added.length) result.coverageSource=task.coverageSource
+  if (task.resumedTest) result.resumedTest=task.resumedTest.file
   if (task.testPlan && name!=='task_verify') {
     result.testPlan=task.testPlan.slice(0,5)
     result.autoBackfill=task.autoBackfill!==false && task.testPlan[0].strategy!=='supply-matrix'

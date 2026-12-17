@@ -8,7 +8,7 @@ import { guidance, missingCheck, projectHints, refuse } from './task-guidance.mj
 import { describeTestChange } from './frozen-delta.mjs'
 import { assetPage, compactTask, conditional, relatedAssets } from './compact.mjs'
 import { probeBehavior } from './behavior-probe.mjs'
-import { bindPlans, combinations, correctedSamples, expected, verifyRules } from './behavior-plan.mjs'
+import { bindPlans, samplingPlan, combinations, correctedSamples, expected, verifyRules } from './behavior-plan.mjs'
 import { candidateRunner, confirmDynamic } from './candidate.mjs'
 import { planBehavior, behaviorSummary } from './behavior.mjs'
 import { checkExample, decodedExample } from './example-input.mjs'
@@ -43,6 +43,12 @@ function report(task) {
   if (task.bootstrap) {
     const { source, ...summary } = task.bootstrap
     view.bootstrap = { ...summary, initialDigest: source.files }
+  }
+  if (!task.testPlan && task.autoBackfill!==false && !task.history.length && !task.added.length &&
+      task.level>=3 && task.checks.length===1 && task.methods.length===1 &&
+      task.methods[0].sideEffects===false && task.files.includes(task.methods[0].file) &&
+      !task.protectedCases.includes(task.checks[0].test) && !task.existing.includes(task.checks[0].test)) {
+    view.testPlan=[{test:task.checks[0].test,method:task.methods[0].id,strategy:'supply-matrix',tool:'task_verify'}]
   }
   const behavior=behaviorSummary(task)
   const last=task.history.at(-1)
@@ -172,7 +178,17 @@ function start(root, session, args) {
   }
   const knownTests = new Set([...checks.map(c => c.test), ...assets.tests.flatMap(t => t.names)])
   if (args.methods !== undefined && !Array.isArray(args.methods)) throw Error('methods 应为方法列表')
-  const methods = (args.methods || []).map(item => {
+  // 只接受显式纯函数声明。以一个唯一、已授权的现有方法缩短登记流程。
+  let declared=args.methods || []
+  if (args.checks.some(c=>c.pure!==undefined)) {
+    const runner=detect(root)?.runner
+    const candidates=assets.methods.filter(m=>files.includes(m.file) && templateMethod(runner,m))
+    if (declared.length || checks.length!==1 || args.checks[0].pure!==true || candidates.length!==1) {
+      refuse('ambiguous-pure-method','请明确登记唯一无副作用的方法。','review-methods','task_assets')
+    }
+    declared=[{id:candidates[0].id,purpose:checks[0].behavior,output:'按验收约定',sideEffects:false}]
+  }
+  const methods = declared.map(item => {
     const found = assets.methods.find(m => m.id === item.id)
     if (item.planned !== undefined && typeof item.planned !== 'boolean') throw Error('planned 必须是布尔值')
     const [file, name, extra] = typeof item.id === 'string' ? item.id.split('#') : []
@@ -241,11 +257,7 @@ function start(root, session, args) {
   if (args.autoBackfill===false) task.autoBackfill=false
   const related = relatedAssets(task, assets)
   const result=save(root,task,assets)
-  if (!task.testPlan && task.autoBackfill!==false && task.level>=3 && checks.length===1 &&
-      methods.length===1 && methods[0].sideEffects===false && files.includes(methods[0].file) &&
-      missingCheck(task,assets,checks[0].test)) {
-    result.testPlan=[{test:checks[0].test,method:methods[0].id,strategy:'supply-matrix',tool:'task_verify'}]
-  }
+  if (result.testPlan?.[0].strategy==='supply-matrix' && !missingCheck(task,assets,checks[0].test)) delete result.testPlan
   return { ...result, relatedAssets: related }
 }
 
@@ -391,8 +403,10 @@ function verify(root, session, task, {edit, correction, requestHash, stopKey, br
   const changes = changeBatch(task, before, edit, correction, limit)
   if (edit?.edits) changes.patches=patchResults(edit,before.hashes)
   const restricted = task.bootstrap?.status === 'unprotected'
+  const started=performance.now()
   const result = runGate(root, { taskId: task.id, baselineId: task.baselineId, bootstrap: restricted, session, force: true, full: true,
     methods: methodTargets(root, assets, task.methods) })
+  const elapsedMs=Math.round(performance.now()-started)
   if (!result.runId) throw Error('没有可保存的运行证据：' + result.reason)
   const afterAssets = taskInventory(root, task)
   const after = inspect(root, task, afterAssets)
@@ -402,6 +416,12 @@ function verify(root, session, task, {edit, correction, requestHash, stopKey, br
   const requirements = new Set(task.checks.map(c => c.test))
   for (const m of task.methods) if (m.cleanup) requirements.add(m.cleanup)
   const requiredCases = new Set([...requirements, ...task.protectedCases])
+  if (!task.history.length) {
+    task.coverageSource=task.added.length ? [...new Set(task.added.map(a=>a.origin||'explicit'))].join('+')
+      : task.autoBackfill===false?'disabled':Math.min(current.level,task.level)<3?'level'
+      : task.checks.every(c=>passed.has(c.test)||failing.includes(c.test))?'existing'
+      : task.testPlan?'not-applicable':'missing-rule'
+  }
   // 新增测试须执行并通过，但其失败不会扩大自动修复的授权范围。
   const missing = [...requiredCases,...(task.supplemental||[])].filter(n => !passed.has(n) && !failing.includes(n))
   const related = failing.filter(n => requiredCases.has(n))
@@ -460,7 +480,7 @@ function verify(root, session, task, {edit, correction, requestHash, stopKey, br
       if (added.behavior && valid && !conflicts.includes(added.test) && !missingMethods.some(m=>m.id===added.method)) added.behaviorRun=result.runId
     }
   }
-  const entry = { runId: result.runId, at: new Date().toISOString(), decision: result.decision, reason: result.reason,
+  const entry = { runId: result.runId, elapsedMs, at: new Date().toISOString(), decision: result.decision, reason: result.reason,
     progress:previous?.length || edit || changes.charged ? progress(previous,related,valid,missing) : undefined,
     total:result.evidence?.total, skipped:result.evidence?.skipped,
     sourceDigest:before.files, changedAssertions:result.changedAssertions,
@@ -527,8 +547,9 @@ function applyPlans(root,task,config) {
     if (!entry || assets.methods.filter(m=>m.id===plan.method).length!==1) continue
     const rule=plan.strategy==='property' ? task.rules[plan.test] : null
     if (entry.inputs.split(',').length!==(rule?.domains.length??1) || !entry.inputs.trim()) continue
-    const cheap=config.budgetMs>=3000 && !/\basync\b/.test(fs.readFileSync(localFile(root,entry.file),'utf8').split('\n')[entry.definition.line-1])
-    const generated=rule ? combinations(rule,cheap?4096:64) : null
+    const asynchronous=/\basync\b/.test(fs.readFileSync(localFile(root,entry.file),'utf8').split('\n')[entry.definition.line-1])
+    const sampling=samplingPlan(config.budgetMs/task.testPlan.length,asynchronous,rule?.perCallUs)
+    const generated=rule ? {...combinations(rule,sampling.limit,sampling.sampleLimit),sampling} : null
     const matrix=generated ? {examples:generated.examples} : {auto:true}
     backfill(root,task,{...rec,method:plan.method,matrix},assets,config,generated,true)
     // 最后一个文件由紧接着的完整验收重新枚举和检查。
@@ -565,6 +586,7 @@ function backfill(root, task, args, assets, config, generated, integrated=false)
       risky:task.history.some(h=>h.regressions.length) || /金额|折扣|计费|计价|运费|积分|配额|price|charge|quota/i.test(check.behavior+' '+declared.purpose)})
   }
   if (generated) {
+    matrix.summary.sampling=generated.sampling.reason
     matrix.summary.strategy='property'
     matrix.summary.source='commit'
     matrix.summary.remaining=Number.isSafeInteger(generated.size)?generated.size-matrix.samples.length:null
@@ -591,6 +613,7 @@ function backfill(root, task, args, assets, config, generated, integrated=false)
     task.originals[args.file]=matrix.samples
   }
   task.pendingTest = { file: args.file, method: args.method, test: args.test, digest: hash(content),
+    origin:generated || (integrated && !args.manualMatrix) ? 'plan' : integrated ? 'combined' : 'explicit',
     ...(matrix ? {behavior:matrix.summary,via:args.via} : {}) }
   save(root, task)
   fs.mkdirSync(path.dirname(target), { recursive: true })
@@ -923,11 +946,22 @@ export function callTask(root, session, name, args, stopKey) {
     return finishCorrection(root, session, task, requestHash, brief)
   }
   if (task.pendingTest) {
+    if (name!=='task_verify' || args.matrix!==undefined) refuse('resume-verification','补测写入尚未确认，请不带矩阵调用 task_verify 继续。','verify-first','task_verify')
     const { file, digest } = task.pendingTest
     if (fs.existsSync(localFile(root, file, true))) {
       if (hash(fs.readFileSync(localFile(root, file))) !== digest) throw Error('补测文件与记录不一致，请核对')
       task.added.push(task.pendingTest)
       task.frozen[file] = digest
+      task.resumedTest={file,revision:task.revision}
+    } else {
+      // 上次未落盘的手动矩阵不能由另一份规则自动替换。
+      if (task.pendingTest.origin!=='plan') {
+        delete task.pendingTest
+        if (task.originals) delete task.originals[file]
+        task.reason='backfill-not-applied'
+        task.state='pending'
+        return save(root,task,taskInventory(root,task))
+      }
     }
     delete task.pendingTest
   }
@@ -950,7 +984,7 @@ export function callTask(root, session, name, args, stopKey) {
           assets.methods.filter(m=>m.id===hints.methodIds[0]).length!==1) {
         refuse('plan-unavailable','已有用例或方法不明确，先核对验收计划。','review-checks','task_get')
       }
-      backfill(root,task,{...hints.recommendations[0],method:hints.methodIds[0],matrix:args.matrix},assets,config,undefined,true)
+      backfill(root,task,{...hints.recommendations[0],method:hints.methodIds[0],matrix:args.matrix,manualMatrix:true},assets,config,undefined,true)
     } else if (!edit && !stopKey && !args.reuseRunId && task.testPlan && !task.history.length) {
       applyPlans(root,task,policy(root,session,baseline))
     }

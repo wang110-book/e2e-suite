@@ -166,3 +166,63 @@ test('实现与预期同错时保留通过的断言，但拒绝业务验收并�
   assert.equal(result.behavior.passed,0)
   assert.throws(()=>f.correct(result),/已经通过/)
 })
+
+test('跨服务中断后凭摘要接续已生成测试，不重放写入也不重复扣费',t=>{
+  const f=fixture(t)
+  const start=f.start()
+  const write=fs.writeFileSync
+  fs.writeFileSync=function(target,...args) {
+    const result=write.call(fs,target,...args)
+    if (target===path.join(f.root,file)) throw Error('模拟进程中断')
+    return result
+  }
+  try {assert.throws(()=>f.verify(start),/模拟进程中断/)}
+  finally {fs.writeFileSync=write}
+  const source=f.read(file)
+  const service=createProjectService('one',{defaultView:'compact'})
+  service.bind([f.root])
+  const {binding}=service.call('project_overview').project
+  const hint=service.call('task_get',{binding,view:'repair'})
+  assert.equal(hint.resume.file,file)
+  assert.equal(hint.next,'task_verify')
+  assert.throws(()=>service.call('task_verify',{binding,view:'repair',matrix:bad}),/不带矩阵/)
+  const done=service.call('task_verify',{binding,view:'repair'})
+  assert.equal(done.state,'verified')
+  assert.equal(done.resumedTest,file)
+  assert.equal(done.coverageSource,'plan')
+  assert.equal(done.budget.used,0)
+  assert.equal(f.read(file),source)
+  const full=service.call('task_get',{binding,id:start.id,view:'full'})
+  assert.equal(full.added.length,1)
+  assert.ok(full.history[0].elapsedMs>0)
+})
+
+test('大范围显式成本控制分层抽样数量，未配置成本仍保持保守策略',t=>{
+  const f=fixture(t,{contract:{...rule,perCallUs:100}})
+  const done=f.verify(f.start())
+  assert.equal(done.behavior.passed,1024)
+  assert.equal(done.coverageSource,'plan')
+  assert.equal(done.state,'verified')
+})
+
+test('交接返回可执行的补测方案，免费分段与手动提供矩阵的来源可区分',t=>{
+  const f=fixture(t,{contract:null,behavior:'0至9件免费，10至20件收5元',implementation:'export function loyalty(n){return n<10?0:5}'})
+  const t1=f.start()
+  assert.equal(f.call('task_get',{id:t1.id,view:'repair'}).autoBackfill,true)
+  assert.equal(f.verify(t1).behavior.passed,21)
+  const g=fixture(t,{contract:null})
+  const t2=g.start()
+  const h=g.call('task_get',{view:'repair'})
+  assert.equal(h.testPlan[0].strategy,'supply-matrix')
+  assert.equal(h.autoBackfill,false)
+  assert.equal(g.verify(t2,{matrix:{examples:[[[110,true],0]]}}).coverageSource,'combined')
+})
+
+test('仅显式确认无副作用且唯一时简化方法登记',t=>{
+  const opts={contract:null,implementation:'export function loyalty(n){return n<10?0:5}',settings:{methods:undefined,
+    checks:[{test:'r50',behavior:'0到9件免费，10到20件收5元',pure:true}]}}
+  const f=fixture(t,opts)
+  assert.equal(f.verify(f.start()).behavior.passed,21)
+  const g=fixture(t,{...opts,implementation:opts.implementation+'\nexport function other(n){return n}'})
+  assert.throws(()=>g.start(),e=>e.details?.code==='ambiguous-pure-method')
+})
