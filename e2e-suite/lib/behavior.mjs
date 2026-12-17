@@ -156,6 +156,6 @@ export function behaviorSummary(task) {
   const executed=checks.filter(a=>a.behaviorRun===runId && runId)
   const conditions=checks.length
   const unchecked=task.checks.filter(c=>c.status!=='passed').length
-  const gaps=checks.reduce((n,a)=>n+a.behavior.partitions.reduce((sum,p)=>sum+p.unsampled,0),0)
+  const gaps=checks.some(a=>a.behavior.remaining===null)?null:checks.reduce((n,a)=>n+(a.behavior.remaining??0)+a.behavior.partitions.reduce((sum,p)=>sum+p.unsampled,0),0)
   return {planned,gaps,passed:executed.reduce((n,a)=>n+a.behavior.count,0),conditions,unchecked,runId}
 }

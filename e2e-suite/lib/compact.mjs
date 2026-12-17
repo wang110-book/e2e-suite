@@ -88,6 +88,11 @@ export function compactTask(name, task) {
   if (task.duplicate) return task
   const result = take(task,taskFields)
   if (task.behavior) result.behavior=task.behavior
+  if (task.expectationReview) result.expectationReview=task.expectationReview
+  if (task.testPlan && name!=='task_verify') {
+    result.testPlan=task.testPlan.slice(0,5)
+    result.autoBackfill=task.autoBackfill!==false && task.testPlan[0].strategy!=='supply-matrix'
+  }
   // 连续生成测试时只交回本次新增项；完整视图保留全部文件和历史。
   if (name==='task_backfill' && task.behavior && !task.preview && task.added.at(-1)?.behavior) {
     result.added=[take(task.added.at(-1),['test','file','method','behavior'])]

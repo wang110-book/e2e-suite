@@ -186,3 +186,21 @@ test('pytest 区间批量补测保留布尔值与边界，变异验证只读原�
   assert.equal(probe.killed,1,JSON.stringify(probe))
   assert.match(fs.readFileSync(path.join(dir,'price.py'),'utf8'),/>=/)
 })
+
+test('pytest 依据开工提交的整数规则生成库存交叉组合并复验',t=>{
+  const test='tests/test_stock.py::test_stock'
+  const method='stock.py#available'
+  const dir=tmpProject({'pytest.ini':'[pytest]\n','stock.py':'def available(n, held): return max(0, n-held)\n',
+    'tests/test_old.py':'def test_old(): assert True\n',
+    'e2e.behaviors.json':JSON.stringify({[test]:{method,domains:[[0,19],[0,19]],expect:['max',0,['sub','$0','$1']]}})})
+  t.after(()=>cleanup(dir))
+  commitFixture(dir)
+  const svc=createProjectService('one',{defaultView:'compact'})
+  svc.bind([dir])
+  const {binding}=svc.call('project_overview').project
+  const task=svc.call('task_start',{binding,title:'可用库存',files:['stock.py'],checks:[{test,behavior:'可用量至少为零'}],
+    methods:[{id:method,purpose:'按预留量计算库存',output:'整数',sideEffects:false}]})
+  const done=svc.call('task_verify',{binding,...{id:task.id,revision:task.revision},view:'repair'})
+  assert.equal(done.state,'verified',JSON.stringify(done))
+  assert.equal(done.behavior.passed,400)
+})

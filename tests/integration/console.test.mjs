@@ -15,8 +15,8 @@ test('任务侧栏兼容计划方法尚无调用方的记录，切换项目后�
     replaceChildren(...items) { this.children = items } })
   const view = node('div')
   const code = html.slice(html.indexOf('function taskInfo('), html.indexOf('function populate('))
-  const render = new Function('$','el','stat','when',code + ';return taskInfo')(
-    id => id === 'taskInfo' ? view : node('button'), node, node, String)
+  const render = new Function('$','el','stat','when','decisions',code + ';return taskInfo')(
+    id => id === 'taskInfo' ? view : node('button'), node, node, String, {pass:'通过'})
   const method = { id:'price.mjs#wrap', purpose:'包装费', planned:true, status:'planned' }
   const task = { state:'planned', reason:'awaiting-verification', limit:2, files:['price.mjs'],
     methods:[method], checks:[], history:[], protectedCases:[], commit:'test' }
@@ -25,6 +25,11 @@ test('任务侧栏兼容计划方法尚无调用方的记录，切换项目后�
   assert.match(JSON.stringify(view), /未识别/)
   render({...task,methods:[{...method,status:'verified',callers:['tests/wrap.test.mjs']}]})
   assert.match(JSON.stringify(view), /tests\/wrap.test.mjs/)
+  const item={decision:'pass',regressions:[],related:[],unrelated:[],missing:[]}
+  render({...task,history:[{...item,correction:{file:'a',reason:'编码',decode:['/args/0']}},
+    {...item,correction:{file:'b',reason:'重新核对',source:'abc',changed:[5]}}]})
+  assert.match(JSON.stringify(view),/按开工规则纠正/)
+  assert.match(JSON.stringify(view),/解码位置/)
   render(null)
   assert.doesNotMatch(JSON.stringify(view), /price.mjs/)
 })
