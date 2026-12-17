@@ -209,7 +209,7 @@
     'unknown-dependency':'依赖关系不明确', 'shared-dependency':'涉及共享依赖',
     'ambiguous-method':'无法唯一识别方法', 'ambiguous-new-test':'新增用例名称重复',
     'inventory-unavailable':'无法核对项目文件', 'shared-config':'配置发生变化', 'shared-code':'公共代码变化',
-    'baseline-unknown':'缺少修改前证据', 'prepared-failures':'已记录修改前失败', 'coverage-reduced':'受保护用例减少',
+    'baseline-unknown':'缺少修改前证据', 'prepared-failures':'已记录修改前失败', 'coverage-reduced':'受保护用例减少', 'assertion-review':'旧测试断言有变化，待复核',
     'runner-changed':'测试入口已变化', 'clean-revision-required':'需要干净的 Git 提交', 'already-prepared':'已有基线',
     'unrelated-baseline':'无法确认基线所属分支', 'incomplete-case-evidence':'用例标识不完整或重复',
     'ambiguous-test-identity':'无法唯一识别用例', 'retry-pending':'待复验',
@@ -476,6 +476,7 @@
           for (const file of delivery.added||[]) panel.append(stat('新增测试',file))
         }
         if (run.parentRunId) panel.append(stat('复验来源',run.parentRunId))
+        for (const name of run.changedAssertions || []) panel.append(stat('请核对原测试断言',name))
         for (const name of run.missingCases || []) panel.append(stat('缺少受保护用例',name))
         for (const [index,attempt] of run.attempts.entries()) {
           panel.append(el('h2',(attempt.stage==='build'?'构建':'测试')+' · '+(index+1)),

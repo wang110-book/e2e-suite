@@ -3,6 +3,7 @@ import path from 'node:path'
 import {createHash} from 'node:crypto'
 import {git, hash, localFile} from './task-assets.mjs'
 import {projectDir, publish, runDetail, listRuns, sessionKey} from './project-store.mjs'
+import {baselineAssertions, fingerprint} from './assertion-history.mjs'
 import {methodWasCalled} from './method-evidence.mjs'
 
 const directory=(root,baseline)=>path.join(projectDir(root),'coverage',baseline.id)
@@ -20,7 +21,7 @@ export function rememberCoverage(root,baseline,head,run) {
   if (fs.existsSync(path.join(dir,file))) return
   if (git(root,'status','--porcelain=v1','-z','--untracked-files=all','--','.') ||
       git(root,'rev-parse','--verify','HEAD').trim()!==head) return
-  try { publish(dir,file,{commit:head,runId:run.runId,cases}) }
+  try { publish(dir,file,{commit:head,runId:run.runId,cases,assertions:baselineAssertions(root,cases)}) }
   catch (e) { if (!fs.existsSync(path.join(dir,file))) throw e }
 }
 
@@ -47,7 +48,7 @@ export function stageCoverage(root,task,assets,passed,runId) {
       .update('blob '+bytes.length+'\0').update(bytes).digest('hex')
     const blobs=[blob(raw)]
     if (raw.includes('\r\n')) blobs.push(blob(Buffer.from(raw.toString('utf8').replaceAll('\r\n','\n'))))
-    const data={commit:task.commit,file,cases,blobs}
+    const data={commit:task.commit,file,cases,blobs,assertion:fingerprint(file,raw,new Set(cases))}
     const name=task.commit+'-'+hash(JSON.stringify(data))+'.pending'
     const dest=path.join(dir,name)
     if (!fs.existsSync(dest)) {
@@ -58,7 +59,7 @@ export function stageCoverage(root,task,assets,passed,runId) {
 }
 
 // 仅继承当前提交的祖先，合并提交取并集。同目录切换到兄弟分支时不串用。
-export function inheritedCoverage(root,baseline,head) {
+export function inheritedCoverage(root,baseline,head,assertions=[]) {
   const dir=directory(root,baseline)
   if (!fs.existsSync(dir)) return []
   const files=fs.readdirSync(dir).filter(f=>f.endsWith('.json') || f.endsWith('.pending'))
@@ -83,6 +84,7 @@ export function inheritedCoverage(root,baseline,head) {
     if (data.commit!==commit || !Array.isArray(data.cases) || !data.cases.every(n=>typeof n==='string') ||
         file!==commit+'-'+hash(JSON.stringify(data.cases))+'.json') throw Error('跨轮用例记录异常')
     for (const name of data.cases) names.add(name)
+    for (const record of data.assertions||[]) assertions.push(record)
   }
   // 已由干净开工记录覆盖的用例无需再查 Git。检索整个区间以捕获先提交后删测。
   for (const record of pending) {
@@ -93,7 +95,10 @@ export function inheritedCoverage(root,baseline,head) {
     if (cases.every(n=>names.has(n))) continue
     const objects=new Set(git(root,'--no-replace-objects','--literal-pathspecs','rev-list',
       '--objects','--no-object-names',head,'^'+commit,'--',file).trim().split(/\r?\n/))
-    if (blobs.some(id=>objects.has(id))) for (const name of cases) names.add(name)
+    if (blobs.some(id=>objects.has(id))) {
+      for (const name of cases) names.add(name)
+      if (data.assertion) assertions.push(data.assertion)
+    }
   }
   return [...names]
 }

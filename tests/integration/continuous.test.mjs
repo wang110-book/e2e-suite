@@ -150,6 +150,8 @@ test('干净开工积累跨轮通过用例，改名或删减不能通过，同�
   fix(red())
   const baseline=protectionFor(root)
   const second=commitFixture(root)
+  write('tests/sum.test.mjs',sum.replace('assert.equal(first+second,5)','assert.ok(first+second)'))
+  assert.equal(runGate(root,{force:true,full:true}).reason,'assertion-review')
   // 新任务创建前，也必须发现刚提交的用例被同数量的新名称替换。
   write('tests/sum.test.mjs',sum.replace("'sum'","'new-name'"))
   assert.deepEqual(runGate(root,{force:true,full:true}).missingCases,['sum'])

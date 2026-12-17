@@ -53,6 +53,7 @@ export function repairBrief(task, binding, config, assets, guidance) {
   } else {
     take(result,'files',task.files)
     take(result,'missing',last.missing)
+    take(result,'changedAssertions',last.changedAssertions)
     take(result,'outside',last.changes?.outside)
     const blocked=task.stalled>=2 || !budget.remaining || Math.min(task.level,config.level)<4
     const allowed=task.state==='repairable' && !blocked && last.related.length && task.files.length

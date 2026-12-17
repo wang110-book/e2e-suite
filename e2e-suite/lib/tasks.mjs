@@ -12,6 +12,7 @@ import { methodTargets, methodWasCalled } from './method-evidence.mjs'
 import { measure } from './task-cost.mjs'
 import { progress, repairBrief, repairRequest, selectTarget, patchResults } from './repair.mjs'
 import { handoffStatus, handoffInventory, taskEntries } from './task-assets.mjs'
+import {baselineAssertions} from './assertion-history.mjs'
 import { rememberCoverage, matchingRun, stageCoverage } from './continuity.mjs'
 
 function required(text, max = 300) {
@@ -294,7 +295,7 @@ function characterize(root, session, task) {
     return save(root,task)
   }
   publishProtection(root, { commit:task.commit, runner:task.runner, requirement:task.title, cases:ids,
-    failing:[], total:ids.length, skipped:0, origin:'characterization', runId:result.runId, initialRun:task.beforeRun })
+    assertions:baselineAssertions(root,ids,assets.tests.map(t=>t.file)), failing:[], total:ids.length, skipped:0, origin:'characterization', runId:result.runId, initialRun:task.beforeRun })
   const baseline = protectionFor(root)
   task.bootstrap.status = 'characterized'
   task.bootstrap.runId = result.runId
@@ -419,7 +420,7 @@ function verify(root, session, task, {edit, correction, requestHash, stopKey, br
   const entry = { runId: result.runId, at: new Date().toISOString(), decision: result.decision, reason: result.reason,
     progress:previous?.length || edit || changes.charged ? progress(previous,related,valid,missing) : undefined,
     total:result.evidence?.total, skipped:result.evidence?.skipped,
-    sourceDigest:before.files,
+    sourceDigest:before.files, changedAssertions:result.changedAssertions,
     ...(assets.inputsCovered && afterAssets.inputsCovered ? {inputsCovered:true} : {}),
     ...(task.history.at(-1)?.sourceDigest === before.files ? {sameSourceAs:task.history.at(-1).runId} : {}),
     ...(requestHash ? {requestHash, inputRevision:task.revision} : {}),
