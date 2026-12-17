@@ -212,7 +212,11 @@ test('补丁写入中断保留意图，重发只给恢复指引；历史失败�
   assert.deepEqual(fail.historical,['past'])
   const rename=fs.renameSync
   try {
-    fs.renameSync=(from,to)=>{if(to===path.join(root,'a.mjs'))throw Error('simulated interruption');return rename(from,to)}
+    const target=fs.realpathSync.native(path.join(root,'a.mjs'))
+    fs.renameSync=(from,to)=>{
+      if (path.basename(to)==='a.mjs' && fs.realpathSync.native(to)===target) throw Error('simulated interruption')
+      return rename(from,to)
+    }
     assert.throws(()=>run('task_repair',fail,fix),/simulated interruption/)
   } finally {fs.renameSync=rename}
   assert.equal(run('task_repair',fail,fix).next,'task_verify')
