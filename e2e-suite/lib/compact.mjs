@@ -93,6 +93,7 @@ export function compactTask(name, task) {
   result.protectedCount = task.protectedCases.length
   if (last) {
     const item = take(last,['runId','decision','reason','total','skipped','budget','correction','sameSourceAs'])
+    if (last.progress) item.progress = bounded(last.progress,['cleared','introduced'],5)
     if (last.changes) item.changes = success && !last.changes.outside?.length
       ? {kind:last.changes.kind,charged:last.changes.charged}
       : bounded(last.changes,['implementation','outside','testFiles'])

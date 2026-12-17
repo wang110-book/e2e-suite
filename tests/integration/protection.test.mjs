@@ -21,6 +21,23 @@ function connect(root) {
   return (name, args = {}) => service.call(name, { binding, ...args })
 }
 
+test('带空格的子模块只采集本模块改动，记录真实提交并拦截旧用例删减', t => {
+  const prefix = 'packages/购物 车'
+  const root = tmpProject({[prefix+'/package.json']:pkg, [prefix+'/'+file]:suite(), 'other.mjs':'export default 1'})
+  t.after(()=>cleanup(root))
+  const head = commitFixture(root)
+  const module = path.join(root,prefix)
+  assert.equal(connect(module)('baseline_prepare').protection.commit,head)
+  fs.writeFileSync(path.join(root,'other.mjs'),'export default 2')
+  fs.writeFileSync(path.join(module,file),suite('', 'test.skip'))
+  const result = runGate(module, {commit:'untrusted'})
+  assert.equal(result.reason,'coverage-reduced')
+  assert.deepEqual(result.missingCases,['cart'])
+  const evidence = runDetail(module,result.runId)
+  assert.equal(evidence.commit,head)
+  assert.deepEqual(evidence.changedFiles,[file])
+})
+
 test('准备基线只接受干净提交，保护既有用例，拒绝跳过、改名与重新覆盖', () => {
   const root = fixture()
   try {

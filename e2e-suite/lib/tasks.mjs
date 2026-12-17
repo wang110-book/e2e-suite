@@ -10,6 +10,8 @@ import { assetPage, compactTask, conditional, relatedAssets } from './compact.mj
 import { checkExample, decodedExample } from './example-input.mjs'
 import { methodTargets, methodWasCalled } from './method-evidence.mjs'
 import { measure } from './task-cost.mjs'
+import { progress, repairBrief, repairRequest, selectTarget } from './repair.mjs'
+import { handoffStatus, handoffInventory } from './task-assets.mjs'
 
 function required(text, max = 300) {
   if (typeof text !== 'string' || !text.trim() || text.length > max || /[\r\n\0]/.test(text)) throw Error('请填写有效的单行任务字段')
@@ -31,7 +33,7 @@ function readTask(root, id) {
 
 const used = task => task.attempts + (task.externalAttempts || 0)
 function report(task) {
-  const { initial, frozen, snapshot, owner, pendingCorrection, ...view } = task
+  const { initial, frozen, snapshot, owner, pendingCorrection, writer, ...view } = task
   if (task.bootstrap) {
     const { source, ...summary } = task.bootstrap
     view.bootstrap = { ...summary, initialDigest: source.files }
@@ -48,6 +50,23 @@ export function recentTask(root, session) {
     if (task.owner === sessionKey(session)) return report(task)
   }
   return null
+}
+
+function resumable(root,session) {
+  if (!session) throw Error('无稳定会话标识，请显式提供任务 id')
+  const folder=dir(root), matches=[]
+  if (!fs.existsSync(folder)) return {matches}
+  const status=handoffStatus(root)
+  const head=status?.head ?? git(root,'rev-parse','--verify','HEAD').trim()
+  const owner=sessionKey(session)
+  for (const id of fs.readdirSync(folder).filter(i=>/^\d{13}-[0-9a-f-]{36}$/.test(i)).sort().reverse()) {
+    const task=readTask(root,id)
+    if (task.owner===owner && task.commit===head && !['verified','completed-with-history'].includes(task.state)) {
+      matches.push(task)
+      if (matches.length===6) break
+    }
+  }
+  return {matches,head,status}
 }
 
 function save(root, task, assets, level = task.level) {
@@ -101,14 +120,14 @@ function lookupMethod(root, method) {
     ? { ...saved, ...method } : method
 }
 
-function snapshot(root, assets) {
+function snapshot(root, assets, readHead) {
   const entry = ['package.json', 'pytest.ini', 'pyproject.toml', 'setup.cfg', 'tox.ini'].map(file => {
     const p = path.join(root, file)
     return fs.existsSync(p) ? hash(fs.readFileSync(p)) : null
   })
   return { files: hash(JSON.stringify(assets.hashes)), entry: hash(JSON.stringify(entry)),
     hashes: assets.hashes, tests: assets.tests.map(t => t.file),
-    head: git(root, 'rev-parse', '--verify', 'HEAD').trim() }
+    head: readHead ?? git(root, 'rev-parse', '--verify', 'HEAD').trim() }
 }
 
 function policy(root, session, baseline, allowEmpty = false) {
@@ -209,7 +228,15 @@ function blockFrozen(file, change) {
     'review-protected-file', 'task_get', { file, change }, false)
 }
 
-function taskInventory(root, task) {
+function taskInventory(root, task, status) {
+  if (status?.head===task.commit && task.state==='repairable') {
+    try {
+      const first=JSON.parse(fs.readFileSync(path.join(dir(root),task.id,version(1)),'utf8'))
+      if (first.id===task.id && first.commit===task.commit && first.snapshot.hashes) {
+        return handoffInventory(root, first.snapshot.hashes, status.paths)
+      }
+    } catch { /* 旧记录或复杂文件变化时使用完整索引 */ }
+  }
   try { return inventory(root) }
   catch (e) {
     // Git 仍会列出工作树中已删除的跟踪文件，此时索引可能在 inspect 前中断。
@@ -221,8 +248,8 @@ function taskInventory(root, task) {
   }
 }
 
-function inspect(root, task, assets) {
-  const current = snapshot(root, assets)
+function inspect(root, task, assets, readHead) {
+  const current = snapshot(root, assets, readHead)
   if (current.head !== task.initial.head || current.entry !== task.initial.entry) throw Error('任务提交或测试入口已变动，请重新核对')
   for (const [file, digest] of Object.entries(task.frozen)) {
     if (assets.hashes[file] !== digest) blockFrozen(file, describeTestChange(root, task, file, assets.hashes[file]))
@@ -314,7 +341,7 @@ function changeBatch(task, current, edit, correction, limit) {
   return { kind, implementation, outside, testFiles, charged: kind === 'external-repair' }
 }
 
-function verify(root, session, task, edit, correction, requestHash, stopKey) {
+function verify(root, session, task, {edit, correction, requestHash, stopKey, brief} = {}) {
   const assets = taskInventory(root, task)
   const before = inspect(root, task, assets)
   const current = policy(root, session, protectionFor(root))
@@ -373,6 +400,7 @@ function verify(root, session, task, edit, correction, requestHash, stopKey) {
     if (passed.has(added.test)) added.passedRun ||= result.runId
   }
   const entry = { runId: result.runId, at: new Date().toISOString(), decision: result.decision, reason: result.reason,
+    progress:previous?.length || edit || changes.charged ? progress(previous,related,valid,missing) : undefined,
     total:result.evidence?.total, skipped:result.evidence?.skipped,
     sourceDigest:before.files,
     ...(task.history.at(-1)?.sourceDigest === before.files ? {sameSourceAs:task.history.at(-1).runId} : {}),
@@ -410,7 +438,9 @@ function verify(root, session, task, edit, correction, requestHash, stopKey) {
       }
     }
   } else task.reason = 'incomplete'
-  return save(root, task, afterAssets, current.level)
+  const saved=save(root, task, brief ? undefined : afterAssets, current.level)
+  if (!brief) return saved
+  return repairBrief(saved,brief.binding,current,afterAssets,{changedFiles:changedFiles(task,after)})
 }
 
 function backfill(root, task, args, assets) {
@@ -491,22 +521,24 @@ function correct(root, session, task, args, assets) {
   return finishCorrection(root, session, task)
 }
 
-function finishCorrection(root, session, task, requestHash) {
+function finishCorrection(root, session, task, requestHash, brief) {
   const { change } = task.pendingCorrection
   const digest = hash(fs.readFileSync(localFile(root, change.file)))
   delete task.pendingCorrection
   if (digest === change.before) {
     task.reason = 'correction-not-applied'
-    return save(root, task)
+    const saved=save(root, task)
+    return brief ? repairBrief(saved,brief.binding,null,null,{reason:task.reason}) : saved
   }
   if (digest !== change.after) throw Error('纠错文件与记录不一致，请核对')
   const added = task.added.find(t => t.file === change.file)
   added.digest = task.frozen[change.file] = digest
-  return verify(root, session, task, undefined, change, requestHash)
+  return verify(root, session, task, {correction:change,requestHash,brief})
 }
 
-function repair(root, session, task, args, assets, current) {
+function repair(root, session, task, args, assets, current, request) {
   const last = task.history.at(-1)
+  if (task.state==='repairable' && last?.related.length) args=selectTarget(args,last,task)
   if (task.state !== 'repairable' || !last?.related.includes(args.failure)) refuse('unrelated-failure',
     '没有可自动修复的关联失败。请核对任务状态，勿改动无关模块。', 'review-failures', 'task_get', {}, false)
   if (!task.files.includes(args.file) || task.frozen[args.file]) refuse('out-of-scope',
@@ -518,25 +550,67 @@ function repair(root, session, task, args, assets, current) {
   const { before, after } = args
   if (typeof before !== 'string' || !before.trim() || typeof after !== 'string' || before === after ||
       before.length > 8192 || after.length > 8192 || source.indexOf(before) < 0 || source.indexOf(before) !== source.lastIndexOf(before)) {
-    throw Error('补丁需要唯一匹配的原文和不同的替换内容，最多各 8192 字')
+    refuse('invalid-patch','补丁需要唯一匹配的原文和不同的替换内容，最多各 8192 字',
+      'review-patch','task_repair',{file:args.file})
   }
   if (hash(source) !== assets.hashes[args.file]) throw Error('仅支持未发生变化的 UTF-8 源文件')
   const next = source.replace(before, () => after)
   const edit = { failure: args.failure, file: args.file, before: hash(source), after: hash(next), reason: required(args.reason) }
+  if (request) edit.request=request
+  const targetDigest=hash(JSON.stringify({...current.hashes,[args.file]:edit.after}))
+  // 仅识别同一轮连续失败。已经通过或证据中断后，不沿用旧结论拒绝新的补丁。
+  let prior
+  for (let i=task.history.length-1; i>=0; i--) {
+    const h=task.history[i]
+    if (h.missing.length || !h.related.includes(edit.failure)) break
+    if (h.sourceDigest===targetDigest) { prior=h; break }
+  }
+  if (prior) refuse('repeat-failed-snapshot','该补丁会回到同一用例已失败的源码版本，请调整方案。',
+    'review-patch','task_get',{id:task.id,runId:prior.runId,file:edit.file})
   // 写入前先消耗一次预算并留下意图。进程中断后必须重新验证，不能重复应用同一补丁。
   task.attempts++
   task.state = 'pending'
   task.reason = 'repair-in-progress'
   task.pendingEdit = edit
-  save(root, task)
-  replaceFile(root, args.file, edit.before, next)
-  delete task.pendingEdit
-  return verify(root, session, task, edit)
+  const writer=task.writer={id:randomUUID(),pid:process.pid}
+  const marker=writerPath(root,task)
+  fs.writeFileSync(marker,'',{flag:'wx',mode:0o600})
+  try {
+    save(root, task)
+    replaceFile(root, args.file, edit.before, next)
+    delete task.pendingEdit
+    delete task.writer
+    return verify(root, session, task, {edit,brief:args.view==='repair'?args:null})
+  } finally {
+    try { fs.unlinkSync(marker) } catch { /* 已完成版本不再引用标记 */ }
+  }
+}
+
+function writerPath(root,task) {
+  const {id,pid}=task.writer
+  if (!/^[0-9a-f-]{36}$/.test(id) || !Number.isSafeInteger(pid) || pid<=0) throw Error('无效修复进程记录')
+  return path.join(dir(root),task.id,id+'.writing')
+}
+
+function writing(root,task) {
+  if (!task.pendingEdit || !task.writer || !fs.existsSync(writerPath(root,task))) return false
+  try { process.kill(task.writer.pid,0); return true }
+  catch(e) { return e.code!=='ESRCH' }
 }
 
 export function callTask(root, session, name, args, stopKey) {
   if (name === 'task_start') return start(root, session, args)
-  const task = name === 'task_assets' && args.id === undefined ? null : readTask(root, args.id)
+  const brief=args.view==='repair'?args:null
+  let task, readHead, readStatus
+  if (name==='task_get' && brief && args.id===undefined) {
+    // 只在本次只读续接内复用刚解析的提交，写入和验收仍独立检查。
+    const {matches,head,status}=resumable(root,session)
+    readStatus=status
+    readHead=head
+    if (matches.length!==1) return {binding:args.binding,next:matches.length?'select-task':'no-open-task',
+      candidates:matches.slice(0,5).map(({id,title,state,revision})=>({id,title,state,revision})),more:matches.length>5}
+    task=matches[0]
+  } else task = name === 'task_assets' && args.id === undefined ? null : readTask(root, args.id)
   if (task && task.owner !== sessionKey(session)) throw Error('当前会话无法操作该任务')
   if (name === 'task_assets') {
     const assets = task ? taskInventory(root, task) : inventory(root)
@@ -554,6 +628,26 @@ export function callTask(root, session, name, args, stopKey) {
   }
   if (name === 'task_get') {
     const scope = {binding:args.binding,owner:task.owner}
+    if (brief) {
+      try {
+        if (writing(root,task)) return {binding:args.binding,id:task.id,revision:task.revision,
+          state:'pending',reason:'repair-in-progress',next:'wait'}
+        const baseline=protectionFor(root)
+        if ((baseline?.id ?? null)!==task.baselineId) {
+          return repairBrief(report(task),args.binding,null,null,{reason:'baseline-changed'})
+        }
+        if (args.id!==undefined && task.state==='repairable') readStatus=handoffStatus(root)
+        const assets=taskInventory(root,task,readStatus)
+        const current=inspect(root,task,assets,readHead ?? readStatus?.head)
+        const config=policy(root,session,baseline)
+        if (current.files!==task.snapshot.files && !task.snapshot.hashes) {
+          return repairBrief(report(task),args.binding,null,null,{reason:'snapshot-changed'})
+        }
+        return repairBrief(report(task),args.binding,config,assets,{changedFiles:changedFiles(task,current)})
+      } catch(e) {
+        return repairBrief(report(task),args.binding,null,null,{reason:e.details?.code,recovery:e.details?.recovery})
+      }
+    }
     const value = { ...report(task), guidance: currentGuidance(root, session, task, undefined, scope) }
     if (args.view !== 'compact') return value
     const compact = compactTask(name, value)
@@ -579,6 +673,12 @@ export function callTask(root, session, name, args, stopKey) {
       refuse('request-reused','请求标识已使用，请核对最新任务后为新复验提供新标识。','refresh-task','task_get')
     }
   }
+  const request=name==='task_repair'?repairRequest(task,args):null
+  if (writing(root,task)) {
+    if (request?.receipt) return {...request.receipt,next:'wait',message:'修复尚在执行，请等待后读取最新任务。'}
+    refuse('repair-in-progress','修复仍在执行，暂勿重复写入或复验。','wait','task_get',{id:task.id})
+  }
+  if (request?.receipt) return request.receipt
   if (task.revision !== args.revision) refuse('stale-revision', '任务已变化，请重新读取 task_get 并核对最新结果，勿直接重放写入。',
     'refresh-task', 'task_get', { id: task.id })
   const baseline = protectionFor(root)
@@ -589,7 +689,7 @@ export function callTask(root, session, name, args, stopKey) {
     '无修改前保护，先在原实现上新增测试并调用 task_characterize', 'characterize-first', 'task_characterize')
   if (task.pendingCorrection) {
     if (name !== 'task_verify') throw Error('纠错尚未完成，先调用 task_verify 核对')
-    return finishCorrection(root, session, task, requestHash)
+    return finishCorrection(root, session, task, requestHash, brief)
   }
   if (task.pendingTest) {
     const { file, digest } = task.pendingTest
@@ -603,8 +703,9 @@ export function callTask(root, session, name, args, stopKey) {
   if (task.pendingEdit && name !== 'task_verify') throw Error('上次修复尚未完成，请先重新验证')
   if (name === 'task_verify') {
     const edit = task.pendingEdit
+    delete task.writer
     delete task.pendingEdit
-    return verify(root, session, task, edit, undefined, requestHash, stopKey)
+    return verify(root, session, task, {edit, requestHash, stopKey, brief})
   }
   const config = policy(root, session, baseline)
   const assets = taskInventory(root, task)
@@ -619,5 +720,5 @@ export function callTask(root, session, name, args, stopKey) {
     refuse('repair-stopped', '任务修复未授权或预算已用尽。停止自动修复，保留当前任务和预算。',
       'stop-writing', 'task_get', { used: used(task), limit: Math.min(config.limit, task.limit) }, false)
   }
-  return repair(root, session, task, args, assets, current)
+  return repair(root, session, task, args, assets, current, request)
 }

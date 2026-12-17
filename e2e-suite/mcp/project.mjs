@@ -22,12 +22,15 @@ const patchFields = Object.fromEntries(Object.entries(fields).map(([k, spec]) =>
 const object = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false })
 function tool(name, description, properties, required, readOnly = false) {
   if (readOnly && properties.binding) required = required.filter(k=>k!=='binding')
-  if (name.startsWith('task_') || name === 'project_overview' || name === 'project_run') properties = {...properties,view}
+  if (name.startsWith('task_') || name === 'project_overview' || name === 'project_run') {
+    properties = {...properties,view:['task_get','task_verify','task_repair'].includes(name)?repairView:view}
+  }
   return { name, description, inputSchema: object(properties, required), annotations: { readOnlyHint: readOnly } }
 }
 
 const text = { type: 'string' }
 const view = { enum:['compact','full'], description:'MCP 默认 compact，完整详情用 full' }
+const repairView = {enum:['compact','full','repair'],description:'repair 返回续接所需的失败范围、预算和下一步'}
 const ifNoneMatch = { type:'string',pattern:'^[a-f0-9]{32}$',description:'上次摘要的 etag，仅适用于 compact' }
 const strings = { type: 'array', items: text }
 const taskRef = { binding, id: text, revision: { type: 'integer' } }
@@ -45,7 +48,7 @@ export const projectTools = [
   tool('task_start', '已知目标文件可直接建任务，返回 relatedAssets 和 guidance。checks 填行为和用例名，files 仅列获准修复的实现。空项目先加特征测试并调用 task_characterize。',
     { binding, title: text, files: strings, checks: { type: 'array', items: check }, methods: { type: 'array', items: method } },
     ['binding', 'title', 'files', 'checks']),
-  tool('task_get', '按需读最新版本、保护、预算、变更和最近结论。完整历史用 full。unchanged 仅表示摘要未变。', { binding, id: text, ifNoneMatch }, ['binding', 'id'], true),
+  tool('task_get', '交接用 view=repair，唯一未完成任务可省 id，返回 binding。其他视图必填 id，完整历史用 full。', { binding, id: text, ifNoneMatch }, ['binding'], true),
   tool('task_characterize', '仅用于零测试受限任务。在未改动的旧实现上执行新写的特征测试。全部通过后保护这些用例，不得把新需求当作历史行为。',
     taskRef, ['binding','id','revision']),
   tool('task_backfill', 'L3 补测。args 中直接传入原生数组、对象等，禁止逐项 JSON.stringify。previewOnly 可预览。遇到 ambiguous-json 按路径重发，确认字面字符串用 literalStrings。',
@@ -59,9 +62,9 @@ export const projectTools = [
     ['binding', 'id', 'revision', 'file', 'decode', 'reason']),
   tool('task_verify', '严格运行完整测试。成功后可直接报告三项结论及 runId。duplicate 表示旧操作回执，本次未执行。',
     { ...taskRef, requestId:{type:'string',minLength:1,maxLength:100,description:'可选。仅重发同一请求时复用，新复验用新值。'} }, ['binding', 'id', 'revision']),
-  tool('task_repair', '仅在任务 repairable 时，应用当前会话针对关联失败的单处实现补丁并立即全量复验。不可改测试、放宽验收或修复无关问题。',
-    { ...taskRef, failure: text, file: text, before: text, after: text, reason: text },
-    ['binding', 'id', 'revision', 'failure', 'file', 'before', 'after', 'reason']),
+  tool('task_repair', '仅 repairable。单个关联失败或唯一授权文件可分别省略 failure 或 file。单处唯一替换，自动完整复验。重发复用 requestId。',
+    { ...taskRef, failure: text, file: text, before: text, after: text, reason: text, requestId:{type:'string',minLength:1,maxLength:100} },
+    ['binding', 'id', 'revision', 'before', 'after', 'reason']),
   { ...tool('project_overview', '取得工作区 binding、能力和最近结论。同一工作区复用 binding。设置来源和历史用 full。', { binding, ifNoneMatch }, [], true),
     _meta: { ui: { resourceUri, surface: 'project', visibility: ['model', 'app'] } } },
   tool('settings_get', '只读配置、版本号、作用域和近期变更。', { binding }, ['binding'], true),
@@ -144,9 +147,10 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
         'review-fields', name, { allowed: Object.keys(schema.properties) })
       throw Error('只能使用宿主提供的工作区绑定与声明的字段')
     }
-    const missing = schema.required.find(k => args[k] === undefined)
+    const required = name==='task_get' && args.view!=='repair' ? ['id'] : schema.required
+    const missing = required.find(k => args[k] === undefined)
     if (missing && name.startsWith('task_')) refuse('missing-field', '缺少参数 ' + missing,
-      'review-fields', name, { required: schema.required })
+      'review-fields', name, { required })
     if (missing) throw Error('缺少参数 ' + missing)
     const implicit = args.binding === undefined && projects.length === 1 && tool.annotations.readOnlyHint
     const project = implicit ? projects[0] : projects.find(p => p.binding === args.binding)
@@ -158,12 +162,12 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
     if (implicit) args = {...args,binding:project.binding}
     if (fs.realpathSync.native(root) !== root) throw Error('项目路径已变化')
     const compact = (args.view ?? defaultView) === 'compact'
-    if (args.view !== undefined && !view.enum.includes(args.view)) throw Error('view 必须是 compact 或 full')
+    if (args.view !== undefined && !schema.properties.view.enum.includes(args.view)) throw Error('不支持的 view 参数')
     if (args.ifNoneMatch !== undefined && (!compact || typeof args.ifNoneMatch !== 'string' || !/^[a-f0-9]{32}$/.test(args.ifNoneMatch))) {
       throw Error('ifNoneMatch 仅接受 compact 返回的 etag')
     }
     if (name.startsWith('task_')) {
-      const result = callTask(root, session, name, {...args,view:compact?'compact':'full'})
+      const result = callTask(root, session, name, {...args,view:args.view ?? defaultView})
       return compact && name !== 'task_assets' && name !== 'task_get' ? compactTask(name,result) : result
     }
     if (name === 'runs_list') {
