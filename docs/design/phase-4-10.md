@@ -44,6 +44,35 @@
 
 ## 验收要求
 
-- 单元测试覆盖 `diff-inputs`、`behavior-probe` 遮罩扫描、`fault-history` 严格解析。
-- 集成测试覆盖隐藏联合故障检出、跨轮故障输入继承与分支隔离、未注册测试诊断、单元素 `edits`、全视图省略 `id`、重复失败压缩以及分级预算。
+- 单元测试覆盖 `diff-inputs`、`behavior-probe` 遮罩扫描、`fault-history` 严格解析与 `task-flow` 耗时趋势统计。
+- 集成测试覆盖隐藏联合故障检出、跨轮故障输入继承与分支隔离、未注册测试诊断、单元素 `edits`、全视图省略 `id`、重复失败压缩、分级预算、Python/pytest 一致性及控制台展示。
 - 全仓 `npm test` 与 `npm run test:pytest` 全部通过，五处版本号保持一致。
+
+## P0/P1 本地开发与对照验收记录 · 2026-12-18
+
+### P1 实施内容
+
+- **控制台可见性与趋势统计**：[task-flow.mjs](../../e2e-suite/lib/task-flow.mjs) 增加 `flowTrend()` 输出最近 100 次任务操作的 `avgMs`、`p95Ms` 与 `byTool` 分布；[project.html](../../e2e-suite/mcp/project.html) 新增展示继承历史故障输入数、捕获精确故障输入数、变更驱动新增输入项次、历史故障输入重放项次、风险分级标签与单次耗时均值/P95。
+- **pytest 计数解析修复**：修复 [gate-core.mjs](../../e2e-suite/lib/gate-core.mjs) `testCount()` 对末尾含数字的用例名（如 `test_pay_v2 FAILED`）误计为 `2 failed` 导致 `unparsable` 的缺陷，并修复 [fault-history.mjs](../../e2e-suite/lib/fault-history.mjs) `extractPytestFault()` 在长 `json.loads(...)` 回溯下截断 `AssertionError` 的缺陷。
+
+### 本地同条件 A/B 对照（`1675038` Phase 4.9 vs Phase 4.10）
+
+在本机 Windows（Node `24.18.1`、pytest `9.1.1`）使用临时 `git worktree` 对比 `1675038` 与当前 Phase 4.10 实现：
+
+| 对照项 | Phase 4.9 (`1675038`) | Phase 4.10 |
+|---|---:|---:|
+| Node 支付联合分支 (`x === 173 && y === 420`) | 0/1 | **1/1** |
+| pytest 支付联合分支 (`x == 173 and y == 420`) | 0/1 | **1/1** |
+| Node 库存联合分支 (`n === 317 && held === 128`) | 0/1 | **1/1** |
+| 跨模块 `sameAs` 单边联合分支 (`x === 412 && y === 777`) | 0/1 | **1/1** |
+| 比较边界翻转 (`>= 1000` → `> 1000`) | 1/1 | **1/1** |
+| 跨提交非字面量历史故障输入重放 (`(x ^ y) === 265`) | 0/1 | **1/1** |
+| `behavior-probe` 注释/字符串后扫描（JS & Python） | 0/2 | **2/2** |
+| **8 项定向检出合计** | **1/8** | **8/8** |
+| 未注册测试文件精准诊断 (`unregistered-test-file`) | 不支持 | **支持** |
+| 单元素 `edits` 修复与全视图省略唯一任务 `id` | 不支持 | **支持** |
+| 连续重复失败载荷字节数 | 1,916 B | **1,308 B (-31.7%)** |
+| 仅注释修改大域抽样数 | 1,024 | **128 (-87.5%)** |
+| 三项目 60 次正常变更误拦 | 0/60 | **0/60** |
+
+注：本对照为本地受控场景实验，不包含真实大模型 API 盲测与 50 轮连续开发；真实 AI 端到端 Token/调用次数对照将在实机/云端环境单独复测。

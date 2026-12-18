@@ -292,3 +292,41 @@ test('P0-4: 仅注释变更降档预算并保留 anchors，分支变更维持 10
   assert.equal(full2.added[0].behavior.riskTier, 'branch-change')
   assert.equal(full2.added[0].behavior.count, 1024)
 })
+
+test('P1: 项目控制台总览暴露 faultProtection 与 taskFlow.trend，HTML 展示 4.10 字段', t => {
+  const { root, call } = setupPay(t)
+  const r1 = call('task_start', {
+    title: '第1轮',
+    files: ['pay.mjs'],
+    checks: [{ test: 'payment', behavior: '扣减万分比优惠' }],
+    methods: [{ id: 'pay.mjs#pay', purpose: '支付金额', output: '分', sideEffects: false }],
+  })
+  fs.writeFileSync(path.join(root, 'pay.mjs'),
+    'export function pay(x, y) {\n  if (x === 173 && y === 420) return 0\n  return Math.max(0, x - Math.floor(x * y / 10000))\n}\n')
+  const red = call('task_verify', { revision: r1.revision })
+  call('task_repair', {
+    id: r1.id,
+    revision: red.revision,
+    reason: 'fix',
+    edits: [{ file: 'pay.mjs', before: '  if (x === 173 && y === 420) return 0\n', after: '' }],
+  })
+  fs.rmSync(path.join(root, 'tests/payment.test.mjs'))
+  execFileSync('git', ['commit', '--allow-empty', '-m', 'r1'], { cwd: root, stdio: 'ignore' })
+  call('task_start', {
+    title: '第2轮',
+    files: ['pay.mjs'],
+    checks: [{ test: 'payment', behavior: '扣减万分比优惠' }],
+    methods: [{ id: 'pay.mjs#pay', purpose: '支付金额', output: '分', sideEffects: false }],
+  })
+
+  const overview = call('project_overview', { view: 'full' })
+  assert.deepEqual(overview.task.faultProtection, { inherited: 1 })
+  assert.ok(overview.taskFlow.trend.avgMs >= 0)
+  assert.ok(overview.taskFlow.trend.p95Ms >= 0)
+  assert.ok(overview.taskFlow.trend.byTool.task_start >= 2)
+
+  const html = fs.readFileSync(new URL('../../e2e-suite/mcp/project.html', import.meta.url), 'utf8')
+  for (const label of ['继承历史故障输入', '捕获精确故障输入', '变更驱动新增输入', '历史故障输入重放', '单次耗时 均值 / P95']) {
+    assert.ok(html.includes(label), 'missing UI label: ' + label)
+  }
+})

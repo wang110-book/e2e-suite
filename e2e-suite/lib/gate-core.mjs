@@ -263,8 +263,8 @@ function parseGeneric(out) {
 }
 
 function testCount(out) {
-  const m = out.match(/(\d+)\s+failed/i)
-  return m ? +m[1] : null
+  const matches = [...out.matchAll(/(?:^|[^\w])(\d+)\s+failed\b/gi)]
+  return matches.length ? +matches.at(-1)[1] : null
 }
 
 export function detect(projectRoot, { allowEmpty = false } = {}) {

@@ -88,14 +88,25 @@ function extractPytestFault(out, testName) {
   const escaped = shortName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const headerRe = new RegExp('^_+\\s+' + escaped + '\\s+_+$', 'm')
   const headerMatch = headerRe.exec(out)
-  if (!headerMatch) return null
-  const after = out.slice(headerMatch.index + headerMatch[0].length)
-  const nextSection = after.search(/^(?:_+|\=+)\s+.+?\s+(?:_+|\=+)$/m)
-  const block = (nextSection >= 0 ? after.slice(0, nextSection) : after).slice(0, 4096)
-  const assertLines = [...block.matchAll(/^E\s+AssertionError:\s*(.+)$/gm)]
-  if (!assertLines.length) return null
-  for (const m of assertLines) {
-    const msg = m[1].trim()
+  if (headerMatch) {
+    const after = out.slice(headerMatch.index + headerMatch[0].length)
+    const nextSection = after.search(/^(?:_+|\=+)\s+.+?\s+(?:_+|\=+)$/m)
+    const section = nextSection >= 0 ? after.slice(0, nextSection) : after
+    // 生成测试的 json.loads(...) 单行可能超过数万字节，AssertionError 总是位于该失败块尾部。
+    const block = section.length > 16384 ? section.slice(-16384) : section
+    const assertLines = [...block.matchAll(/^E\s+AssertionError:\s*(.+)$/gm)]
+    for (const m of assertLines) {
+      const msg = m[1].trim()
+      const args = parseInputArg(msg)
+      if (args) return { args }
+      if (/^-?\d+$/.test(msg) && Number.isSafeInteger(Number(msg))) return { args: [Number(msg)] }
+    }
+  }
+  const fullEscaped = testName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const summaryRe = new RegExp('^FAILED\\s+' + fullEscaped + '\\s+-\\s+AssertionError:\\s*(.+)$', 'm')
+  const sm = summaryRe.exec(out)
+  if (sm) {
+    const msg = sm[1].trim()
     const args = parseInputArg(msg)
     if (args) return { args }
     if (/^-?\d+$/.test(msg) && Number.isSafeInteger(Number(msg))) return { args: [Number(msg)] }

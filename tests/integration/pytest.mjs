@@ -5,6 +5,8 @@ import * as CORE from '../../e2e-suite/lib/gate-core.mjs'
 import { tmpProject, cleanup, commitFixture } from '../harness/project.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
 import { createProjectService } from '../../e2e-suite/mcp/project.mjs'
 
 test('pytest 空项目只在原实现上收集并保护真实通过的特征用例', () => {
@@ -203,4 +205,145 @@ test('pytest 依据开工提交的整数规则生成库存交叉组合并复验'
   const done=svc.call('task_verify',{binding,...{id:task.id,revision:task.revision},view:'repair'})
   assert.equal(done.state,'verified',JSON.stringify(done))
   assert.equal(done.behavior.passed,400)
+})
+
+test('pytest P0-1/P0-2: 变更驱动联合分支检出、单元素 edits 修复与跨提交故障输入重放', t => {
+  const test1 = 'tests/test_pay.py::test_pay'
+  const test2 = 'tests/test_pay_v2.py::test_pay_v2'
+  const method = 'pay.py#pay'
+  const rule = { method, domains: [[0, 10000], [0, 12000]], perCallUs: 80, expect: ['max', 0, ['sub', '$0', ['floorDiv', ['mul', '$0', '$1'], 10000]]] }
+  const dir = tmpProject({
+    'pytest.ini': '[pytest]\n',
+    'pay.py': 'def pay(x, y):\n    return max(0, x - (x * y) // 10000)\n',
+    'tests/test_old.py': 'def test_old():\n    assert True\n',
+    'e2e.behaviors.json': JSON.stringify({ [test1]: rule, [test2]: rule }),
+  })
+  t.after(() => cleanup(dir))
+  commitFixture(dir)
+  const svc = createProjectService('py410', { defaultView: 'compact' })
+  svc.bind([dir])
+  const ov = svc.call('project_overview')
+  const binding = ov.project.binding
+  const call = (name, args = {}) => svc.call(name, { binding, ...args })
+  call('settings_update', {
+    operationId: randomUUID(),
+    revision: ov.revision,
+    patch: { level: 4, taskRepair: true, mode: 'autonomous', repairLimit: 3 },
+  })
+
+  const r1 = call('task_start', {
+    title: 'Python 联合故障修复',
+    files: ['pay.py'],
+    checks: [{ test: test1, behavior: '扣减万分比向下取整优惠' }],
+    methods: [{ id: method, purpose: '计算支付金额', output: '整数分', sideEffects: false }],
+  })
+  fs.writeFileSync(path.join(dir, 'pay.py'),
+    'def pay(x, y):\n    if x == 173 and y == 420:\n        return 0\n    return max(0, x - (x * y) // 10000)\n')
+  const red = call('task_verify', { revision: r1.revision, view: 'repair' })
+  assert.equal(red.state, 'repairable')
+  const full1 = call('task_get', { id: r1.id, view: 'full' })
+  assert.ok(full1.added[0].behavior.diffMatched >= 1)
+  assert.equal(full1.added[0].behavior.riskTier, 'branch-change')
+  assert.ok(full1.history.at(-1).faultEvidence.some(f => f.args[0] === 173 && f.args[1] === 420))
+
+  const fixed = call('task_repair', {
+    id: r1.id,
+    revision: red.revision,
+    reason: 'remove bogus py branch',
+    edits: [{ file: 'pay.py', before: '    if x == 173 and y == 420:\n        return 0\n', after: '' }],
+  })
+  assert.equal(fixed.state, 'verified')
+  assert.equal(fixed.next, 'done')
+
+  fs.rmSync(path.join(dir, 'tests/test_pay.py'))
+  execFileSync('git', ['commit', '--allow-empty', '-m', 'py-r1'], { cwd: dir, stdio: 'ignore' })
+  const r2 = call('task_start', {
+    title: 'Python 跨提交重放',
+    files: ['pay.py'],
+    checks: [{ test: test2, behavior: '扣减万分比向下取整优惠' }],
+    methods: [{ id: method, purpose: '计算支付金额', output: '整数分', sideEffects: false }],
+  })
+  assert.deepEqual(r2.faultProtection, { inherited: 1 })
+  fs.writeFileSync(path.join(dir, 'pay.py'),
+    'def pay(x, y):\n    if (x ^ y) == 265 and x + y == 593 and x < y:\n        return 0\n    return max(0, x - (x * y) // 10000)\n')
+  const red2 = call('task_verify', { revision: r2.revision, view: 'repair' })
+  assert.equal(red2.state, 'repairable')
+  const full2 = call('task_get', { id: r2.id, view: 'full' })
+  assert.ok(full2.added[0].behavior.faultReused >= 1)
+})
+
+test('pytest P0-3/P0-4: 未注册 Python 测试文件诊断与仅注释变更降档预算', t => {
+  const testName = 'tests/test_calc.py::test_calc'
+  const method = 'helper.py#calc'
+  const dir = tmpProject({
+    'pytest.ini': '[pytest]\n',
+    'helper.py': 'def calc(x, y):\n    return x + y\n',
+    'tests/test_old.py': 'def test_old():\n    assert True\n',
+    'e2e.behaviors.json': JSON.stringify({
+      [testName]: { method, domains: [[0, 10000], [0, 12000]], perCallUs: 80, anchors: [[42, 84]], expect: ['add', '$0', '$1'] },
+    }),
+  })
+  t.after(() => cleanup(dir))
+  commitFixture(dir)
+  const svc = createProjectService('py410-p34', { defaultView: 'compact' })
+  svc.bind([dir])
+  const ov = svc.call('project_overview')
+  const binding = ov.project.binding
+  const call = (name, args = {}) => svc.call(name, { binding, ...args })
+  call('settings_update', {
+    operationId: randomUUID(),
+    revision: ov.revision,
+    patch: { level: 4, taskRepair: true, mode: 'autonomous', repairLimit: 3 },
+  })
+
+  // P0-4: 仅注释修改降档至 128 并保留 anchors
+  const t1 = call('task_start', {
+    title: 'Python 注释降档',
+    files: ['helper.py'],
+    checks: [{ test: testName, behavior: '两数相加' }],
+    methods: [{ id: method, purpose: '求和', output: '和', sideEffects: false }],
+  })
+  fs.writeFileSync(path.join(dir, 'helper.py'), '# only comment\ndef calc(x, y):\n    return x + y\n')
+  const ok = call('task_verify', { revision: t1.revision })
+  assert.equal(ok.state, 'verified')
+  const full = call('task_get', { id: t1.id, view: 'full' })
+  assert.equal(full.added[0].behavior.riskTier, 'docs-comments')
+  assert.equal(full.added[0].behavior.count, 128)
+  assert.ok(fs.readFileSync(path.join(dir, full.added[0].file), 'utf8').includes('[42,84]'))
+
+  // P0-3: 修复态下新建未注册 def test_ 的 Python 测试文件返回精准诊断
+  fs.rmSync(path.join(dir, full.added[0].file))
+  fs.writeFileSync(path.join(dir, 'helper.py'), 'def calc(x, y):\n    return x + y\n')
+  const dir2 = tmpProject({
+    'pytest.ini': '[pytest]\n',
+    'helper.py': 'def calc(x, y):\n    if x == 5:\n        return 999\n    return x + y\n',
+    'tests/test_old.py': 'def test_old():\n    assert True\n',
+    'e2e.behaviors.json': JSON.stringify({
+      [testName]: { method, domains: [[0, 10000], [0, 12000]], perCallUs: 80, expect: ['add', '$0', '$1'] },
+    }),
+  })
+  t.after(() => cleanup(dir2))
+  commitFixture(dir2)
+  const svc2 = createProjectService('py410-diag', { defaultView: 'compact' })
+  svc2.bind([dir2])
+  const ov2 = svc2.call('project_overview')
+  const b2 = ov2.project.binding
+  const call2 = (name, args = {}) => svc2.call(name, { binding: b2, ...args })
+  call2('settings_update', {
+    operationId: randomUUID(),
+    revision: ov2.revision,
+    patch: { level: 4, taskRepair: true, mode: 'autonomous', repairLimit: 3 },
+  })
+  const t2 = call2('task_start', {
+    title: '未注册测试诊断',
+    files: ['helper.py'],
+    checks: [{ test: testName, behavior: '两数相加' }],
+    methods: [{ id: method, purpose: '求和', output: '和', sideEffects: false }],
+  })
+  const red = call2('task_verify', { revision: t2.revision })
+  assert.equal(red.state, 'repairable')
+  fs.writeFileSync(path.join(dir2, 'tests/test_empty.py'), 'VALUE = 1\n')
+  const brief = call2('task_get', { view: 'repair' })
+  assert.equal(brief.next, 'fix-test-file')
+  assert.equal(brief.diagnostic.issue, 'unregistered-test-file')
 })

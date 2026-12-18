@@ -85,6 +85,15 @@ test('extractFaultEvidence 从 pytest 失败块提取精确参数，无可靠证
   assert.equal(got.length, 1)
   assert.deepEqual(got[0].args, [173, 420])
 
+  // 长 json.loads 矩阵行超过 4096 字节时仍能从尾部提取 AssertionError
+  const bigPyOut = [
+    '_________________________ test_payment _________________________',
+    '    for args, expected in json.loads("' + 'x'.repeat(12000) + '"):',
+    'E       AssertionError: [412, 777]',
+    '=========================== short test summary info ===========================',
+  ].join('\n')
+  assert.deepEqual(extractFaultEvidence('pytest', bigPyOut, ['tests/test_pay.py::test_payment'], pyTask)[0].args, [412, 777])
+
   // 手写测试没有可解析参数或非断言错误时，不伪造记录
   const handWritten = [
     'not ok 1 - manual',

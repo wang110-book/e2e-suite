@@ -343,6 +343,9 @@
     if (task.resumedTest) view.append(stat('续接补测',task.resumedTest.file))
     if (task.protectedCases) view.append(stat('受保护历史用例',String(task.protectedCases.length)))
     if (task.recoveredCount) view.append(stat('历史故障测试文件',String(task.recoveredCount)))
+    if (task.faultProtection?.inherited) view.append(stat('继承历史故障输入',task.faultProtection.inherited+' 组'))
+    const capturedFaults=(task.history||[]).reduce((n,h)=>n+(h.faultEvidence?.length||0),0)
+    if (capturedFaults) view.append(stat('捕获精确故障输入',capturedFaults+' 组'))
     const runs=task.history.filter(h=>Number.isFinite(h.elapsedMs))
     if (runs.length) view.append(stat('完整验证耗时',runs.at(-1).elapsedMs+' ms · 累计 '+runs.reduce((s,r)=>s+r.elapsedMs,0)+' ms'))
     if (task.behavior) view.append(stat('多样本断言 · 最近一次',task.behavior.passed+' / '+task.behavior.planned+' 项通过'),
@@ -352,13 +355,17 @@
     if (assets.length) {
       const total=k=>assets.reduce((n,a)=>n+(a.behavior[k]||0),0)
       view.append(stat('优先复用历史输入',total('reused')+' 项次'),stat('业务关系',total('pairs')+' 对'))
+      if (total('diffMatched')>0) view.append(stat('变更驱动新增输入',total('diffMatched')+' 项次'))
+      if (total('faultReused')>0) view.append(stat('历史故障输入重放',total('faultReused')+' 项次'))
       const paired=assets.filter(a=>a.sharedRule)
       if (paired.length) view.append(stat('跨模块同源规则',paired.map(a=>a.test).join('、')),
         el('small','各入口按同一组输入和独立公式验收，结果以本次完整验证为准。'))
     }
+    const tiers={'docs-comments':'仅注释','refactor':'重构','arithmetic-change':'算术变更','branch-change':'分支变更','public-entry':'公开入口'}
     for (const a of assets) {
       const mode=a.behavior.strategy==='property'?(a.behavior.remaining===0?'组合全量':'组合抽样'):a.behavior.exhaustive?'逐值检查':a.behavior.partitions.length?'分段抽样':'指定样例'
-      view.append(stat(a.test,mode+' · '+a.behavior.count+' 项'))
+      const tierLabel=tiers[a.behavior.riskTier]
+      view.append(stat(a.test,mode+' · '+a.behavior.count+' 项'+(tierLabel?' · '+tierLabel:'')))
     }
     if (task.expectationReview) view.append(el('small','开工时的业务规则与生成预期有差异，请核对 '+task.expectationReview.file))
     for (const c of task.checks) view.append(stat(c.behavior,labels[c.status]),el('small',c.test))
@@ -432,6 +439,7 @@
       stat('任务操作',flow.calls+' 次'),stat('工具拒绝',flow.rejected+' 次'),
       stat('重复同类拒绝',flow.repeated+' 次'),stat('重试获受理',flow.recovered+' 次'),
       stat('操作累计耗时',flow.durationMs+' ms'),
+      ...(flow.trend ? [stat('单次耗时 均值 / P95',flow.trend.avgMs+' / '+flow.trend.p95Ms+' ms')] : []),
       ...Object.entries({runnerMs:'测试与构建进程',startupMs:'启动至首个测试进程',workersMs:'测试进程活动窗口',drainMs:'末个测试进程退出后',
         gitMs:'资产与快照 Git 操作',indexMs:'读取与索引',recordMs:'运行记录保存',saveMs:'任务保存',
         parsedFiles:'解析文件',reusedFiles:'复用解析结果'}).filter(([key])=>flow.cost?.[key]!=null)
