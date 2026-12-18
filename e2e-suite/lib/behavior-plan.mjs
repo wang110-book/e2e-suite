@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import {isDeepStrictEqual} from 'node:util'
-import {git,hash} from './task-assets.mjs'
+import {git,hash,localFile} from './task-assets.mjs'
 import {requirementRange} from './behavior.mjs'
 
 // 声明式整数表达式。禁止代码、属性访问、任意函数与非安全整数。
@@ -57,8 +57,87 @@ function at([lo],i) {
   return lo===false ? !!i : lo+i
 }
 
+// 每条关系必须可在声明域内构造一对输入。关系只选择输入，预期仍由独立公式给出。
+function relationSeeds(rule,add) {
+  const {domains,relations=[],anchors=[]}=rule
+  check(Array.isArray(relations) && relations.length<=4)
+  for (const relation of relations) {
+    check(relation && typeof relation==='object' && Object.keys(relation).every(k=>k==='delta'||k==='kind'))
+    const {delta,kind}=relation
+    check(['equal','nonincreasing','nondecreasing'].includes(kind) &&
+      Array.isArray(delta) && delta.length===domains.length && delta.some(n=>n!==0))
+    const bounds=domains.map(([lo,hi],i)=>{
+      const shift=delta[i]
+      check(Number.isSafeInteger(shift) && (lo===false?shift===0:Math.abs(shift)<=hi-lo))
+      return lo===false ? [false,true] : [lo-Math.min(shift,0),hi-Math.max(shift,0)]
+    })
+    const seeds=anchors.filter(a=>bounds.every(([lo,hi],i)=>lo===false || a[i]>=lo && a[i]<=hi)).slice(0,1)
+    // 避免只在饱和区比较，正负差值各取一端。保留可平移的首个历史点。
+    for (const side of [0,1]) seeds.push(bounds.map((d,i)=>d[(side+i)%2]))
+    for (const row of seeds) {
+      add(row)
+      add(row.map((x,i)=>delta[i]?x+delta[i]:x))
+    }
+  }
+}
+
+function verifyPairs(rule,examples) {
+  if (!rule.relations?.length) return 0
+  const table=new Map(examples.map(([args,y])=>[JSON.stringify(args),y]))
+  let count=0
+  for (const {delta,kind} of rule.relations) {
+    let found=false
+    for (const [args,y] of examples) {
+      const key=JSON.stringify(args.map((x,i)=>delta[i]?x+delta[i]:x))
+      if (!table.has(key)) continue
+      const next=table.get(key)
+      const matches=kind==='equal'?next===y:Number.isSafeInteger(next) && Number.isSafeInteger(y) &&
+        (kind==='nonincreasing'?next<=y:next>=y)
+      if (!matches) throw Error('已声明的业务关系与独立公式不一致，请核对 '+kind+' 和 delta')
+      found=true
+      count++
+    }
+    check(found)
+  }
+  return count
+}
+
+// 针对 x-y 及 floor(x*y/d) 选取成组输入。保留其余维度，避免靠题目特定值匹配。
+function arithmeticEdges(dims,expr,slots,add) {
+  const targets=[]
+  function visit(t,depth=0) {
+    if (!Array.isArray(t) || depth>=16 || targets.length>=4) return
+    const product=t[0]==='floorDiv' && Array.isArray(t[1]) && t[1][0]==='mul' && Number.isSafeInteger(t[2]) && t[2]>1
+    if (product || t[0]==='sub') {
+      const [,x,y]=product?t[1]:t
+      if ([x,y].every(a=>typeof a==='string' && /^\$[0-2]$/.test(a)) && x!==y) {
+        const i=Number(x[1]),j=Number(y[1])
+        if ([i,j].every(k=>dims[k] && dims[k][0]!==false)) targets.push({i,j,d:product?t[2]:0})
+      }
+    }
+    for (const a of t.slice(1)) visit(a,depth+1)
+  }
+  visit(expr)
+  for (const {i,j,d} of targets) {
+    const limit=Math.floor(slots/targets.length)
+    let used=0
+    const [lo,hi]=dims[i], [min,max]=dims[j]
+    const start=d?Math.max(lo,2):Math.max(lo,min)
+    for (let k=0;k<Math.min(128,limit) && used+2<=limit;k++) {
+      const x=k%2===0 ? start+k/2 : Math.floor(start+(hi-start)*(k+1)/(limit+1))
+      if (x<lo || x>hi) continue
+      const pivot=d?Math.ceil(d/x):x
+      if (pivot<=min || pivot>max) continue
+      for (const y of [pivot-1,pivot]) {
+        add(dims.map(([v],n)=>n===i?x:n===j?y:v))
+        used++
+      }
+    }
+  }
+}
+
 // 小整数域逐点覆盖；大域取端点、同值、相邻值及可复现的内部组合。
-export function combinations(rule,limit=64,sampleLimit=64) {
+export function combinations(rule,limit=64,sampleLimit=64,history=[]) {
   const dims=rule.domains
   const anchors=rule.anchors ?? []
   check(Array.isArray(anchors) && anchors.length<=32 && anchors.every(a=>Array.isArray(a)))
@@ -74,6 +153,10 @@ export function combinations(rule,limit=64,sampleLimit=64) {
   }
   // 先保留显式历史输入。预期只能来自已绑定公式。
   for (const row of anchors) add(row)
+  relationSeeds(rule,add)
+  const before=examples.length
+  for (const row of history) add(row)
+  const reused=examples.length-before
   if (size<=limit) {
     for (let n=0;n<size;n++) {
       let k=n
@@ -104,10 +187,10 @@ export function combinations(rule,limit=64,sampleLimit=64) {
     // 对万分比减免等公式，整除分母也常是业务的饱和点。
     // 在每个整数维度交叉检查分母两侧、最小非零值及恰好整除的位置。
     const divisors=new Set()
-    function visit(term) {
-      if (!Array.isArray(term) || divisors.size>=4) return
+    function visit(term,depth=0) {
+      if (!Array.isArray(term) || divisors.size>=4 || depth>=16) return
       if (term[0]==='floorDiv' && Number.isSafeInteger(term[2]) && term[2]>0) divisors.add(term[2])
-      for (const arg of term.slice(1)) visit(arg)
+      for (const arg of term.slice(1)) visit(arg,depth+1)
     }
     visit(rule.expect)
     for (const divisor of divisors) {
@@ -123,6 +206,7 @@ export function combinations(rule,limit=64,sampleLimit=64) {
         }
       }
     }
+    arithmeticEdges(dims,rule.expect,Math.min(cap-examples.length,Math.floor(cap/4)),add)
     // 先覆盖常用的小值和成对组合，再在每个维度分层抽样。只计算预期，不调用业务方法。
     if (cap>64) {
       for (let i=0;i<dims.length;i++) for (let j=i+1;j<dims.length;j++) {
@@ -143,7 +227,49 @@ export function combinations(rule,limit=64,sampleLimit=64) {
       }))
     }
   }
-  return {examples,size}
+  const pairs=verifyPairs(rule,examples)
+  return {examples,size,...(pairs?{pairs}:{}),...(reused?{reused}:{})}
+}
+
+// 只取已冻结且通过过的同源模板中的输入。旧预期、源文件和测试脚本都不参与计算。
+export function historyInputs(root,task,assets,entry,via,rule,limit) {
+  if (!entry.callers?.length || rule.domains.reduce((n,d)=>n*width(d),1)<=limit) return []
+  const accepted=new Set(task.protectedCases)
+  const files=new Set(assets.tests.filter(t=>t.names.length===1 && accepted.has(t.names[0])).map(t=>t.file))
+  const result=[],keys=new Set()
+  const preferred=new Set(task.recoveredFiles||[])
+  const callers=entry.callers.filter(f=>files.has(f))
+  callers.sort((a,b)=>Number(preferred.has(b))-Number(preferred.has(a)))
+  for (const file of callers.slice(0,8)) {
+    if (!task.frozen[file] || task.frozen[file]!==assets.hashes[file]) continue
+    const source=fs.readFileSync(localFile(root,file),'utf8')
+    if (hash(source)!==task.frozen[file]) continue
+    const py=file.endsWith('.py')
+    const target=via??entry.file
+    const rel=path.posix.relative(path.posix.dirname(file),target)
+    const header=py ? 'import json\nfrom '+target.slice(0,-3).replaceAll('/','.')+' import '+entry.name+' as subject\n'
+      : "import test from 'node:test'\nimport assert from 'node:assert/strict'\nimport { "+entry.name+
+        ' as subject } from '+JSON.stringify(rel.startsWith('.')?rel:'./'+rel)+'\n'
+    const text=source.replaceAll('\r\n','\n')
+    if (!text.startsWith(header)) continue
+    const literals=py ? /(?:subject\(\*|for args, expected in )json\.loads\(("(?:\\.|[^"\\])*")\)/g
+      : /(?:subject\(\.\.\.|for \(const \[args, expected\] of )JSON\.parse\(("(?:\\.|[^"\\])*")\)/g
+    for (const match of text.matchAll(literals)) {
+      let values
+      try {values=JSON.parse(JSON.parse(match[1]))} catch {continue}
+      if (!Array.isArray(values)) continue
+      const rows=match[0].startsWith('for ')?values.slice(0,64).map(pair=>pair?.[0]):[values]
+      for (const args of rows) {
+        if (!Array.isArray(args)) continue
+        try {expected(rule,args)} catch {continue}
+        const key=JSON.stringify(args)
+        if (!keys.has(key)) result.push(args)
+        keys.add(key)
+        if (result.length===8) return result
+      }
+    }
+  }
+  return result
 }
 
 export function samplingPlan(budgetMs,asynchronous,perCallUs) {
@@ -181,10 +307,20 @@ export function bindPlans(root,task) {
   const plans=[]
   for (const c of task.checks) {
     if (task.protectedCases.includes(c.test) || task.existing.includes(c.test)) continue
-    const range=requirementRange(c.behavior)
+    const range=requirementRange(c.behavior,pure.length===1?pure[0].id:undefined)
     if (Object.hasOwn(rules,c.test)) {
-      const rule=rules[c.test]
-      check(rule && typeof rule==='object' && Object.keys(rule).every(k=>['method','domains','expect','anchors','perCallUs'].includes(k)))
+      let rule=rules[c.test]
+      const sameAs=rule?.sameAs
+      if (sameAs!==undefined) {
+        check(typeof sameAs==='string' && sameAs!==c.test && Object.hasOwn(rules,sameAs) &&
+          Object.keys(rule).every(k=>k==='method'||k==='sameAs') &&
+          task.checks.some(x=>x.test===sameAs) && !task.protectedCases.includes(sameAs) && !task.existing.includes(sameAs))
+        const base=rules[sameAs]
+        check(base && base.sameAs===undefined && base.method!==rule.method &&
+          [base.method,rule.method].every(id=>pure.some(m=>m.id===id)))
+        rule={...base,method:rule.method}
+      }
+      check(rule && typeof rule==='object' && Object.keys(rule).every(k=>['method','domains','expect','anchors','perCallUs','relations'].includes(k)))
       if (!pure.some(m=>m.id===rule.method)) continue
       check(Array.isArray(rule.domains) && rule.domains.length>=1 && rule.domains.length<=3)
       for (const d of rule.domains) {
@@ -200,7 +336,8 @@ export function bindPlans(root,task) {
       }
       task.rules ??= Object.create(null)
       task.rules[c.test]=rule
-      plans.push({test:c.test,method:rule.method,strategy:'property',maxInputs:size<=4096?size:rule.perCallUs?1024:64})
+      plans.push({test:c.test,method:rule.method,strategy:'property',maxInputs:size<=4096?size:rule.perCallUs?1024:64,
+        ...(sameAs!==undefined?{sameAs}:{})})
     } else if (range && pure.length===1 && task.checks.length===1) {
       plans.push({test:c.test,method:pure[0].id,strategy:'range'})
     }

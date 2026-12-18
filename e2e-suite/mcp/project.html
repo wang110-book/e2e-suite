@@ -341,12 +341,22 @@
     const origins={plan:'计划自动生成',combined:'验收时提供矩阵',explicit:'单独补测',existing:'手写或复用',disabled:'已关闭',level:'权限不足','missing-rule':'缺少明确依据','not-applicable':'计划未适用'}
     if (task.coverageSource) view.append(stat('测试来源',task.coverageSource.split('+').map(k=>origins[k]||k).join('、')))
     if (task.resumedTest) view.append(stat('续接补测',task.resumedTest.file))
+    if (task.protectedCases) view.append(stat('受保护历史用例',String(task.protectedCases.length)))
+    if (task.recoveredCount) view.append(stat('历史故障测试文件',String(task.recoveredCount)))
     const runs=task.history.filter(h=>Number.isFinite(h.elapsedMs))
     if (runs.length) view.append(stat('完整验证耗时',runs.at(-1).elapsedMs+' ms · 累计 '+runs.reduce((s,r)=>s+r.elapsedMs,0)+' ms'))
     if (task.behavior) view.append(stat('多样本断言 · 最近一次',task.behavior.passed+' / '+task.behavior.planned+' 项通过'),
       stat('声明域内未抽样',String(task.behavior.gaps ?? '未知')),
       el('small','按组统计，多组可能重复。仅累计整组通过的输入。'))
-    for (const a of task.added || []) if (a.behavior) {
+    const assets=(task.added||[]).filter(a=>a.behavior)
+    if (assets.length) {
+      const total=k=>assets.reduce((n,a)=>n+(a.behavior[k]||0),0)
+      view.append(stat('优先复用历史输入',total('reused')+' 项次'),stat('业务关系',total('pairs')+' 对'))
+      const paired=assets.filter(a=>a.sharedRule)
+      if (paired.length) view.append(stat('跨模块同源规则',paired.map(a=>a.test).join('、')),
+        el('small','各入口按同一组输入和独立公式验收，结果以本次完整验证为准。'))
+    }
+    for (const a of assets) {
       const mode=a.behavior.strategy==='property'?(a.behavior.remaining===0?'组合全量':'组合抽样'):a.behavior.exhaustive?'逐值检查':a.behavior.partitions.length?'分段抽样':'指定样例'
       view.append(stat(a.test,mode+' · '+a.behavior.count+' 项'))
     }
@@ -492,6 +502,9 @@
         }
         if (run.parentRunId) panel.append(stat('复验来源',run.parentRunId))
         for (const name of run.changedAssertions || []) panel.append(stat('请核对原测试断言',name))
+        for (const d of run.assetChanges||[]) panel.append(stat(d.file,
+          d.reason==='samples'?'输入或预期变化 · '+d.previous+' → '+d.current+' 项':
+          d.reason==='range'?'覆盖区间缩减':'调用入口或模板变化'))
         for (const name of run.missingCases || []) panel.append(stat('缺少受保护用例',name))
         for (const [index,attempt] of run.attempts.entries()) {
           panel.append(el('h2',(attempt.stage==='build'?'构建':'测试')+' · '+(index+1)),

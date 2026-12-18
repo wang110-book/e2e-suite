@@ -10,11 +10,16 @@ const directory=(root,baseline)=>path.join(projectDir(root),'coverage',baseline.
 const revision=/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
 
 // 仅在干净的开工提交上追加通过过的用例。保持初始基线的失败集合与计数不变。
-export function rememberCoverage(root,baseline,head,run) {
+export function rememberCoverage(root,baseline,head,run,hashes) {
   if (!baseline || !revision.test(head) || run.scope!=='full' || !run.policy?.strict ||
-      run.pending || !run.passed?.length || !run.runId) return
+      run.pending || run.changedAssertions?.length || !run.passed?.length || !run.runId) return
   const initial=new Set(baseline.cases)
-  const cases=[...new Set(run.passed.filter(n=>!initial.has(n)))].sort()
+  // 基线同名用例也可能增加了新断言或样本。用开工索引筛选，未变文件不再读取。
+  const expanded=new Set()
+  for (const {file,digest,marks} of baseline.assertions||[]) {
+    if (hashes?.[file] && hashes[file]!==digest) for (const [name] of marks) expanded.add(name)
+  }
+  const cases=[...new Set(run.passed.filter(n=>!initial.has(n)||expanded.has(n)))].sort()
   if (!cases.length) return
   const dir=directory(root,baseline)
   const file=head+'-'+hash(JSON.stringify(cases))+'.json'
@@ -55,7 +60,10 @@ export function stageCoverage(root,task,assets,passed,runId) {
       .update('blob '+bytes.length+'\0').update(bytes).digest('hex')
     const blobs=[blob(raw)]
     if (raw.includes('\r\n')) blobs.push(blob(Buffer.from(raw.toString('utf8').replaceAll('\r\n','\n'))))
-    const data={commit:task.commit,file,cases,blobs,assertion:fingerprint(file,raw,new Set(cases))}
+    const recovered=task.history.some(h=>!h.correction && h.related?.some(n=>cases.includes(n))) &&
+      !task.history.some(h=>h.correction?.file===file)
+    const data={commit:task.commit,file,cases,blobs,assertion:fingerprint(file,raw,new Set(cases),true),
+      ...(recovered?{recovered:true}:{})}
     const name=task.commit+'-'+hash(JSON.stringify(data))+'.pending'
     const dest=path.join(dir,name)
     if (!fs.existsSync(dest)) {
@@ -66,7 +74,7 @@ export function stageCoverage(root,task,assets,passed,runId) {
 }
 
 // 仅继承当前提交的祖先，合并提交取并集。同目录切换到兄弟分支时不串用。
-export function inheritedCoverage(root,baseline,head,assertions=[]) {
+export function inheritedCoverage(root,baseline,head,assertions=[],recovered=undefined) {
   const dir=directory(root,baseline)
   if (!fs.existsSync(dir)) return []
   const files=fs.readdirSync(dir).filter(f=>f.endsWith('.json') || f.endsWith('.pending'))
@@ -91,7 +99,7 @@ export function inheritedCoverage(root,baseline,head,assertions=[]) {
     if (data.commit!==commit || !Array.isArray(data.cases) || !data.cases.every(n=>typeof n==='string') ||
         file!==commit+'-'+hash(JSON.stringify(data.cases))+'.json') throw Error('跨轮用例记录异常')
     for (const name of data.cases) names.add(name)
-    for (const record of data.assertions||[]) assertions.push(record)
+    for (const record of data.assertions||[]) assertions.push({...record,sourceCommit:commit})
   }
   // 已由干净开工记录覆盖的用例无需再查 Git。检索整个区间以捕获先提交后删测。
   for (const record of pending) {
@@ -99,12 +107,18 @@ export function inheritedCoverage(root,baseline,head,assertions=[]) {
     const {commit,file,cases,blobs}=data
     if (record!==commit+'-'+hash(JSON.stringify(data))+'.pending' || !revision.test(commit) ||
         typeof file!=='string' || !Array.isArray(cases) || !Array.isArray(blobs)) throw Error('跨轮候选异常')
+    if (data.recovered && recovered && data.assertion && recovered.hashes[file]===data.assertion.digest &&
+        cases.every(n=>names.has(n)) && assertions.some(a=>a.file===file && a.digest===data.assertion.digest)) {
+      recovered.files.add(file)
+    }
     if (cases.every(n=>names.has(n))) continue
     const objects=new Set(git(root,'--no-replace-objects','--literal-pathspecs','rev-list',
       '--objects','--no-object-names',head,'^'+commit,'--',file).trim().split(/\r?\n/))
-    if (blobs.some(id=>objects.has(id))) {
+    const sourceBlob=blobs.find(id=>objects.has(id))
+    if (sourceBlob) {
+      if (data.recovered && recovered && data.assertion && recovered.hashes[file]===data.assertion.digest) recovered.files.add(file)
       for (const name of cases) names.add(name)
-      if (data.assertion) assertions.push(data.assertion)
+      if (data.assertion) assertions.push({...data.assertion,sourceBlob})
     }
   }
   return [...names]

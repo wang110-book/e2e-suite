@@ -3,7 +3,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { Worker } from 'node:worker_threads'
-import { callTask, recentTask } from '../lib/tasks.mjs'
+import { callTask, recentTask, implicitVerification } from '../lib/tasks.mjs'
 import { runGate, stateFor, detect } from '../lib/gate-core.mjs'
 import { refuse } from '../lib/task-guidance.mjs'
 import { trackTask, taskFlow } from '../lib/task-flow.mjs'
@@ -67,7 +67,7 @@ export const projectTools = [
   tool('task_correct_test', 'L3 从未通过的生成用例。decode 还原编码，或 fromPlan=true 按开工提交规则核对矩阵。自动严格复验。',
     { ...taskRef, file: text, decode: strings, fromPlan:{type:'boolean'}, reason: text, ...exampleTypes },
     ['binding', 'id', 'revision', 'file', 'reason']),
-  tool('task_verify', '完整验收。唯一任务用 view=repair 续接，计划可自动补测，或带 matrix。reuseRunId 失效时重跑。',
+  tool('task_verify', '完整验收。唯一任务用 view=repair 可省 id，若传 revision 仍须匹配。计划自动补测，或带 matrix。reuseRunId 失效时重跑。',
     { ...taskRef, matrix:{type:'object',description:'唯一纯函数首次验收可合并 task_backfill 的 matrix'}, reuseRunId:text, requestId:{type:'string',minLength:1,maxLength:100,description:'可选。仅重发同一请求时复用，新复验用新值。'} }, ['binding']),
   tool('task_repair', '仅 repairable。单个关联失败或唯一授权文件可分别省略 failure 或 file。多文件用 edits 替代 file/before/after，每文件一处，统一完整复验。重发复用 requestId。',
     { ...taskRef, failure: text, file: text, before: text, after: text, reason: text,
@@ -156,8 +156,7 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
         'review-fields', name, { allowed: Object.keys(schema.properties) })
       throw Error('只能使用宿主提供的工作区绑定与声明的字段')
     }
-    const autoVerify=name==='task_verify' && args.view==='repair' && args.id===undefined &&
-      args.revision===undefined && args.requestId===undefined && args.reuseRunId===undefined
+    const autoVerify=implicitVerification(name,args)
     const required = name==='task_get' && args.view!=='repair' ? ['id']
       : name==='task_verify' && !autoVerify ? ['binding','id','revision']
       : name==='task_correct_test' && args.fromPlan!==true ? [...schema.required,'decode']

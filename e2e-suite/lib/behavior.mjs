@@ -7,15 +7,28 @@ function invalid(message) {
 }
 
 // 仅接受完整、连续、无歧义的单参数整数规则。缺一段或单位不一致时不能外推。
-export function requirementRange(text) {
+export function requirementRange(text,method) {
   if (typeof text!=='string'||text.length>1000) return
-  const rows=text.trim().replace(/。$/,'').split(/[，；;,]/)
+  // 只剥离可识别的声明和保留旧业务的尾句，不能从任意段落抽取局部规则。
+  const [main,tail,...extra]=text.trim().replace(/。$/,'').split('。')
+  if (extra.length || tail!==undefined && !/^(?:保留(?:其他|原有|原|旧)业务|[\u4e00-\u9fff]{1,8}\s*[a-zA-Z_]\w*\s*定价(?:完全)?不变)$/.test(tail.trim())) return
+  const rows=main.split(/[，；;,]/).map(s=>s.trim())
+  const declaration=/^(?:业务函数\s*|(?:在[\u4e00-\u9fff]{1,10}中)?(?:新增|增加)(?:[\u4e00-\u9fff]{1,6})?\s*)([a-zA-Z_]\w*)\(\w+\)(?:\s*表示[\u4e00-\u9fff]{0,10}(?:费|价格|金额))?$/.exec(rows[0])
+  if (declaration) {
+    if (method && declaration[1]!==method.split('#').at(-1)) return
+    rows.shift()
+  }
+  const domain=/^(件数为|个数为|次数为|整分钟|分钟数为|整数重量)\s*(\d+)\s*(?:到|至)\s*(\d+)(?:\s*的整数)?$/.exec(rows[0])
+  if (domain) {
+    if (domain[1].endsWith('为') && !rows[0].endsWith('的整数')) return
+    rows.shift()
+  } else if (declaration) return
   if (!rows.length || rows.length>16) return
   let unit,output,max
   const bands=[]
   for (const row of rows) {
-    const normalized=row.replace(/(件|克|分钟|个|次|%)?\s*免费\s*$/,(_,unit)=>(unit||'')+'收0元')
-    const match=/^\s*(-?\d+)\s*(?:至|到|~|\.\.)\s*(-?\d+)\s*(件|克|分钟|个|次|%)?\s*(?:收取|收|返回|为|=>|=)\s*(-?\d+|true|false)\s*(元|分)?\s*$/.exec(normalized)
+    const normalized=row.replace(/免费$/,'收0元')
+    const match=/^(-?\d+)\s*(?:至|到|~|\.\.)\s*(-?\d+)\s*(件|克|分钟|个|次|%)?\s*(?:(?:收取|收|返回|为|=>|=)\s*|(?<=\s)(?=\d+\s*(?:元|分)$))(-?\d+|true|false)\s*(元|分)?$/.exec(normalized)
     if (!match) return
     const [,a,b,u,y,o]=match
     const lo=Number(a), hi=Number(b)
@@ -26,6 +39,10 @@ export function requirementRange(text) {
     unit=u
     output=o
     max=hi
+  }
+  if (domain) {
+    const units={'件数为':'件','个数为':'个','次数为':'次','整分钟':'分钟','分钟数为':'分钟','整数重量':'克'}
+    if (bands[0][0]!==Number(domain[2]) || max!==Number(domain[3]) || unit && units[domain[1]]!==unit) return
   }
   return {args:[bands[0][0]],index:0,max,bands}
 }
@@ -38,7 +55,7 @@ export function planBehavior(input,check,context) {
   const {auto,...matrix}=m
   const fromCheck=matrix.ranges===undefined && matrix.examples===undefined
   if (fromCheck) {
-    const range=requirementRange(check.behavior)
+    const range=requirementRange(check.behavior,input.method)
     if (!range) invalid('请明确单参数连续整数分段，或提供 matrix.ranges、examples')
     matrix.ranges=[range]
   }

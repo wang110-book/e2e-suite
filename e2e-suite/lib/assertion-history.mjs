@@ -3,12 +3,16 @@ import {git,hash,isTest,localFile} from './task-assets.mjs'
 
 // 仅识别常见的字面量测试名和直接断言。忽略空白和注释，保留字符串中的空白。
 // 这是需要核对的线索，不能从文本变化直接判定行为是否等价。
-function signatures(file,text) {
+function tokensFor(file,text) {
   const py=file.endsWith('.py')
   const lexer=py
     ? /#[^\n]*|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\n|[a-zA-Z_]\w*|\S/g
-    : /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\x60(?:\\.|[^\x60\\])*\x60|[a-zA-Z_$][\w$]*|\S/g
-  const tokens=(text.match(lexer)||[]).filter(t=>py?!t.startsWith('#'):!t.startsWith('//')&&!t.startsWith('/*'))
+    : /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\x60(?:\\.|[^\x60\\])*\x60|\n|[a-zA-Z_$][\w$]*|\S/g
+  return (text.match(lexer)||[]).filter(t=>py?!t.startsWith('#'):!t.startsWith('//')&&!t.startsWith('/*'))
+}
+function signatures(file,text) {
+  const py=file.endsWith('.py')
+  const tokens=tokensFor(file,text).filter(t=>py || t!=='\n')
   const result=new Map()
   let test
   for(let i=0;i<tokens.length;i++){
@@ -40,9 +44,84 @@ function signatures(file,text) {
   return result
 }
 
-export function fingerprint(file,raw,names) {
-  const marks=[...signatures(file,raw.toString('utf8'))].filter(([name])=>names.has(name))
-  if(marks.length) return {file,digest:hash(raw),marks}
+// 生成模板中，循环、调用入口和输入常在 assert 之外。只解析数据，不执行测试源码。
+// 保存行摘要的多重集。大表与区间不展开成重复的源码，也不把原始输入写入记录。
+const generated=text=>/\bas\s+subject\b/.test(text) && /(?:JSON\s*\.\s*parse|json\s*\.\s*loads)/.test(text)
+function template(file,text) {
+  if (!generated(text)) return
+  const py=file.endsWith('.py')
+  const tokens=tokensFor(file,text)
+  const source=py?text.split('\n'):null
+  const lines=[]
+  let line=[],number=0
+  tokens.push('\n')
+  for (const token of tokens) {
+    if (token!=='\n') {line.push(token);continue}
+    if (line.length) lines.push({parts:line,indent:py?source[number].match(/^\s*/)[0]:''})
+    number++
+    line=[]
+  }
+  const frame=[],rows=[],ranges=[]
+  let single=false,inside=false
+  const levels=['']
+  for (const {parts,indent} of lines) {
+    const s=parts.join('')
+    if (s.startsWith(py?'deftest_':'test(')) {
+      if (inside) break
+      inside=true
+    }
+    if (py) {
+      while (levels.length>1 && !indent.startsWith(levels.at(-1))) levels.pop()
+      if (indent!==levels.at(-1)) levels.push(indent)
+    }
+    if (s.startsWith(py?'actual=subject(*json.loads(':'constactual=awaitsubject(...JSON.parse(')) single=true
+    if (s.startsWith(py?'forargs,expectedinjson.loads(':'for(const[args,expected]ofJSON.parse(')) {
+      const index=parts.findIndex(t=>t.startsWith('"'))
+      try {
+        const table=JSON.parse(JSON.parse(parts[index]))
+        if (!Array.isArray(table) || table.length>4096) return
+        for (const row of table) rows.push(hash(JSON.stringify(row)))
+      } catch {return}
+      parts[index]='<rows>'
+    } else if (s.startsWith(py?'assertjson.dumps(subject(*json.loads(':'{constactual=subject(...JSON.parse(')) {
+      rows.push(hash(JSON.stringify([levels.length,parts])))
+      continue
+    } else if (s.startsWith(py?'forvalueinrange(':'for(letvalue=')) {
+      const match=py ? /^forvalueinrange\((-?\d+),(-?\d+)\+1\):$/.exec(s)
+        : /^for\(letvalue=(-?\d+);value<=(-?\d+);value\+\+\)\{$/.exec(s)
+      if (!match || !match.slice(1).every(v=>Number.isSafeInteger(Number(v)))) return
+      ranges.push([Number(match[1]),Number(match[2])])
+      frame.push('<range>',levels.length)
+      continue
+    }
+    if (py) frame.push(levels.length)
+    for (const part of parts) frame.push(part)
+  }
+  if (!rows.length && !ranges.length && !single) return
+  return {frame:hash(JSON.stringify(frame)),rows,ranges}
+}
+
+function containsAll(now,old) {
+  const remaining=new Map()
+  for (const key of now) remaining.set(key,(remaining.get(key)||0)+1)
+  for (const key of old) {
+    if (!remaining.get(key)) return false
+    remaining.set(key,remaining.get(key)-1)
+  }
+  return true
+}
+
+function preserves(now,old) {
+  return now?.frame===old.frame && containsAll(now.rows,old.rows) &&
+    old.ranges.every(([lo,hi],i)=>now.ranges[i]?.[0]<=lo && now.ranges[i][1]>=hi)
+}
+
+export function fingerprint(file,raw,names,gitBacked=false) {
+  const text=raw.toString('utf8')
+  const marks=[...signatures(file,text)].filter(([name])=>names.has(name))
+  // 已提交的矩阵按需从 Git 还原，不在每轮记录里复制数千条行摘要。
+  if(marks.length) return {file,digest:hash(raw),marks,
+    template:gitBacked && generated(text)?'git':template(file,text)??null}
 }
 
 export function baselineAssertions(root,passed,paths) {
@@ -54,15 +133,27 @@ export function baselineAssertions(root,passed,paths) {
     let raw
     try { raw=fs.readFileSync(localFile(root,file)) }
     catch { continue } // 与现有索引相同的安全路径与文件大小上限。
-    const item=fingerprint(file,raw,names)
+    const item=fingerprint(file,raw,names,paths===undefined)
     if(item) items.push(item)
   }
   return items
 }
 
-export function changedAssertions(root,records) {
+// 4.8 的基线只有断言摘要。仅在文件变化后按原提交或已核实的 blob 回读，
+// 校验原文件摘要（含 Windows 换行转换），不以当前工作区内容重建旧证据。
+function historicalTemplate(root,record,commit) {
+  const {file,digest,sourceBlob,sourceCommit=commit}=record
+  if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sourceBlob||sourceCommit)) throw Error('无法定位历史测试')
+  const text=git(root,'--no-replace-objects','cat-file','blob',sourceBlob||sourceCommit+':./'+file)
+  if (hash(text)!==digest && hash(text.replace(/\r?\n/g,'\r\n'))!==digest) throw Error('旧测试摘要不符')
+  return template(file,text)
+}
+
+export function changedAssertions(root,records,commit,details=[]) {
   const inputs=new Map(), changes=new Set()
-  for(const {file,digest,marks} of records){
+  const legacy=new Map()
+  for(const record of records){
+    const {file,digest,marks}=record
     if(!inputs.has(file)){
       try {
         const raw=fs.readFileSync(localFile(root,file))
@@ -71,14 +162,31 @@ export function changedAssertions(root,records) {
     }
     const input=inputs.get(file)
     if(input.digest===digest) continue
-    input.now ??= input.raw ? signatures(file,input.raw.toString('utf8')) : new Map()
-    for(const [test,old] of marks){
-      const remaining=new Map()
-      for(const key of input.now.get(test)||[]) remaining.set(key,(remaining.get(key)||0)+1)
-      for(const key of old){
-        if(!remaining.get(key)){changes.add(test);break}
-        remaining.set(key,remaining.get(key)-1)
+    if (!input.now) {
+      const text=input.raw?.toString('utf8')??''
+      input.now=signatures(file,text)
+      input.template=template(file,text)
+    }
+    let prior=record.template
+    if ((prior===undefined || prior==='git') && input.raw) {
+      const key=file+'\0'+digest
+      try {
+        if (!legacy.has(key)) legacy.set(key,historicalTemplate(root,record,commit))
+        prior=legacy.get(key)
+      } catch {
+        for (const [test] of marks) changes.add(test)
+        continue
       }
+    }
+    const lost=prior && !preserves(input.template,prior)
+    if (lost && details.length<12) {
+      const current=input.template
+      let reason='template'
+      if (current?.frame===prior.frame) reason=containsAll(current.rows,prior.rows)?'range':'samples'
+      details.push({file,reason,previous:prior.rows.length,current:current?.rows.length??null})
+    }
+    for(const [test,old] of marks){
+      if(lost || !containsAll(input.now.get(test)||[],old)) changes.add(test)
     }
   }
   return [...changes]
