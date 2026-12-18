@@ -149,7 +149,7 @@ function historicalTemplate(root,record,commit) {
   return template(file,text)
 }
 
-export function changedAssertions(root,records,commit) {
+export function changedAssertions(root,records,commit,details=[]) {
   const inputs=new Map(), changes=new Set()
   const legacy=new Map()
   for(const record of records){
@@ -179,6 +179,12 @@ export function changedAssertions(root,records,commit) {
       }
     }
     const lost=prior && !preserves(input.template,prior)
+    if (lost && details.length<12) {
+      const current=input.template
+      let reason='template'
+      if (current?.frame===prior.frame) reason=containsAll(current.rows,prior.rows)?'range':'samples'
+      details.push({file,reason,previous:prior.rows.length,current:current?.rows.length??null})
+    }
     for(const [test,old] of marks){
       if(lost || !containsAll(input.now.get(test)||[],old)) changes.add(test)
     }

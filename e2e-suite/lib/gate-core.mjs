@@ -582,7 +582,7 @@ export function runGate(projectRoot, options = {}) {
       const run = measure('recordMs', () => appendRun(workspace, session, { runner, decision, reason, scope, testResult, evidence,
         failing, fresh, policy, attempts, changedFiles: context.changedFiles, commit: context.commit,
         module, protection: result.protection, schedule: result.schedule, pending: result.pending,
-        issue: result.issue, repeatOf: result.repeatOf, missingCases: result.missingCases, changedAssertions:result.changedAssertions, parentRunId: options.parentRunId,
+        issue: result.issue, repeatOf: result.repeatOf, missingCases: result.missingCases, changedAssertions:result.changedAssertions, assetChanges:result.assetChanges, parentRunId: options.parentRunId,
         taskId: options.taskId, passed: result.passed, methodEvidence: result.methodEvidence,
         durationMs: Date.now() - started, trigger: options.taskId ? 'task' : options.parentRunId ? 'background' : options.prepare ? 'prepare'
           : options.ci ? 'ci' : options.force ? 'manual' : 'stop' }))
@@ -814,7 +814,7 @@ function evaluateGate(projectRoot, context) {
   let inherited=[]
   const assertions=[...(protection?.assertions || [])]
   if (protection) {
-    try { inherited=inheritedCoverage(projectRoot,protection,context.commit,assertions) }
+    try { inherited=inheritedCoverage(projectRoot,protection,context.commit,assertions,context.recovered) }
     catch { return R('unevaluated','coverage-unavailable',{messages:['无法核对跨轮保护记录，请检查提交历史和本地记录。']}) }
   }
   function coverageProblem(attempted) {
@@ -839,9 +839,10 @@ function evaluateGate(projectRoot, context) {
   // 完整入口仍须报告实际回归，旧断言变化只在没有新增失败时要求复核。
   if (!selection && assertions.length && (t.status===0 ||
       (!parseIncomplete && names.length && names.every(n=>protection.failing.includes(n))))) {
-    const changed=changedAssertions(projectRoot,assertions,protection.commit)
+    const assetChanges=[]
+    const changed=changedAssertions(projectRoot,assertions,protection.commit,assetChanges)
     if (changed.length) return R('unevaluated','assertion-review',{
-      runner:plan.runner,changedAssertions:changed,failing:names,testResult:t.status===0?'passed':'failed',
+      runner:plan.runner,changedAssertions:changed,assetChanges,failing:names,testResult:t.status===0?'passed':'failed',
       messages:['旧测试的断言、输入范围、入口或位置发生变化，请核对原预期。未确认等价：'+changed.slice(0,5).join(', ')]})
   }
   if (context.delivery && t.status === 0) {

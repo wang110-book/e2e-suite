@@ -39,7 +39,8 @@ function readTask(root, id) {
 
 const used = task => task.attempts + (task.externalAttempts || 0)
 function report(task) {
-  const { initial, frozen, snapshot, owner, pendingCorrection, writer, rules, originals, ...view } = task
+  const { initial, frozen, snapshot, owner, pendingCorrection, writer, rules, originals, recoveredFiles, ...view } = task
+  if (recoveredFiles?.length) view.recoveredCount=recoveredFiles.length
   if (task.bootstrap) {
     const { source, ...summary } = task.bootstrap
     view.bootstrap = { ...summary, initialDigest: source.files }
@@ -230,7 +231,8 @@ function start(root, session, args) {
     if (!initialRun.runId || (!empty && (!baseline || initialRun.decision !== 'pass'))) throw Error('无法准备保护基线：' + initialRun.reason)
   }
   const id = Date.now() + '-' + randomUUID()
-  const verifyOptions = { taskId: id, baselineId: baseline?.id ?? null, session, force: true, full: true }
+  const recovered={hashes:assets.hashes,files:new Set()}
+  const verifyOptions = { taskId: id, baselineId: baseline?.id ?? null, session, force: true, full: true, recovered }
   if (!initialRun) {
     initialRun = runGate(root, verifyOptions)
     if (!initialRun.runId || !initialRun.passed || initialRun.failing?.some(name => !baseline.failing.includes(name))) {
@@ -248,6 +250,7 @@ function start(root, session, args) {
     ...(baseline ? {} : { bootstrap: { status: 'unprotected', levelCeiling: level, source: before } }),
     commit: before.head,
     checks, methods, files, protectedCases, existing, runner, revision: 0,
+    ...(recovered.files.size?{recoveredFiles:[...recovered.files]}:{}),
     initial: { head: before.head, entry: before.entry }, snapshot: before, level: baseline ? level : Math.min(2,level), limit, attempts: 0,
     externalAttempts: 0, externalBatches: 0, stalled: 0, history: [], added: [],
     frozen: Object.fromEntries(assets.tests.map(t => [t.file, assets.hashes[t.file]])),
@@ -424,6 +427,10 @@ function verify(root, session, task, {edit, correction, requestHash, stopKey, br
   }
   // 新增测试须执行并通过，但其失败不会扩大自动修复的授权范围。
   const missing = [...requiredCases,...(task.supplemental||[])].filter(n => !passed.has(n) && !failing.includes(n))
+  for (const plan of task.testPlan||[]) if (plan.sameAs) {
+    const inputs=test=>task.added.find(a=>a.test===test && a.origin==='plan')?.matrixDigest
+    if (!inputs(plan.test) || inputs(plan.test)!==inputs(plan.sameAs)) missing.push('sameAs:'+plan.test)
+  }
   const related = failing.filter(n => requiredCases.has(n))
   const unrelated = failing.filter(n => !requiredCases.has(n))
   const historical = unrelated.filter(n => task.existing.includes(n))
@@ -461,6 +468,7 @@ function verify(root, session, task, {edit, correction, requestHash, stopKey, br
   const regressions = related.filter(n => task.protectedCases.includes(n))
   const assessment = {
     requirements: task.checks.some(c => c.status === 'failed') ? 'failed'
+      : missing.some(n=>n.startsWith('sameAs:')) ? 'pending'
       : task.checks.every(c => c.status === 'passed') ? 'passed' : 'pending',
     protection: restricted || !task.protectedCases.length ? 'unknown' : regressions.length ? 'failed'
       : task.protectedCases.every(n => passed.has(n)) ? 'passed' : 'pending',
@@ -540,6 +548,27 @@ function applyPlans(root,task,config) {
   let assets=taskInventory(root,task)
   inspect(root,task,assets)
   const hints=suggest(root,task,assets,config.level)
+  const shared=new Map()
+  for (const primary of new Set(task.testPlan.map(p=>p.sameAs).filter(Boolean))) {
+    const group=task.testPlan.filter(p=>p.test===primary || p.sameAs===primary)
+    const entries=group.map(p=>assets.methods.find(m=>m.id===p.method))
+    if (entries.some((e,i)=>!e || !hints.methodIds.includes(e.id) ||
+        assets.methods.filter(m=>m.id===e.id).length!==1 ||
+        e.inputs.split(',').length!==task.rules[primary].domains.length || !e.inputs.trim() ||
+        !(hints.recommendations.some(r=>r.test===group[i].test) ||
+          task.added.some(a=>a.test===group[i].test && a.origin==='plan' && a.matrixDigest)))) {
+      refuse('consistency-unavailable','跨模块条件需两个可验证的独立纯函数与未占用的测试名。','review-checks','task_get')
+    }
+    const rule=task.rules[primary]
+    const asyncCall=entries.some(e=>/\basync\b/.test(fs.readFileSync(localFile(root,e.file),'utf8').split('\n')[e.definition.line-1]))
+    const sampling=samplingPlan(config.budgetMs/task.testPlan.length,asyncCall,rule.perCallUs)
+    const byMethod=entries.map(e=>historyInputs(root,task,assets,e,
+      task.runner==='node-test'?publicEntry(root,task.files,assets,e):undefined,rule,sampling.limit))
+    const history=new Map()
+    for (let i=0;i<8;i++) for (const rows of byMethod) if (rows[i]) history.set(JSON.stringify(rows[i]),rows[i])
+    const batch={...combinations(rule,sampling.limit,sampling.sampleLimit,[...history.values()].slice(0,8)),sampling,primary}
+    for (const p of group) shared.set(p.test,batch)
+  }
   for (const plan of task.testPlan) {
     const rec=hints.recommendations.find(r=>r.test===plan.test)
     if (!rec || !hints.methodIds.includes(plan.method)) continue
@@ -550,8 +579,8 @@ function applyPlans(root,task,config) {
     const asynchronous=/\basync\b/.test(fs.readFileSync(localFile(root,entry.file),'utf8').split('\n')[entry.definition.line-1])
     const sampling=samplingPlan(config.budgetMs/task.testPlan.length,asynchronous,rule?.perCallUs)
     const via=task.runner==='node-test' && task.files.length>1 ? publicEntry(root,task.files,assets,entry) : undefined
-    const history=rule ? historyInputs(root,task,assets,entry,via,rule,sampling.limit) : []
-    const generated=rule ? {...combinations(rule,sampling.limit,sampling.sampleLimit,history),sampling} : null
+    const history=rule && !shared.has(plan.test) ? historyInputs(root,task,assets,entry,via,rule,sampling.limit) : []
+    const generated=shared.get(plan.test) ?? (rule ? {...combinations(rule,sampling.limit,sampling.sampleLimit,history),sampling} : null)
     const matrix=generated ? {examples:generated.examples} : {auto:true}
     backfill(root,task,{...rec,method:plan.method,matrix,via},assets,config,generated,true)
     // 最后一个文件由紧接着的完整验收重新枚举和检查。
@@ -621,6 +650,7 @@ function backfill(root, task, args, assets, config, generated, integrated=false)
     task.originals[args.file]=matrix.samples
   }
   task.pendingTest = { file: args.file, method: args.method, test: args.test, digest: hash(content),
+    ...(generated?.primary?{matrixDigest:hash(JSON.stringify(generated.examples)),sharedRule:generated.primary}:{}),
     origin:generated || (integrated && !args.manualMatrix) ? 'plan' : integrated ? 'combined' : 'explicit',
     ...(matrix ? {behavior:matrix.summary,via:args.via} : {}) }
   save(root, task)

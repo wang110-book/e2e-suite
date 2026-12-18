@@ -237,7 +237,10 @@ export function historyInputs(root,task,assets,entry,via,rule,limit) {
   const accepted=new Set(task.protectedCases)
   const files=new Set(assets.tests.filter(t=>t.names.length===1 && accepted.has(t.names[0])).map(t=>t.file))
   const result=[],keys=new Set()
-  for (const file of entry.callers.filter(f=>files.has(f)).slice(0,8)) {
+  const preferred=new Set(task.recoveredFiles||[])
+  const callers=entry.callers.filter(f=>files.has(f))
+  callers.sort((a,b)=>Number(preferred.has(b))-Number(preferred.has(a)))
+  for (const file of callers.slice(0,8)) {
     if (!task.frozen[file] || task.frozen[file]!==assets.hashes[file]) continue
     const source=fs.readFileSync(localFile(root,file),'utf8')
     if (hash(source)!==task.frozen[file]) continue
@@ -306,7 +309,17 @@ export function bindPlans(root,task) {
     if (task.protectedCases.includes(c.test) || task.existing.includes(c.test)) continue
     const range=requirementRange(c.behavior,pure.length===1?pure[0].id:undefined)
     if (Object.hasOwn(rules,c.test)) {
-      const rule=rules[c.test]
+      let rule=rules[c.test]
+      const sameAs=rule?.sameAs
+      if (sameAs!==undefined) {
+        check(typeof sameAs==='string' && sameAs!==c.test && Object.hasOwn(rules,sameAs) &&
+          Object.keys(rule).every(k=>k==='method'||k==='sameAs') &&
+          task.checks.some(x=>x.test===sameAs) && !task.protectedCases.includes(sameAs) && !task.existing.includes(sameAs))
+        const base=rules[sameAs]
+        check(base && base.sameAs===undefined && base.method!==rule.method &&
+          [base.method,rule.method].every(id=>pure.some(m=>m.id===id)))
+        rule={...base,method:rule.method}
+      }
       check(rule && typeof rule==='object' && Object.keys(rule).every(k=>['method','domains','expect','anchors','perCallUs','relations'].includes(k)))
       if (!pure.some(m=>m.id===rule.method)) continue
       check(Array.isArray(rule.domains) && rule.domains.length>=1 && rule.domains.length<=3)
@@ -323,7 +336,8 @@ export function bindPlans(root,task) {
       }
       task.rules ??= Object.create(null)
       task.rules[c.test]=rule
-      plans.push({test:c.test,method:rule.method,strategy:'property',maxInputs:size<=4096?size:rule.perCallUs?1024:64})
+      plans.push({test:c.test,method:rule.method,strategy:'property',maxInputs:size<=4096?size:rule.perCallUs?1024:64,
+        ...(sameAs!==undefined?{sameAs}:{})})
     } else if (range && pure.length===1 && task.checks.length===1) {
       plans.push({test:c.test,method:pure[0].id,strategy:'range'})
     }

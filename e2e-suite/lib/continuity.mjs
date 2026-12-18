@@ -60,7 +60,10 @@ export function stageCoverage(root,task,assets,passed,runId) {
       .update('blob '+bytes.length+'\0').update(bytes).digest('hex')
     const blobs=[blob(raw)]
     if (raw.includes('\r\n')) blobs.push(blob(Buffer.from(raw.toString('utf8').replaceAll('\r\n','\n'))))
-    const data={commit:task.commit,file,cases,blobs,assertion:fingerprint(file,raw,new Set(cases),true)}
+    const recovered=task.history.some(h=>!h.correction && h.related?.some(n=>cases.includes(n))) &&
+      !task.history.some(h=>h.correction?.file===file)
+    const data={commit:task.commit,file,cases,blobs,assertion:fingerprint(file,raw,new Set(cases),true),
+      ...(recovered?{recovered:true}:{})}
     const name=task.commit+'-'+hash(JSON.stringify(data))+'.pending'
     const dest=path.join(dir,name)
     if (!fs.existsSync(dest)) {
@@ -71,7 +74,7 @@ export function stageCoverage(root,task,assets,passed,runId) {
 }
 
 // 仅继承当前提交的祖先，合并提交取并集。同目录切换到兄弟分支时不串用。
-export function inheritedCoverage(root,baseline,head,assertions=[]) {
+export function inheritedCoverage(root,baseline,head,assertions=[],recovered=undefined) {
   const dir=directory(root,baseline)
   if (!fs.existsSync(dir)) return []
   const files=fs.readdirSync(dir).filter(f=>f.endsWith('.json') || f.endsWith('.pending'))
@@ -104,11 +107,16 @@ export function inheritedCoverage(root,baseline,head,assertions=[]) {
     const {commit,file,cases,blobs}=data
     if (record!==commit+'-'+hash(JSON.stringify(data))+'.pending' || !revision.test(commit) ||
         typeof file!=='string' || !Array.isArray(cases) || !Array.isArray(blobs)) throw Error('跨轮候选异常')
+    if (data.recovered && recovered && data.assertion && recovered.hashes[file]===data.assertion.digest &&
+        cases.every(n=>names.has(n)) && assertions.some(a=>a.file===file && a.digest===data.assertion.digest)) {
+      recovered.files.add(file)
+    }
     if (cases.every(n=>names.has(n))) continue
     const objects=new Set(git(root,'--no-replace-objects','--literal-pathspecs','rev-list',
       '--objects','--no-object-names',head,'^'+commit,'--',file).trim().split(/\r?\n/))
     const sourceBlob=blobs.find(id=>objects.has(id))
     if (sourceBlob) {
+      if (data.recovered && recovered && data.assertion && recovered.hashes[file]===data.assertion.digest) recovered.files.add(file)
       for (const name of cases) names.add(name)
       if (data.assertion) assertions.push({...data.assertion,sourceBlob})
     }
