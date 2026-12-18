@@ -839,10 +839,10 @@ function evaluateGate(projectRoot, context) {
   // 完整入口仍须报告实际回归，旧断言变化只在没有新增失败时要求复核。
   if (!selection && assertions.length && (t.status===0 ||
       (!parseIncomplete && names.length && names.every(n=>protection.failing.includes(n))))) {
-    const changed=changedAssertions(projectRoot,assertions)
+    const changed=changedAssertions(projectRoot,assertions,protection.commit)
     if (changed.length) return R('unevaluated','assertion-review',{
       runner:plan.runner,changedAssertions:changed,failing:names,testResult:t.status===0?'passed':'failed',
-      messages:['旧测试的断言或位置发生变化，请核对需求和原预期。未确认等价：'+changed.slice(0,5).join(', ')]})
+      messages:['旧测试的断言、输入范围、入口或位置发生变化，请核对原预期。未确认等价：'+changed.slice(0,5).join(', ')]})
   }
   if (context.delivery && t.status === 0) {
     const check = context.check

@@ -10,11 +10,16 @@ const directory=(root,baseline)=>path.join(projectDir(root),'coverage',baseline.
 const revision=/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
 
 // 仅在干净的开工提交上追加通过过的用例。保持初始基线的失败集合与计数不变。
-export function rememberCoverage(root,baseline,head,run) {
+export function rememberCoverage(root,baseline,head,run,hashes) {
   if (!baseline || !revision.test(head) || run.scope!=='full' || !run.policy?.strict ||
-      run.pending || !run.passed?.length || !run.runId) return
+      run.pending || run.changedAssertions?.length || !run.passed?.length || !run.runId) return
   const initial=new Set(baseline.cases)
-  const cases=[...new Set(run.passed.filter(n=>!initial.has(n)))].sort()
+  // 基线同名用例也可能增加了新断言或样本。用开工索引筛选，未变文件不再读取。
+  const expanded=new Set()
+  for (const {file,digest,marks} of baseline.assertions||[]) {
+    if (hashes?.[file] && hashes[file]!==digest) for (const [name] of marks) expanded.add(name)
+  }
+  const cases=[...new Set(run.passed.filter(n=>!initial.has(n)||expanded.has(n)))].sort()
   if (!cases.length) return
   const dir=directory(root,baseline)
   const file=head+'-'+hash(JSON.stringify(cases))+'.json'
@@ -55,7 +60,7 @@ export function stageCoverage(root,task,assets,passed,runId) {
       .update('blob '+bytes.length+'\0').update(bytes).digest('hex')
     const blobs=[blob(raw)]
     if (raw.includes('\r\n')) blobs.push(blob(Buffer.from(raw.toString('utf8').replaceAll('\r\n','\n'))))
-    const data={commit:task.commit,file,cases,blobs,assertion:fingerprint(file,raw,new Set(cases))}
+    const data={commit:task.commit,file,cases,blobs,assertion:fingerprint(file,raw,new Set(cases),true)}
     const name=task.commit+'-'+hash(JSON.stringify(data))+'.pending'
     const dest=path.join(dir,name)
     if (!fs.existsSync(dest)) {
@@ -91,7 +96,7 @@ export function inheritedCoverage(root,baseline,head,assertions=[]) {
     if (data.commit!==commit || !Array.isArray(data.cases) || !data.cases.every(n=>typeof n==='string') ||
         file!==commit+'-'+hash(JSON.stringify(data.cases))+'.json') throw Error('跨轮用例记录异常')
     for (const name of data.cases) names.add(name)
-    for (const record of data.assertions||[]) assertions.push(record)
+    for (const record of data.assertions||[]) assertions.push({...record,sourceCommit:commit})
   }
   // 已由干净开工记录覆盖的用例无需再查 Git。检索整个区间以捕获先提交后删测。
   for (const record of pending) {
@@ -102,9 +107,10 @@ export function inheritedCoverage(root,baseline,head,assertions=[]) {
     if (cases.every(n=>names.has(n))) continue
     const objects=new Set(git(root,'--no-replace-objects','--literal-pathspecs','rev-list',
       '--objects','--no-object-names',head,'^'+commit,'--',file).trim().split(/\r?\n/))
-    if (blobs.some(id=>objects.has(id))) {
+    const sourceBlob=blobs.find(id=>objects.has(id))
+    if (sourceBlob) {
       for (const name of cases) names.add(name)
-      if (data.assertion) assertions.push(data.assertion)
+      if (data.assertion) assertions.push({...data.assertion,sourceBlob})
     }
   }
   return [...names]

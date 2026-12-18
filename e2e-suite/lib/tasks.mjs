@@ -8,7 +8,7 @@ import { guidance, missingCheck, projectHints, refuse } from './task-guidance.mj
 import { describeTestChange } from './frozen-delta.mjs'
 import { assetPage, compactTask, conditional, relatedAssets } from './compact.mjs'
 import { probeBehavior } from './behavior-probe.mjs'
-import { bindPlans, samplingPlan, combinations, correctedSamples, expected, verifyRules } from './behavior-plan.mjs'
+import { bindPlans, samplingPlan, combinations, historyInputs, correctedSamples, expected, verifyRules } from './behavior-plan.mjs'
 import { candidateRunner, confirmDynamic } from './candidate.mjs'
 import { planBehavior, behaviorSummary } from './behavior.mjs'
 import { checkExample, decodedExample } from './example-input.mjs'
@@ -238,7 +238,7 @@ function start(root, session, args) {
     }
   }
   if (JSON.stringify(before) !== JSON.stringify(snapshot(root, inventory(root)))) throw Error('采集期间项目变化，请重新核对')
-  rememberCoverage(root,baseline,before.head,initialRun)
+  rememberCoverage(root,baseline,before.head,initialRun,assets.hashes)
   const existing = initialRun.failing || []
   const protectedCases = [...new Set([...(baseline?.cases || []), ...(initialRun.passed || [])])].filter(n => !existing.includes(n))
   const runner = baseline?.runner || initialRun.runner
@@ -549,9 +549,11 @@ function applyPlans(root,task,config) {
     if (entry.inputs.split(',').length!==(rule?.domains.length??1) || !entry.inputs.trim()) continue
     const asynchronous=/\basync\b/.test(fs.readFileSync(localFile(root,entry.file),'utf8').split('\n')[entry.definition.line-1])
     const sampling=samplingPlan(config.budgetMs/task.testPlan.length,asynchronous,rule?.perCallUs)
-    const generated=rule ? {...combinations(rule,sampling.limit,sampling.sampleLimit),sampling} : null
+    const via=task.runner==='node-test' && task.files.length>1 ? publicEntry(root,task.files,assets,entry) : undefined
+    const history=rule ? historyInputs(root,task,assets,entry,via,rule,sampling.limit) : []
+    const generated=rule ? {...combinations(rule,sampling.limit,sampling.sampleLimit,history),sampling} : null
     const matrix=generated ? {examples:generated.examples} : {auto:true}
-    backfill(root,task,{...rec,method:plan.method,matrix},assets,config,generated,true)
+    backfill(root,task,{...rec,method:plan.method,matrix,via},assets,config,generated,true)
     // 最后一个文件由紧接着的完整验收重新枚举和检查。
     if (plan!==task.testPlan.at(-1)) {
       assets=taskInventory(root,task)
@@ -577,18 +579,21 @@ function backfill(root, task, args, assets, config, generated, integrated=false)
   let matrix
   if (args.matrix!==undefined) {
     const entry=assets.methods.find(m=>m.id===args.method)
-    if (integrated && task.runner==='node-test' && args.via===undefined && task.files.length>1) {
+    if (integrated && args.manualMatrix && task.runner==='node-test' && task.files.length>1) {
       args={...args,via:publicEntry(root,task.files,assets,entry)}
     }
     const line=fs.readFileSync(localFile(root,entry.file),'utf8').split('\n')[entry.definition.line-1]
     // 只有提交中绑定的有界整数与布尔规则可超过外部样例上限。
     if (generated && generated.examples.length>64) {
       matrix={samples:generated.examples.map(([args,expected])=>({args,expected})),
-        summary:{count:generated.examples.length,partitions:[],explicit:0,exhaustive:true}}
+        summary:{count:generated.examples.length,partitions:[],explicit:0}}
     } else matrix=planBehavior(args,check,{async:/\basync\b/.test(line),budgetMs:config.budgetMs,
       risky:task.history.some(h=>h.regressions.length) || /金额|折扣|计费|计价|运费|积分|配额|price|charge|quota/i.test(check.behavior+' '+declared.purpose)})
   }
   if (generated) {
+    matrix.summary.exhaustive=generated.size===matrix.samples.length
+    if (generated.pairs) matrix.summary.pairs=generated.pairs
+    if (generated.reused) matrix.summary.reused=generated.reused
     matrix.summary.sampling=generated.sampling.reason
     matrix.summary.strategy='property'
     matrix.summary.source='commit'
@@ -838,12 +843,16 @@ function writing(root,task) {
   catch(e) { return e.code!=='ESRCH' }
 }
 
+export function implicitVerification(name,args) {
+  return name==='task_verify' && args.view==='repair' && args.id===undefined &&
+    args.requestId===undefined && args.reuseRunId===undefined
+}
+
 export function callTask(root, session, name, args, stopKey) {
   if (name === 'task_start') return start(root, session, args)
   const brief=args.view==='repair'?args:null
   let task, readHead, readStatus
-  const autoVerify=name==='task_verify' && brief && args.id===undefined && args.revision===undefined &&
-    args.requestId===undefined && args.reuseRunId===undefined
+  const autoVerify=implicitVerification(name,args)
   if ((name==='task_get' && brief && args.id===undefined) || autoVerify) {
     // 只在本次只读续接内复用刚解析的提交，写入和验收仍独立检查。
     const {matches,head,status}=resumable(root,session)
@@ -852,7 +861,7 @@ export function callTask(root, session, name, args, stopKey) {
     if (matches.length!==1) return {binding:args.binding,next:matches.length?'select-task':'no-open-task',
       candidates:matches.slice(0,5).map(({id,title,state,revision})=>({id,title,state,revision})),more:matches.length>5}
     task=matches[0]
-    if (autoVerify) args={...args,id:task.id,revision:task.revision}
+    if (autoVerify) args={revision:task.revision,...args,id:task.id}
   } else task = name === 'task_assets' && args.id === undefined ? null : readTask(root, args.id)
   if (task && task.owner !== sessionKey(session)) throw Error('当前会话无法操作该任务')
   if (name === 'task_assets') {
