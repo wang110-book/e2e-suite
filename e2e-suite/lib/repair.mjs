@@ -20,6 +20,7 @@ function take(target,key,list,limit=5) {
 
 // 只分类证据，不把一次失败归因于某段实现，不授予额外写权限。
 export function failureKind(task,last) {
+  if (last.conflicts?.length) return 'expectation-conflict'
   if (/timeout|spawn|unavailable|runner-error|interrupted/.test(last.reason)) return 'execution'
   if (last.changedAssertions?.length) return 'assertion-change'
   if (last.missing.length) return 'missing-evidence'
@@ -37,6 +38,8 @@ export function repairBrief(task, binding, config, assets, guidance) {
   const budget={used:task.used,limit,remaining:config ? Math.max(0,limit-task.used) : null,stalled:task.stalled}
   const result={binding,id:task.id,revision:task.revision,title:task.title,state:task.state,
     reason:task.reason,runId:last?.runId,budget,protectedCount:task.protectedCases.length}
+  if (task.resumedTest) result.resumedTest=task.resumedTest.file
+  if (task.pendingTest) result.resume={file:task.pendingTest.file,action:'verify-without-matrix'}
   const changed=guidance?.changedFiles
   if (task.behavior && !changed?.length && config && assets) result.behavior=task.behavior
   if (!config || !assets || changed?.length || task.pendingEdit || task.pendingCorrection || task.pendingTest) {
@@ -54,10 +57,16 @@ export function repairBrief(task, binding, config, assets, guidance) {
   }
   if (!last || task.reason==='awaiting-verification' || task.reason==='correction-not-applied') {
     take(result,'checks',task.checks)
+    if (task.testPlan && task.autoBackfill!==false && Math.min(config.level,task.level)>=3) {
+      take(result,'testPlan',task.testPlan)
+      result.autoBackfill=task.testPlan[0].strategy!=='supply-matrix'
+    }
+    if (task.autoBackfill===false) result.autoBackfill=false
     return {...result,next:'task_verify'}
   }
   const kind=failureKind(task,last)
   if (kind) result.failureKind=kind
+  if (task.coverageSource && task.added.length) result.coverageSource=task.coverageSource
   const a=task.assessment
   if (a) {
     result.assessment={requirements:a.requirements,protection:a.protection,health:a.health}
@@ -68,6 +77,7 @@ export function repairBrief(task, binding, config, assets, guidance) {
   } else {
     take(result,'files',task.files)
     take(result,'missing',last.missing)
+    take(result,'conflicts',last.conflicts)
     take(result,'changedAssertions',last.changedAssertions)
     take(result,'outside',last.changes?.outside)
     const blocked=task.stalled>=2 || !budget.remaining || Math.min(task.level,config.level)<4
@@ -78,7 +88,10 @@ export function repairBrief(task, binding, config, assets, guidance) {
       result.reason=!budget.remaining?'budget-exhausted':'manual-repair'
     }
     result.next=allowed?'task_repair':last.missing.length?'check-evidence':blocked?'stop-writing':'review'
-    if (allowed) {
+    if (task.expectationReview && Math.min(config.level,task.level)>=3) {
+      result.expectationReview=task.expectationReview
+      result.next='task_correct_test'
+    } else if (allowed) {
       result.strategy=task.stalled || last.regressions.length || last.related.length>1 ||
         task.files.length>1 || last.changes?.outside?.length || a?.unexpected?.length ? 'review-scope':'single-patch'
       result.requireFailure=last.related.length!==1

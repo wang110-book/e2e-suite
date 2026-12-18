@@ -29,12 +29,19 @@ export function rememberCoverage(root,baseline,head,run) {
 // 不把未提交的用例强加给同一提交上的其他分支。
 export function stageCoverage(root,task,assets,passed,runId) {
   const dir=directory(root,{id:task.baselineId})
-  const required=new Set(task.checks.map(c=>c.test))
+  const required=new Set([...task.checks.map(c=>c.test),...(task.supplemental||[])])
   for (const name of task.protectedCases) required.delete(name)
   if (!required.size) return
   const paths=new Map()
   for (const test of assets.tests) for (const name of test.names) {
     if (required.has(name) && passed.has(name)) paths.set(name,paths.has(name)?null:test.file)
+  }
+  // 动态名称没有静态位置；只采纳已在副本确认、正式通过且仍冻结的文件。
+  for (const h of task.history) for (const item of h.edit?.includedTests || []) {
+    if (!item.dynamic || task.frozen[item.file]!==assets.hashes[item.file]) continue
+    for (const name of item.names) {
+      if (required.has(name) && passed.has(name) && !paths.has(name)) paths.set(name,item.file)
+    }
   }
   const files=new Map()
   for (const [name,file] of paths) if (file) {
@@ -118,7 +125,7 @@ export function matchingRun(root,session,task,id,baseline,config,current) {
         run.testResult!=='passed' || run.pending || run.failing?.length || !run.passed?.length) return false
     const passed=new Set(run.passed)
     return [...task.protectedCases,...inheritedCoverage(root,baseline,current.head),
-      ...task.checks.map(c=>c.test)].every(name=>passed.has(name)) &&
+      ...task.checks.map(c=>c.test),...(task.supplemental||[])].every(name=>passed.has(name)) &&
       task.methods.every(m=>(!m.cleanup || passed.has(m.cleanup)) && methodWasCalled(run.methodEvidence,m))
   } catch { return false }
 }

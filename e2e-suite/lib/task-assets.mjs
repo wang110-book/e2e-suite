@@ -196,8 +196,32 @@ export function templateFile(runner, file, test) {
 }
 
 export function generateCase(root, runner, assets, check, example) {
-  const { file, method } = example
-  if (!newTestFile(root, file)) throw Error('仅可新增测试目录内的用例文件')
+  if (!newTestFile(root, example.file)) throw Error('仅可新增测试目录内的用例文件')
+  return renderGenerated(root,runner,assets,check,example)
+}
+
+// 自动计划只沿用唯一且无执行逻辑的同名转出入口。混合模块仍需显式 via。
+export function publicEntry(root,files,assets,entry) {
+  const candidates=files.filter(file=>{
+    if (file===entry.file || !/\.m?js$/.test(file) || !assets.hashes[file] ||
+        assets.tests.some(t=>t.file===file)) return false
+    const source=fs.readFileSync(localFile(root,file),'utf8')
+    if (hash(source)!==assets.hashes[file]) return false
+    let found=false
+    for (const line of source.split(/\r?\n/)) {
+      const text=line.trim()
+      if (!text || text.startsWith('//') || /^export\s+const\s+\w+\s*=\s*\d+\s*;?$/.test(text)) continue
+      const direct=/^export\s*\{([\w,\s]+)\}\s*from\s*(['"])(\.\.?\/[./\w-]+)\2\s*;?$/.exec(text)
+      if (!direct || path.posix.join(path.posix.dirname(file),direct[3])!==entry.file) return false
+      if (direct[1].split(',').some(name=>name.trim()===entry.name)) found=true
+    }
+    return found
+  })
+  return candidates.length===1 ? candidates[0] : undefined
+}
+
+export function renderGenerated(root,runner,assets,check,example) {
+  const {file,method}=example
   const entry = assets.methods.find(m => m.id === method)
   if (!entry || !symbol.test(entry.name)) throw Error('方法不在当前索引中')
   if (assets.tests.some(t => t.names.includes(check.test))) throw Error('已有同名用例，请先复用')
@@ -215,7 +239,15 @@ export function generateCase(root, runner, assets, check, example) {
     }
     const lines=renderCase(runner,subject,check.test,{file,...(example.samples || example.spans)[0]}).split('\n')
     const literal=value=>JSON.stringify(JSON.stringify(value))
-    const assertions=example.spans ? example.spans.flatMap(({args,index,lo,hi,expected})=>runner==='node-test'
+    const packed=example.samples?.length>64 && literal(example.samples.map(s=>[s.args,s.expected]))
+    const assertions=packed ? (runner==='node-test'
+      ? ['  for (const [args, expected] of JSON.parse('+packed+')) {',
+        '    const actual = subject(...args)',
+        '    assert.deepStrictEqual(typeof actual?.then === "function" ? await actual : actual, expected, JSON.stringify(args))',
+        '  }']
+      : ['    for args, expected in json.loads('+packed+'):',
+        '        assert json.dumps(subject(*args), sort_keys=True) == json.dumps(expected, sort_keys=True), args'])
+      : example.spans ? example.spans.flatMap(({args,index,lo,hi,expected})=>runner==='node-test'
       ? ['  for (let value = '+lo+'; value <= '+hi+'; value++) {',
         '    const args = JSON.parse('+literal(args)+')',
         '    args['+index+'] = value',

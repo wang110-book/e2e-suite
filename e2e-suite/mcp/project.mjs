@@ -37,7 +37,7 @@ const taskRef = { binding, id: text, revision: { type: 'integer' } }
 const jsonType = { enum: ['array', 'object', 'null', 'number', 'string', 'boolean'] }
 const exampleTypes = { argTypes: { type: 'array', items: jsonType }, expectedType: jsonType,
   literalStrings: { ...strings, description: '有意保留为字符串的 JSON Pointer 列表，例如 /args/0 或 /expected' } }
-const check = object({ behavior: text, test: text }, ['behavior', 'test'])
+const check = object({ behavior: text, test: text, pure:{const:true,description:'显式确认唯一授权方法无副作用，省略 methods'} }, ['behavior', 'test'])
 const method = object({ id: text, purpose: text, output: text, sideEffects: { anyOf: [text, { const: false }] },
   planned: { type:'boolean', description:'仅新增方法填 true。用已授权且存在的实现文件#新符号，实际实现并通过完整验证后才登记为已验证。' },
   cleanup: { type: 'string', description: '清理用例的准确 ID，必须已存在或在 checks 中声明' }, cleanupNote: text },
@@ -46,9 +46,9 @@ export const projectTools = [
   tool('task_assets', '按需查找方法和用例，默认每类 10 条。用 page.next 作下一页 offset。带任务 id 可查冻结提示。调用方为静态候选。',
     { binding, query: text, id: text, offset:{type:'integer',minimum:0}, limit:{type:'integer',minimum:1,maximum:100} }, ['binding'], true),
   tool('task_start', '已知目标文件可直接建任务，返回 relatedAssets 和 guidance。checks 填行为和用例名，files 仅列获准修复的实现。空项目先加特征测试并调用 task_characterize。',
-    { binding, title: text, files: strings, checks: { type: 'array', items: check }, methods: { type: 'array', items: method } },
+    { binding, title: text, autoBackfill:{type:'boolean',description:'false 关闭首验按计划补测'}, files: strings, checks: { type: 'array', items: check }, methods: { type: 'array', items: method } },
     ['binding', 'title', 'files', 'checks']),
-  tool('task_get', '交接用 view=repair，唯一未完成任务可省 id，返回 binding。其他视图必填 id，完整历史用 full。', { binding, id: text, ifNoneMatch }, ['binding'], true),
+  tool('task_get', '交接用 view=repair 取计划、绑定与下一步。唯一未完成任务可省 id。完整历史用 full。', { binding, id: text, ifNoneMatch }, ['binding'], true),
   tool('task_characterize', '仅用于零测试受限任务。在未改动的旧实现上执行新写的特征测试。全部通过后保护这些用例，不得把新需求当作历史行为。',
     taskRef, ['binding','id','revision']),
   tool('task_probe','按需复核已通过补测的变异效果，不签发验收。',
@@ -64,11 +64,11 @@ export const projectTools = [
           bands:{type:'array'},points:{type:'array'}},['args','index','max','bands'])}}),
       previewOnly: { type: 'boolean' }, ...exampleTypes },
     ['binding', 'id', 'revision', 'test', 'file', 'method']),
-  tool('task_correct_test', 'L3 仅纠正本任务尚未通过的生成用例。decode 指定重复编码的参数位置，例如 ["/args/0"]。保持断言和预期不变，自动严格复验。',
-    { ...taskRef, file: text, decode: strings, reason: text, ...exampleTypes },
-    ['binding', 'id', 'revision', 'file', 'decode', 'reason']),
-  tool('task_verify', '完整验收。view=repair 时可省略唯一未完成任务的 id 和 revision。reuseRunId 仅核对上次通过证据，失效则重跑。duplicate 是旧回执。',
-    { ...taskRef, reuseRunId:text, requestId:{type:'string',minLength:1,maxLength:100,description:'可选。仅重发同一请求时复用，新复验用新值。'} }, ['binding']),
+  tool('task_correct_test', 'L3 从未通过的生成用例。decode 还原编码，或 fromPlan=true 按开工提交规则核对矩阵。自动严格复验。',
+    { ...taskRef, file: text, decode: strings, fromPlan:{type:'boolean'}, reason: text, ...exampleTypes },
+    ['binding', 'id', 'revision', 'file', 'reason']),
+  tool('task_verify', '完整验收。唯一任务用 view=repair 续接，计划可自动补测，或带 matrix。reuseRunId 失效时重跑。',
+    { ...taskRef, matrix:{type:'object',description:'唯一纯函数首次验收可合并 task_backfill 的 matrix'}, reuseRunId:text, requestId:{type:'string',minLength:1,maxLength:100,description:'可选。仅重发同一请求时复用，新复验用新值。'} }, ['binding']),
   tool('task_repair', '仅 repairable。单个关联失败或唯一授权文件可分别省略 failure 或 file。多文件用 edits 替代 file/before/after，每文件一处，统一完整复验。重发复用 requestId。',
     { ...taskRef, failure: text, file: text, before: text, after: text, reason: text,
       edits:{type:'array',minItems:2,maxItems:8,items:object({file:text,before:text,after:text},['file','before','after'])},
@@ -160,6 +160,7 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
       args.revision===undefined && args.requestId===undefined && args.reuseRunId===undefined
     const required = name==='task_get' && args.view!=='repair' ? ['id']
       : name==='task_verify' && !autoVerify ? ['binding','id','revision']
+      : name==='task_correct_test' && args.fromPlan!==true ? [...schema.required,'decode']
       : name==='task_backfill' && args.matrix===undefined ? [...schema.required,'args','expected']
       : name==='task_repair' && args.edits===undefined ? [...schema.required,'before','after'] : schema.required
     const missing = required.find(k => args[k] === undefined)

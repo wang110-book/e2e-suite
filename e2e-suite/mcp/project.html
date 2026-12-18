@@ -338,13 +338,19 @@
     view.append(stat('已用修复次数',(task.used ?? task.attempts)+' / '+(task.effectiveLimit ?? task.limit)),
       stat('插件补丁',task.attempts+' 次'),stat('外部实现变更',(task.externalBatches||0)+' 批，其中计入修复 '+(task.externalAttempts||0)+' 次'),
       el('small','按相邻验证之间的文件变化计数，无法判定修改者。首次实现不扣次。'),el('h2','验收条件'))
+    const origins={plan:'计划自动生成',combined:'验收时提供矩阵',explicit:'单独补测',existing:'手写或复用',disabled:'已关闭',level:'权限不足','missing-rule':'缺少明确依据','not-applicable':'计划未适用'}
+    if (task.coverageSource) view.append(stat('测试来源',task.coverageSource.split('+').map(k=>origins[k]||k).join('、')))
+    if (task.resumedTest) view.append(stat('续接补测',task.resumedTest.file))
+    const runs=task.history.filter(h=>Number.isFinite(h.elapsedMs))
+    if (runs.length) view.append(stat('完整验证耗时',runs.at(-1).elapsedMs+' ms · 累计 '+runs.reduce((s,r)=>s+r.elapsedMs,0)+' ms'))
     if (task.behavior) view.append(stat('多样本断言 · 最近一次',task.behavior.passed+' / '+task.behavior.planned+' 项通过'),
-      stat('分段内未抽样',String(task.behavior.gaps ?? '未知')),
+      stat('声明域内未抽样',String(task.behavior.gaps ?? '未知')),
       el('small','按组统计，多组可能重复。仅累计整组通过的输入。'))
     for (const a of task.added || []) if (a.behavior) {
-      const mode=a.behavior.exhaustive?'逐值检查':a.behavior.partitions.length?'分段抽样':'指定样例'
+      const mode=a.behavior.strategy==='property'?(a.behavior.remaining===0?'组合全量':'组合抽样'):a.behavior.exhaustive?'逐值检查':a.behavior.partitions.length?'分段抽样':'指定样例'
       view.append(stat(a.test,mode+' · '+a.behavior.count+' 项'))
     }
+    if (task.expectationReview) view.append(el('small','开工时的业务规则与生成预期有差异，请核对 '+task.expectationReview.file))
     for (const c of task.checks) view.append(stat(c.behavior,labels[c.status]),el('small',c.test))
     const list = el('details')
     list.append(el('summary','原有保护 · '+task.protectedCases.length+' 项'))
@@ -369,7 +375,8 @@
       d.append(el('summary',when(item.at)+' · '+(item.correction?'纠错复验':item.edit?'修复复验':'完整验证')+' · '+decisions[item.decision]),
         el('small',item.runId))
       if (item.correction) d.append(stat('测试纠错',item.correction.file+' · '+item.correction.reason),
-        stat('解码位置',item.correction.decode.join('、')))
+        item.correction.source ? stat('按开工规则纠正',item.correction.changed.length+' 项') : stat('解码位置',item.correction.decode.join('、')))
+      if (item.conflicts?.length) d.append(stat('预期与独立业务规则冲突',item.conflicts.join('、')))
       const delta=item.changes
       if (delta?.implementation?.length) d.append(stat(({initial:'首次实现',development:'开发变更','external-repair':'外部修复','after-stop':'停止自动修复后的变更'})[delta.kind],delta.implementation.join('、')))
       if (delta?.outside?.length) d.append(stat('范围外变更，请核对',delta.outside.join('、')))

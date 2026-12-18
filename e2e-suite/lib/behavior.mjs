@@ -14,7 +14,8 @@ export function requirementRange(text) {
   let unit,output,max
   const bands=[]
   for (const row of rows) {
-    const match=/^\s*(-?\d+)\s*(?:至|到|~|\.\.)\s*(-?\d+)\s*(件|克|分钟|个|次|%)?\s*(?:收取|收|返回|为|=>|=)\s*(-?\d+|true|false)\s*(元|分)?\s*$/.exec(row)
+    const normalized=row.replace(/(件|克|分钟|个|次|%)?\s*免费\s*$/,(_,unit)=>(unit||'')+'收0元')
+    const match=/^\s*(-?\d+)\s*(?:至|到|~|\.\.)\s*(-?\d+)\s*(件|克|分钟|个|次|%)?\s*(?:收取|收|返回|为|=>|=)\s*(-?\d+|true|false)\s*(元|分)?\s*$/.exec(normalized)
     if (!match) return
     const [,a,b,u,y,o]=match
     const lo=Number(a), hi=Number(b)
@@ -156,6 +157,6 @@ export function behaviorSummary(task) {
   const executed=checks.filter(a=>a.behaviorRun===runId && runId)
   const conditions=checks.length
   const unchecked=task.checks.filter(c=>c.status!=='passed').length
-  const gaps=checks.reduce((n,a)=>n+a.behavior.partitions.reduce((sum,p)=>sum+p.unsampled,0),0)
+  const gaps=checks.some(a=>a.behavior.remaining===null)?null:checks.reduce((n,a)=>n+(a.behavior.remaining??0)+a.behavior.partitions.reduce((sum,p)=>sum+p.unsampled,0),0)
   return {planned,gaps,passed:executed.reduce((n,a)=>n+a.behavior.count,0),conditions,unchecked,runId}
 }

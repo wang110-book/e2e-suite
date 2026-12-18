@@ -214,3 +214,41 @@ test('新增测试合并仍拒绝同名、入口变动、其他修改及未执�
   assert.equal(result.state,'pending')
   assert.ok(result.missing.includes('never'))
 })
+
+test('修复联动文件时在副本确认循环创建的动态用例，交接读取只给计划',t=>{
+  const {red,write,call,fix,full,root}=fixture(t)
+  const failed=red()
+  write('tests/dynamic.test.mjs',header+"import {first} from '../a.mjs';import {second} from '../b.mjs';for (const [n,v] of [[1,first],[2,second]]) test(`dynamic-${n}`,()=>assert.equal(v,n+1))")
+  const hint=call('task_get',{view:'repair'})
+  assert.deepEqual(hint.pendingTests,['tests/dynamic.test.mjs'])
+  const done=fix(failed)
+  assert.equal(done.state,'verified',JSON.stringify(done))
+  const record=full(done)
+  assert.equal(record.history.length,2)
+  assert.equal(record.history.at(-1).total,4)
+  assert.deepEqual(record.history.at(-1).edit.includedTests[0].names,['dynamic-1','dynamic-2'])
+  assert.equal(record.used,1)
+  commitFixture(root)
+  fs.unlinkSync(path.join(root,'tests/dynamic.test.mjs'))
+  commitFixture(root)
+  const reduced=runGate(root,{force:true,full:true})
+  assert.equal(reduced.reason,'coverage-reduced')
+  assert.ok(reduced.missingCases.includes('dynamic-1'))
+})
+
+test('动态同名、跳过、候选失败或清单随实现改变均不写入，不扣预算',t=>{
+  const {red,write,fix,full,read}=fixture(t)
+  const failed=red()
+  for (const body of [
+    "for(const n of ['sum']) test(n,()=>{})",
+    "for(const n of ['x','x']) test(n,()=>{})",
+    "for(const n of ['x']) test(n,{skip:true},()=>{})",
+    "for(const n of ['x']) test(n,()=>assert.fail())",
+    "import {first} from '../a.mjs';test(String(first),()=>{})"
+  ]) {
+    write('tests/dynamic.test.mjs',header+body)
+    assert.throws(()=>fix(failed),e=>e.details?.code==='dynamic-unverified')
+    assert.equal(read('a.mjs'),a)
+    assert.equal(full(failed).used,0)
+  }
+})

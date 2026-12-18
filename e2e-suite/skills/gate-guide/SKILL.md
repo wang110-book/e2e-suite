@@ -30,6 +30,9 @@ description: 测试门禁和任务验收。当用户要求开发功能并保护�
 - 同一工作区复用 binding。读过实现、已知目标文件和验收条件时直接 task_start，使用返回的 relatedAssets 和 guidance。只在信息不足时查 task_assets。现有方法用文件#符号；授权文件内新方法显式填 planned: true。原测试均冻结，手写补测也须独立文件。
 - MCP 默认只返回摘要。truncated 表示还有未展示内容，完整记录加 view: "full"。资产用 page.next 翻页。条件读取可传上次 etag 到 ifNoneMatch，unchanged 只表示读取结果未变。task_verify 成功可直接报告三项结论和 runId，不要例行再读 task_get。原样重发才复用 requestId。仅核对已完成任务的历史证据时可传 reuseRunId 和明确的任务版本，证据失效会重跑。duplicate 是旧收据，不能代替新验收。
 - 若 focus 中有 generated 且从未通过，检查有无重复编码。需要核对时按 id 读 full 的 added 和 history。
+- 明确唯一方法无副作用时可用 checks[].pure=true 省略 methods。重启后用 task_get 的 repair 视图核对当前任务。若有 resume，按提示只调用 task_verify，不重复提交矩阵。
+- 先看 testPlan。range、property 可随首次 task_verify 自动补测。supply-matrix 可在首次 task_verify 直接带 matrix，已有同名测试优先复用。关闭 autoBackfill 时遵守设置。复杂用例可独立编写。
+- 仅在 expectationReview 和开工前独立业务规则一致时，用最新版本、file、fromPlan=true、reason 调用 task_correct_test。不得改规则迎合实现。动态补测名称无法确认时按提示复验，勿重复原补丁。
 - 同一纯函数有多组明确预期时，task_backfill 用 matrix.examples（每项 [参数数组,预期]）或 matrix.ranges（固定其余参数，按整数起点分段）。传 matrix.auto=true 按业务、规模和前台预算选择深度。单参数连续整数可直接用明确验收条件如「0至9件收5元，10至20件收0元」。未明确的范围不外推。高风险明确小范围可显式指定 exhaustive 替代 auto。禁止照抄实现输出作为预期。仅高风险或怀疑断言不足且严格通过后按需 task_probe，存活或未知不能判定业务失败。核对 review 的阈值或输出差异，排除等价变体后补独立测试。failureKind=check-expectation 先核对需求和断言，execution 或 missing-evidence 先恢复执行证据。
 - 补测前检查 guidance.canBackfill，从 recommendations 选对应需求的 test 和 file，从 methodIds 选语义匹配的完整 文件#符号。不要猜测或自动替换业务条件。建议失效时用 task_get 更新，或带 id 调用 task_assets。
 - 工具拒绝时看 structuredContent.recovery 和 message。按提示先调整参数、读取最新任务或复验，勿重复原请求。retryable 为 false 时停止该自动操作。发现冻结文件变化时保留现场，禁止自动覆盖、重置或删除用户修改。
