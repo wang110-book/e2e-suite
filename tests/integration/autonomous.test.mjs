@@ -173,8 +173,12 @@ test('跨服务中断后凭摘要接续已生成测试，不重放写入也不�
   const write=fs.writeFileSync
   fs.writeFileSync=function(target,...args) {
     const result=write.call(fs,target,...args)
-    if (typeof target==='string' && path.basename(target)===path.basename(file) &&
-        fs.realpathSync(target)===fs.realpathSync(path.join(f.root,file))) throw Error('模拟进程中断')
+    // Windows 宿主可能用不同盘符别名访问同一临时目录。限定当前测试文件的独占写入，
+    // 直接从夹具路径回读并核对字节，确认待恢复的确实是已落盘的生成内容。
+    if (typeof target==='string' && path.basename(target)===path.basename(file) && args[1]?.flag==='wx') {
+      assert.equal(f.read(file),args[0])
+      throw Error('模拟进程中断')
+    }
     return result
   }
   try {assert.throws(()=>f.verify(start),/模拟进程中断/)}
