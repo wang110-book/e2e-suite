@@ -200,6 +200,26 @@ export function generateCase(root, runner, assets, check, example) {
   return renderGenerated(root,runner,assets,check,example)
 }
 
+// 自动计划只沿用唯一且无执行逻辑的同名转出入口。混合模块仍需显式 via。
+export function publicEntry(root,files,assets,entry) {
+  const candidates=files.filter(file=>{
+    if (file===entry.file || !/\.m?js$/.test(file) || !assets.hashes[file] ||
+        assets.tests.some(t=>t.file===file)) return false
+    const source=fs.readFileSync(localFile(root,file),'utf8')
+    if (hash(source)!==assets.hashes[file]) return false
+    let found=false
+    for (const line of source.split(/\r?\n/)) {
+      const text=line.trim()
+      if (!text || text.startsWith('//') || /^export\s+const\s+\w+\s*=\s*\d+\s*;?$/.test(text)) continue
+      const direct=/^export\s*\{([\w,\s]+)\}\s*from\s*(['"])(\.\.?\/[./\w-]+)\2\s*;?$/.exec(text)
+      if (!direct || path.posix.join(path.posix.dirname(file),direct[3])!==entry.file) return false
+      if (direct[1].split(',').some(name=>name.trim()===entry.name)) found=true
+    }
+    return found
+  })
+  return candidates.length===1 ? candidates[0] : undefined
+}
+
 export function renderGenerated(root,runner,assets,check,example) {
   const {file,method}=example
   const entry = assets.methods.find(m => m.id === method)

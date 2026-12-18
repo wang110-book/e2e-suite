@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {createProjectService} from '../../e2e-suite/mcp/project.mjs'
 import {combinations,expected} from '../../e2e-suite/lib/behavior-plan.mjs'
+import {inventory,publicEntry} from '../../e2e-suite/lib/task-assets.mjs'
 import {tmpProject,cleanup,commitFixture} from '../harness/project.mjs'
 
 const rule={method:'order.mjs#loyalty',domains:[[0,100000],[false,true]],
@@ -104,6 +105,38 @@ test('自动分段补测实际检出内部错误；禁用或缺少可用预期�
   const g=fixture(t,{...options,settings:{autoBackfill:false}})
   assert.equal(g.verify(g.start()).state,'pending')
   assert.equal(fs.existsSync(path.join(g.root,file)),false)
+})
+
+test('首验公式补测经授权的公开入口，入口失效不能被实现直连掩盖',t=>{
+  const api="export {loyalty} from './order.mjs'\n"
+  const f=fixture(t,{settings:{files:['order.mjs','api.mjs']}})
+  f.write('api.mjs',api)
+  commitFixture(f.root)
+  const task=f.start()
+  const result=f.verify(task)
+  assert.equal(result.state,'verified')
+  assert.match(f.read(file),/\.\.\/api\.mjs/)
+  assert.equal(f.call('task_get',{id:task.id,view:'full'}).added[0].via,'api.mjs')
+  f.write('api.mjs','export function loyalty(){return -1}\n')
+  assert.equal(f.verify(result).assessment.requirements,'failed')
+})
+
+test('公开入口歧义、未授权、含执行逻辑或转出别名时不推断 via',t=>{
+  const f=fixture(t)
+  const api="export {loyalty} from './order.mjs'\n"
+  f.write('api.mjs',api)
+  f.write('other.mjs',api)
+  const find=(...files)=>{
+    const a=inventory(f.root)
+    return publicEntry(f.root,files,a,a.methods.find(m=>m.id===rule.method))
+  }
+  assert.equal(find('order.mjs'),undefined)
+  assert.equal(find('api.mjs','other.mjs'),undefined)
+  assert.equal(find('api.mjs'),'api.mjs')
+  for (const source of [api+'run()\n',api.replace('loyalty','loyalty as credit'),api.replace('order','other')]) {
+    f.write('api.mjs',source)
+    assert.equal(find('api.mjs'),undefined)
+  }
 })
 
 test('库存规则确定性组合，覆盖极值、相等和相邻关系，限制整数和表达式',()=>{

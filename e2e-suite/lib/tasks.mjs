@@ -15,7 +15,7 @@ import { checkExample, decodedExample } from './example-input.mjs'
 import { methodTargets, methodWasCalled } from './method-evidence.mjs'
 import { measure } from './task-cost.mjs'
 import { progress, repairBrief, repairRequest, selectTarget, patchResults } from './repair.mjs'
-import { handoffStatus, handoffInventory, taskEntries } from './task-assets.mjs'
+import { handoffStatus, handoffInventory, taskEntries, publicEntry } from './task-assets.mjs'
 import {baselineAssertions} from './assertion-history.mjs'
 import { rememberCoverage, matchingRun, stageCoverage } from './continuity.mjs'
 
@@ -577,6 +577,9 @@ function backfill(root, task, args, assets, config, generated, integrated=false)
   let matrix
   if (args.matrix!==undefined) {
     const entry=assets.methods.find(m=>m.id===args.method)
+    if (integrated && task.runner==='node-test' && args.via===undefined && task.files.length>1) {
+      args={...args,via:publicEntry(root,task.files,assets,entry)}
+    }
     const line=fs.readFileSync(localFile(root,entry.file),'utf8').split('\n')[entry.definition.line-1]
     // 只有提交中绑定的有界整数与布尔规则可超过外部样例上限。
     if (generated && generated.examples.length>64) {
