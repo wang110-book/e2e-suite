@@ -46,7 +46,7 @@ test('整批预检拒绝越界、重叠、混用与无效原文，全部合法�
   for (const patch of [
     {edits:[edits[0],{...edits[1],file:'tests/old.test.mjs'}]},
     {edits:[edits[0],{...edits[1],before:'absent'}]},
-    {edits:[edits[0],edits[0]]},{edits:[edits[0]]},{edits:Array(9).fill(edits[0])},
+    {edits:[edits[0],edits[0]]},{edits:[]},{edits:Array(9).fill(edits[0])},
     {file:'a.mjs'},{edits:[edits[0],{...edits[1],hidden:true}]}]) {
     assert.throws(()=>fix(failed,{...batch,...patch}),e=>['invalid-batch','out-of-scope','invalid-patch'].includes(e.details?.code))
   }

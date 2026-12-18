@@ -48,7 +48,7 @@ export const projectTools = [
   tool('task_start', '已知目标文件可直接建任务，返回 relatedAssets 和 guidance。checks 填行为和用例名，files 仅列获准修复的实现。空项目先加特征测试并调用 task_characterize。',
     { binding, title: text, autoBackfill:{type:'boolean',description:'false 关闭首验按计划补测'}, files: strings, checks: { type: 'array', items: check }, methods: { type: 'array', items: method } },
     ['binding', 'title', 'files', 'checks']),
-  tool('task_get', '交接用 view=repair 取计划、绑定与下一步。唯一未完成任务可省 id。完整历史用 full。', { binding, id: text, ifNoneMatch }, ['binding'], true),
+  tool('task_get', '默认或 repair 视图下唯一未完成任务可省 id。交接用 view=repair 取计划、绑定与下一步。完整历史用 full。', { binding, id: text, ifNoneMatch }, ['binding'], true),
   tool('task_characterize', '仅用于零测试受限任务。在未改动的旧实现上执行新写的特征测试。全部通过后保护这些用例，不得把新需求当作历史行为。',
     taskRef, ['binding','id','revision']),
   tool('task_probe','按需复核已通过补测的变异效果，不签发验收。',
@@ -67,11 +67,11 @@ export const projectTools = [
   tool('task_correct_test', 'L3 从未通过的生成用例。decode 还原编码，或 fromPlan=true 按开工提交规则核对矩阵。自动严格复验。',
     { ...taskRef, file: text, decode: strings, fromPlan:{type:'boolean'}, reason: text, ...exampleTypes },
     ['binding', 'id', 'revision', 'file', 'reason']),
-  tool('task_verify', '完整验收。唯一任务用 view=repair 可省 id，若传 revision 仍须匹配。计划自动补测，或带 matrix。reuseRunId 失效时重跑。',
+  tool('task_verify', '完整验收。唯一任务可省 id（带 requestId 或 reuseRunId 时须显式传 id），若传 revision 仍须匹配。计划自动补测，或带 matrix。reuseRunId 失效时重跑。',
     { ...taskRef, matrix:{type:'object',description:'唯一纯函数首次验收可合并 task_backfill 的 matrix'}, reuseRunId:text, requestId:{type:'string',minLength:1,maxLength:100,description:'可选。仅重发同一请求时复用，新复验用新值。'} }, ['binding']),
-  tool('task_repair', '仅 repairable。单个关联失败或唯一授权文件可分别省略 failure 或 file。多文件用 edits 替代 file/before/after，每文件一处，统一完整复验。重发复用 requestId。',
+  tool('task_repair', '仅 repairable。单个关联失败或唯一授权文件可分别省略 failure 或 file。支持 edits（1 至 8 个文件）替代 file/before/after，每文件一处，统一完整复验。重发复用 requestId。',
     { ...taskRef, failure: text, file: text, before: text, after: text, reason: text,
-      edits:{type:'array',minItems:2,maxItems:8,items:object({file:text,before:text,after:text},['file','before','after'])},
+      edits:{type:'array',minItems:1,maxItems:8,items:object({file:text,before:text,after:text},['file','before','after'])},
       requestId:{type:'string',minLength:1,maxLength:100} },
     ['binding', 'id', 'revision', 'reason']),
   { ...tool('project_overview', '取得工作区 binding、能力和最近结论。同一工作区复用 binding。设置来源和历史用 full。', { binding, ifNoneMatch }, [], true),
@@ -156,13 +156,15 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
         'review-fields', name, { allowed: Object.keys(schema.properties) })
       throw Error('只能使用宿主提供的工作区绑定与声明的字段')
     }
-    const autoVerify=implicitVerification(name,args)
-    const required = name==='task_get' && args.view!=='repair' ? ['id']
+    const autoVerify=name==='task_verify' && implicitVerification(name,args)
+    const required = name==='task_get' ? []
       : name==='task_verify' && !autoVerify ? ['binding','id','revision']
       : name==='task_correct_test' && args.fromPlan!==true ? [...schema.required,'decode']
       : name==='task_backfill' && args.matrix===undefined ? [...schema.required,'args','expected']
       : name==='task_repair' && args.edits===undefined ? [...schema.required,'before','after'] : schema.required
     const missing = required.find(k => args[k] === undefined)
+    if (missing === 'binding') refuse('missing-field', '缺少参数 binding。请先调用 project_overview 获取当前工作区的 binding。',
+      'get-binding', 'project_overview', { required })
     if (missing && name.startsWith('task_')) refuse('missing-field', '缺少参数 ' + missing,
       'review-fields', name, { required })
     if (missing) throw Error('缺少参数 ' + missing)

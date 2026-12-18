@@ -137,7 +137,8 @@ function arithmeticEdges(dims,expr,slots,add) {
 }
 
 // 小整数域逐点覆盖；大域取端点、同值、相邻值及可复现的内部组合。
-export function combinations(rule,limit=64,sampleLimit=64,history=[]) {
+export function combinations(rule,limit=64,sampleLimit=64,history=[],extra={}) {
+  const { diffInputs=[], faultInputs=[] } = extra || {}
   const dims=rule.domains
   const anchors=rule.anchors ?? []
   check(Array.isArray(anchors) && anchors.length<=32 && anchors.every(a=>Array.isArray(a)))
@@ -151,8 +152,17 @@ export function combinations(rule,limit=64,sampleLimit=64,history=[]) {
     seen.add(key)
     examples.push([args,expected(rule,args)])
   }
-  // 先保留显式历史输入。预期只能来自已绑定公式。
+  function addSafe(args) {
+    try { add(args) } catch { /* 超出当前声明域的旧点或差异点安全跳过 */ }
+  }
+  // 先保留显式历史输入、已验证故障输入与变更驱动边界输入。预期只能来自已绑定公式。
   for (const row of anchors) add(row)
+  const beforeFault=examples.length
+  for (const row of faultInputs) addSafe(row)
+  const faultReused=examples.length-beforeFault
+  const beforeDiff=examples.length
+  for (const row of diffInputs) addSafe(row)
+  const diffMatched=examples.length-beforeDiff
   relationSeeds(rule,add)
   const before=examples.length
   for (const row of history) add(row)
@@ -228,7 +238,8 @@ export function combinations(rule,limit=64,sampleLimit=64,history=[]) {
     }
   }
   const pairs=verifyPairs(rule,examples)
-  return {examples,size,...(pairs?{pairs}:{}),...(reused?{reused}:{})}
+  return {examples,size,...(pairs?{pairs}:{}),...(reused?{reused}:{}),
+    ...(diffMatched?{diffMatched}:{}),...(faultReused?{faultReused}:{})}
 }
 
 // 只取已冻结且通过过的同源模板中的输入。旧预期、源文件和测试脚本都不参与计算。
@@ -272,12 +283,16 @@ export function historyInputs(root,task,assets,entry,via,rule,limit) {
   return result
 }
 
-export function samplingPlan(budgetMs,asynchronous,perCallUs) {
+export function samplingPlan(budgetMs,asynchronous,perCallUs,risk={}) {
   // 每个方法最多使用前台预算的十分之一。未知成本保留原有保守策略。
   if (asynchronous || budgetMs<3000) return {limit:64,sampleLimit:64,reason:'limited'}
   const limit=perCallUs ? Math.max(64,Math.min(4096,Math.floor(100*budgetMs/perCallUs))) : 4096
-  const cap=perCallUs ? Math.min(1024,limit) : 64
-  return {limit,sampleLimit:cap,reason:perCallUs?'cost':'default'}
+  if (!perCallUs) return {limit,sampleLimit:64,reason:'default'}
+  const tier=risk?.tier
+  const cap = tier==='docs-comments' && !risk.hasHistoryFaults ? Math.min(128,limit)
+    : tier==='refactor' && !risk.hasHistoryFaults && !risk.isMoneyOrStock ? Math.min(512,limit)
+    : Math.min(1024,limit)
+  return {limit,sampleLimit:cap,reason:'cost',...(tier && tier!=='none'?{tier}:{})}
 }
 
 const file='e2e.behaviors.json'

@@ -11,15 +11,48 @@ const swaps=new Map([['>=','>'],['<=','<'],['>','>='],['<','<='],['===','!=='],[
   ['==','!='],['!=','=='],['Math.floor','Math.ceil'],['Math.ceil','Math.floor'],
   ['Math.min','Math.max'],['Math.max','Math.min'],['+','-'],['-','+']])
 
+// 将注释与字符串字面量替换成等长空格，保留后续代码及精确行列位置。
+export function maskNonCode(line,py,state={inBlockComment:false}) {
+  const out=line.split('')
+  for (let i=0;i<line.length;i++) {
+    const ch=line[i], next=line[i+1]
+    if (!py && state.inBlockComment) {
+      out[i]=' '
+      if (ch==='*' && next==='/') { out[++i]=' '; state.inBlockComment=false }
+      continue
+    }
+    if (!py && ch==='/' && next==='*') {
+      out[i]=' '; out[++i]=' '; state.inBlockComment=true; continue
+    }
+    if ((py && ch==='#') || (!py && ch==='/' && next==='/')) {
+      for (let j=i;j<line.length;j++) out[j]=' '
+      break
+    }
+    if (ch==="'" || ch==='"' || (!py && ch==='`')) {
+      const quote=ch
+      out[i]=' '
+      while (++i<line.length) {
+        const c=line[i]
+        out[i]=' '
+        if (c==='\\' && i+1<line.length) { out[++i]=' '; continue }
+        if (c===quote) break
+      }
+    }
+  }
+  return out.join('')
+}
+
 export function variants(source,entry,py) {
   const start=entry.definition.line-1
   const lines=source.split('\n')
   const list=[]
+  const state={inBlockComment:false}
   let depth=0
   for (let i=start;i<lines.length && list.length<24;i++) {
-    let line=lines[i]
-    if (i>start && (py ? /^\S/.test(line) : /^\s*(?:export\s|(?:async )?function\s|})/.test(line))) break
-    if (/['"\x60]|\/\*|\*\/|\/\/|#/.test(line)) break
+    const raw=lines[i]
+    if (i>start && (py ? /^\S/.test(raw) && !/^\s*(?:#|$)/.test(raw)
+      : /^\s*(?:export\s|(?:async\s+)?function\s|})/.test(raw))) break
+    let line=maskNonCode(raw,py,state)
     // 只处理简单函数体，避免越过右括号或单行箭头表达式去变异邻近代码。
     if (!py) {
       if (i===start && /=>\s*[^{\s]/.test(line)) {
@@ -39,7 +72,7 @@ export function variants(source,entry,py) {
       list.push({line:i+1,column:m.index,from,to})
       if(list.length===24) break
     }
-    if (!py && depth<=0) break
+    if (!py && depth<=0 && !state.inBlockComment) break
   }
   return list.sort((a,b)=>Number(/^[+-]$/.test(a.from))-Number(/^[+-]$/.test(b.from)))
 }

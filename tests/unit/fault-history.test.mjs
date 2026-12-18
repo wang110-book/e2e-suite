@@ -1,0 +1,105 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { extractFaultEvidence } from '../../e2e-suite/lib/fault-history.mjs'
+
+const task = {
+  methods: [{ id: 'pay.mjs#pay' }],
+  checks: [{ test: 'payment' }],
+  added: [
+    { test: 'payment', file: 'tests/payment.test.mjs', method: 'pay.mjs#pay' },
+    { test: 'manual', file: 'tests/manual.test.mjs', method: 'pay.mjs#pay' },
+  ],
+}
+
+test('extractFaultEvidence 从 Node TAP 断言失败提取精确 JSON 参数与 range 参数', () => {
+  const tap = [
+    'TAP version 13',
+    'not ok 1 - payment',
+    '  ---',
+    '  duration_ms: 1.5',
+    '  failureType: "testCodeFailure"',
+    '  error: "[93,159]"',
+    '  code: \'ERR_ASSERTION\'',
+    '  actual: 93',
+    '  expected: 92',
+    '  ...',
+  ].join('\n')
+  const got = extractFaultEvidence('node-test', tap, ['payment'], task)
+  assert.equal(got.length, 1)
+  assert.deepEqual(got[0].args, [93, 159])
+  assert.equal(got[0].method, 'pay.mjs#pay')
+  assert.equal(got[0].actual, '93')
+  assert.equal(got[0].expected, '92')
+
+  const rangeTap = [
+    'not ok 1 - payment',
+    '  ---',
+    '  error: "input 10"',
+    '  code: \'ERR_ASSERTION\'',
+    '  ...',
+  ].join('\n')
+  const rangeGot = extractFaultEvidence('node-test', rangeTap, ['payment'], task)
+  assert.deepEqual(rangeGot[0].args, [10])
+
+  // Node 默认 spec 报告器在顶部摘要后才输出 failing tests 详情块
+  const specOut = [
+    '✖ payment (1.66ms)',
+    'ℹ tests 1',
+    'ℹ fail 1',
+    '',
+    '✖ failing tests:',
+    '',
+    'test at tests/payment.test.mjs:1:1',
+    '✖ payment (1.66ms)',
+    '  AssertionError [ERR_ASSERTION]: [173,420]',
+    '  1 !== 2',
+    '  {',
+    "    code: 'ERR_ASSERTION',",
+    '    actual: 0,',
+    '    expected: 166,',
+    '  }',
+  ].join('\n')
+  const specGot = extractFaultEvidence('node-test', specOut, ['payment'], task)
+  assert.deepEqual(specGot[0].args, [173, 420])
+  assert.equal(specGot[0].actual, '0')
+  assert.equal(specGot[0].expected, '166')
+})
+
+test('extractFaultEvidence 从 pytest 失败块提取精确参数，无可靠证据时绝不伪造', () => {
+  const pyOut = [
+    '=========================== FAILURES ===========================',
+    '_________________________ test_payment _________________________',
+    '',
+    '    def test_payment():',
+    '        assert True == False',
+    'E       AssertionError: [173, 420]',
+    'E       assert False',
+    '=========================== short test summary info ===========================',
+  ].join('\n')
+  const pyTask = {
+    methods: [{ id: 'pay.py#pay' }],
+    checks: [{ test: 'tests/test_pay.py::test_payment' }],
+    added: [{ test: 'tests/test_pay.py::test_payment', file: 'tests/test_pay.py', method: 'pay.py#pay' }],
+  }
+  const got = extractFaultEvidence('pytest', pyOut, ['tests/test_pay.py::test_payment'], pyTask)
+  assert.equal(got.length, 1)
+  assert.deepEqual(got[0].args, [173, 420])
+
+  // 手写测试没有可解析参数或非断言错误时，不伪造记录
+  const handWritten = [
+    'not ok 1 - manual',
+    '  ---',
+    '  error: "expected output to match discount"',
+    '  code: \'ERR_ASSERTION\'',
+    '  ...',
+  ].join('\n')
+  assert.deepEqual(extractFaultEvidence('node-test', handWritten, ['manual'], task), [])
+
+  const syntaxErr = [
+    'not ok 1 - payment',
+    '  ---',
+    '  error: "SyntaxError: unexpected token [1,2]"',
+    '  ...',
+  ].join('\n')
+  assert.deepEqual(extractFaultEvidence('node-test', syntaxErr, ['payment'], task), [])
+})

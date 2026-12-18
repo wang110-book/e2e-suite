@@ -259,8 +259,8 @@ export function renderGenerated(root,runner,assets,check,example) {
         '        args['+index+'] = value',
         '        assert json.dumps(subject(*args), sort_keys=True) == json.dumps(json.loads('+literal(expected)+'), sort_keys=True), value'])
       : example.samples.map(({args,expected})=>runner==='node-test'
-      ? '  { const actual = subject(...JSON.parse('+literal(args)+')); assert.deepStrictEqual(typeof actual?.then === "function" ? await actual : actual, JSON.parse('+literal(expected)+')) }'
-      : '    assert json.dumps(subject(*json.loads('+literal(args)+')), sort_keys=True) == json.dumps(json.loads('+literal(expected)+'), sort_keys=True)')
+      ? '  { const actual = subject(...JSON.parse('+literal(args)+')); assert.deepStrictEqual(typeof actual?.then === "function" ? await actual : actual, JSON.parse('+literal(expected)+'), '+literal(args)+') }'
+      : '    assert json.dumps(subject(*json.loads('+literal(args)+')), sort_keys=True) == json.dumps(json.loads('+literal(expected)+'), sort_keys=True), '+literal(args))
     const body=lines.findIndex(line=>/^\s+(?:const )?actual = /.test(line))
     if (body<0) throw Error('无法生成多样本断言')
     lines.splice(body,2,...assertions)

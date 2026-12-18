@@ -1,0 +1,204 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { git, hash } from './task-assets.mjs'
+import { projectDir, publish } from './project-store.mjs'
+
+const clean = s => s.replace(/\x1B\[[0-9;]*[A-Za-z]/g, '')
+const revision = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
+
+function isPrimitive(v) {
+  return v === null || typeof v === 'boolean' || typeof v === 'string' || Number.isSafeInteger(v)
+}
+
+function parseJsonArgs(raw) {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  let text = trimmed
+  if ((text.startsWith("'") && text.endsWith("'")) || (text.startsWith('"') && text.endsWith('"'))) {
+    text = text.slice(1, -1)
+  }
+  if (!text.startsWith('[') || !text.endsWith(']')) return null
+  try {
+    const parsed = JSON.parse(text)
+    if (Array.isArray(parsed) && parsed.length >= 1 && parsed.length <= 3 && parsed.every(isPrimitive)) {
+      return parsed
+    }
+  } catch { /* 非合法参数数组 */ }
+  return null
+}
+
+function parseInputArg(text) {
+  const json = parseJsonArgs(text)
+  if (json) return json
+  const inputMatch = /^"?input (-?\d+)"?$/.exec(text.trim())
+  if (inputMatch) {
+    const n = Number(inputMatch[1])
+    if (Number.isSafeInteger(n)) return [n]
+  }
+  return null
+}
+
+function extractNodeFault(out, testName) {
+  // 匹配 TAP `not ok N - <testName>` 或 spec `✖ <testName>` 块。
+  // spec 报告器会在顶部摘要和底部 `failing tests:` 各打印一次用例名，需跳过空摘要块。
+  const lines = out.split(/\r?\n/)
+  const escaped = testName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const startRe = new RegExp('^\\s*(?:not ok \\d+ - |[✖✗✕×]\\s+)' + escaped + '(?:\\s*\\([\\d.]+\\s*(?:ms|s|m|h)\\))?\\s*$')
+  for (let startIdx = 0; startIdx < lines.length; startIdx++) {
+    if (!startRe.test(lines[startIdx])) continue
+    const block = []
+    for (let i = startIdx + 1; i < lines.length && block.length < 40; i++) {
+      const line = lines[i]
+      if (/^\s*(?:not ok \d+ - |ok \d+ - |[✔✓✖✗✕×]\s+|#\s+tests\s+|ℹ\s+tests\s+)/.test(line)) break
+      block.push(line)
+    }
+    const text = block.join('\n')
+    if (!/\bERR_ASSERTION\b|\bAssertionError\b/.test(text)) continue
+
+    let args = null
+    const errLine = block.find(l => /^\s*(?:error|message):\s*/.test(l) || /AssertionError \[ERR_ASSERTION\]:/.test(l))
+    if (errLine) {
+      const afterColon = errLine.replace(/^\s*(?:error|message):\s*/, '').replace(/^.*AssertionError \[ERR_ASSERTION\]:\s*/, '').trim()
+      args = parseInputArg(afterColon)
+    }
+    if (!args) {
+      const m = text.match(/\[[^\n\]]{1,200}\]/)
+      if (m) args = parseJsonArgs(m[0])
+    }
+    if (!args) {
+      const m = text.match(/input (-?\d+)/)
+      if (m && Number.isSafeInteger(Number(m[1]))) args = [Number(m[1])]
+    }
+    if (!args) continue
+
+    const actualMatch = /^\s*actual:\s*(.+?),?\s*$/m.exec(text)
+    const expectedMatch = /^\s*expected:\s*(.+?),?\s*$/m.exec(text)
+    return {
+      args,
+      ...(actualMatch ? { actual: actualMatch[1].trim() } : {}),
+      ...(expectedMatch ? { expected: expectedMatch[1].trim() } : {}),
+    }
+  }
+  return null
+}
+
+function extractPytestFault(out, testName) {
+  const shortName = testName.split('::').at(-1)
+  if (!shortName) return null
+  const escaped = shortName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const headerRe = new RegExp('^_+\\s+' + escaped + '\\s+_+$', 'm')
+  const headerMatch = headerRe.exec(out)
+  if (!headerMatch) return null
+  const after = out.slice(headerMatch.index + headerMatch[0].length)
+  const nextSection = after.search(/^(?:_+|\=+)\s+.+?\s+(?:_+|\=+)$/m)
+  const block = (nextSection >= 0 ? after.slice(0, nextSection) : after).slice(0, 4096)
+  const assertLines = [...block.matchAll(/^E\s+AssertionError:\s*(.+)$/gm)]
+  if (!assertLines.length) return null
+  for (const m of assertLines) {
+    const msg = m[1].trim()
+    const args = parseInputArg(msg)
+    if (args) return { args }
+    if (/^-?\d+$/.test(msg) && Number.isSafeInteger(Number(msg))) return { args: [Number(msg)] }
+  }
+  return null
+}
+
+// 仅在存在明确断言错误和可解析输入参数时登记故障证据；绝不猜测或伪造输入。
+export function extractFaultEvidence(runner, output, failedTests, task) {
+  if (!output || !Array.isArray(failedTests) || !failedTests.length) return []
+  const out = clean(output)
+  const records = []
+  const seen = new Set()
+  for (const testName of failedTests) {
+    const added = task.added?.find(a => a.test === testName)
+    const method = added?.method || (task.methods?.length === 1 && task.checks?.some(c => c.test === testName) ? task.methods[0].id : null)
+    if (!method) continue
+    const file = added?.file || null
+    const parsed = runner === 'node-test' ? extractNodeFault(out, testName)
+      : runner === 'pytest' ? extractPytestFault(out, testName) : null
+    if (!parsed) continue
+    const key = method + '\0' + JSON.stringify(parsed.args)
+    if (seen.has(key)) continue
+    seen.add(key)
+    records.push({
+      test: testName,
+      file,
+      method,
+      entry: added?.via || method.split('#')[0],
+      args: parsed.args,
+      ...(parsed.expected !== undefined ? { expected: parsed.expected } : {}),
+      ...(parsed.actual !== undefined ? { actual: parsed.actual } : {}),
+    })
+    if (records.length >= 16) break
+  }
+  return records
+}
+
+const directory = (root, baselineId) => path.join(projectDir(root), 'faults', baselineId)
+
+export function recordFaultInputs(root, baselineId, commit, faultRecords, fixedRun) {
+  if (!baselineId || !revision.test(commit) || !Array.isArray(faultRecords) || !faultRecords.length) return 0
+  const dir = directory(root, baselineId)
+  let written = 0
+  for (const rec of faultRecords) {
+    if (!rec?.method || !Array.isArray(rec.args) || !rec.failedRun) continue
+    const payload = {
+      commit,
+      method: rec.method,
+      entry: rec.entry || rec.method.split('#')[0],
+      file: rec.file || null,
+      args: rec.args,
+      ...(rec.expected !== undefined ? { expected: rec.expected } : {}),
+      failedRun: rec.failedRun,
+      fixedRun,
+    }
+    const name = commit + '-' + hash(JSON.stringify([payload.method, payload.entry, payload.args])) + '.json'
+    const dest = path.join(dir, name)
+    if (fs.existsSync(dest)) continue
+    try {
+      publish(dir, name, payload)
+      written++
+    } catch (e) {
+      if (!fs.existsSync(dest)) throw e
+    }
+  }
+  return written
+}
+
+// 严格按当前提交祖先血缘继承故障输入；兄弟分支或未知提交绝不串用。
+export function inheritedFaults(root, baseline, head, filter = null) {
+  if (!baseline?.id || !revision.test(head) || !revision.test(baseline.commit)) return []
+  const dir = directory(root, baseline.id)
+  if (!fs.existsSync(dir)) return []
+  const files = fs.readdirSync(dir).filter(f => f.endsWith('.json')).sort()
+  if (!files.length) return []
+
+  const lineage = new Set([head, baseline.commit])
+  if (head !== baseline.commit && files.some(f => !lineage.has(f.split('-')[0]))) {
+    for (const id of git(root, '--no-replace-objects', 'rev-list', head, '^' + baseline.commit).trim().split('\n')) {
+      if (id.trim()) lineage.add(id.trim())
+    }
+  }
+
+  const results = []
+  const seen = new Set()
+  for (const file of files) {
+    const commit = file.split('-')[0]
+    if (!revision.test(commit) || !lineage.has(commit)) continue
+    let data
+    try {
+      data = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'))
+    } catch { continue }
+    if (data.commit !== commit || !data.method || !Array.isArray(data.args)) continue
+    const expectedName = commit + '-' + hash(JSON.stringify([data.method, data.entry || data.method.split('#')[0], data.args])) + '.json'
+    if (file !== expectedName) continue
+    if (filter?.method && data.method !== filter.method) continue
+    if (filter?.entry && data.entry !== filter.entry) continue
+    const key = JSON.stringify([data.method, data.entry, data.args])
+    if (seen.has(key)) continue
+    seen.add(key)
+    results.push(data)
+    if (results.length >= 64) break
+  }
+  return results
+}

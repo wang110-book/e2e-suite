@@ -18,6 +18,8 @@ import { progress, repairBrief, repairRequest, selectTarget, patchResults } from
 import { handoffStatus, handoffInventory, taskEntries, publicEntry } from './task-assets.mjs'
 import {baselineAssertions} from './assertion-history.mjs'
 import { rememberCoverage, matchingRun, stageCoverage } from './continuity.mjs'
+import { diffInputsForMethod } from './diff-inputs.mjs'
+import { extractFaultEvidence, recordFaultInputs, inheritedFaults } from './fault-history.mjs'
 
 function required(text, max = 300) {
   if (typeof text !== 'string' || !text.trim() || text.length > max || /[\r\n\0]/.test(text)) throw Error('请填写有效的单行任务字段')
@@ -39,8 +41,9 @@ function readTask(root, id) {
 
 const used = task => task.attempts + (task.externalAttempts || 0)
 function report(task) {
-  const { initial, frozen, snapshot, owner, pendingCorrection, writer, rules, originals, recoveredFiles, ...view } = task
+  const { initial, frozen, snapshot, owner, pendingCorrection, writer, rules, originals, recoveredFiles, observedFaults, inheritedFaults: faultList, ...view } = task
   if (recoveredFiles?.length) view.recoveredCount=recoveredFiles.length
+  if (faultList?.length) view.faultProtection={inherited:faultList.length}
   if (task.bootstrap) {
     const { source, ...summary } = task.bootstrap
     view.bootstrap = { ...summary, initialDigest: source.files }
@@ -245,12 +248,15 @@ function start(root, session, args) {
   const protectedCases = [...new Set([...(baseline?.cases || []), ...(initialRun.passed || [])])].filter(n => !existing.includes(n))
   const runner = baseline?.runner || initialRun.runner
   const { level, limit, managed } = policy(root, session, baseline || { runner }, !baseline)
+  const methodIds=new Set(methods.map(m=>m.id))
+  const faults=baseline ? inheritedFaults(root,baseline,before.head).filter(f=>methodIds.has(f.method)).slice(0,32) : []
   const task = { id, title, owner: sessionKey(session), baselineId: baseline?.id ?? null, beforeRun: initialRun.runId,
     ...(managed ? {managed:true} : {}),
     ...(baseline ? {} : { bootstrap: { status: 'unprotected', levelCeiling: level, source: before } }),
     commit: before.head,
     checks, methods, files, protectedCases, existing, runner, revision: 0,
     ...(recovered.files.size?{recoveredFiles:[...recovered.files]}:{}),
+    ...(faults.length?{inheritedFaults:faults}:{}),
     initial: { head: before.head, entry: before.entry }, snapshot: before, level: baseline ? level : Math.min(2,level), limit, attempts: 0,
     externalAttempts: 0, externalBatches: 0, stalled: 0, history: [], added: [],
     frozen: Object.fromEntries(assets.tests.map(t => [t.file, assets.hashes[t.file]])),
@@ -488,12 +494,26 @@ function verify(root, session, task, {edit, correction, requestHash, stopKey, br
       if (added.behavior && valid && !conflicts.includes(added.test) && !missingMethods.some(m=>m.id===added.method)) added.behaviorRun=result.runId
     }
   }
+  const faultEvidence = valid && !missing.length && related.length && result.failureOutput
+    ? extractFaultEvidence(task.runner, result.failureOutput, related, task) : []
+  if (faultEvidence.length) {
+    task.observedFaults ??= []
+    const existingKeys = new Set(task.observedFaults.map(f => f.test + '\0' + JSON.stringify(f.args)))
+    for (const item of faultEvidence) {
+      const key = item.test + '\0' + JSON.stringify(item.args)
+      if (!existingKeys.has(key) && task.observedFaults.length < 32) {
+        existingKeys.add(key)
+        task.observedFaults.push({ ...item, failedRun: result.runId })
+      }
+    }
+  }
   const entry = { runId: result.runId, elapsedMs, at: new Date().toISOString(), decision: result.decision, reason: result.reason,
     progress:previous?.length || edit || changes.charged ? progress(previous,related,valid,missing) : undefined,
     total:result.evidence?.total, skipped:result.evidence?.skipped,
     sourceDigest:before.files, changedAssertions:result.changedAssertions,
     ...(assets.inputsCovered && afterAssets.inputsCovered ? {inputsCovered:true} : {}),
     ...(task.history.at(-1)?.sourceDigest === before.files ? {sameSourceAs:task.history.at(-1).runId} : {}),
+    ...(faultEvidence.length ? {faultEvidence} : {}),
     ...(requestHash ? {requestHash, inputRevision,outputRevision:task.revision+1} : {}),
     ...(stopKey ? {stopKey,stopRevision:task.revision+1} : {}),
     related, unrelated, missing, regressions, assessment, edit, correction, changes, methodEvidence: result.methodEvidence }
@@ -532,15 +552,44 @@ function verify(root, session, task, {edit, correction, requestHash, stopKey, br
     }
   } else task.reason = 'incomplete'
   if (task.state==='verified' || task.state==='completed-with-history') {
-    try { stageCoverage(root,task,afterAssets,passed,result.runId) }
+    try {
+      stageCoverage(root,task,afterAssets,passed,result.runId)
+      if (task.observedFaults?.length && task.baselineId) {
+        const corrected=new Set(task.history.map(h=>h.correction?.file).filter(Boolean))
+        const verifiedFaults=task.observedFaults.filter(f=>passed.has(f.test) && (!f.file || !corrected.has(f.file)))
+        if (verifiedFaults.length) recordFaultInputs(root,task.baselineId,task.commit,verifiedFaults,result.runId)
+      }
+    }
     catch {
       task.state='pending'
       task.reason='coverage-record-unavailable'
     }
   }
+  const prevHistory = task.history.at(-2)
+  if (prevHistory && task.state !== 'verified' && prevHistory.decision === entry.decision &&
+      prevHistory.reason === entry.reason && prevHistory.assessment?.requirements === entry.assessment?.requirements &&
+      JSON.stringify(prevHistory.related) === JSON.stringify(related) &&
+      JSON.stringify(prevHistory.missing) === JSON.stringify(missing)) {
+    entry.repeatFailure = { ofRun: prevHistory.runId, count: (prevHistory.repeatFailure?.count || 1) + 1 }
+  }
   const saved=save(root, task, brief ? undefined : afterAssets, current.level)
   if (!brief) return saved
   return repairBrief(saved,brief.binding,current,afterAssets,{changedFiles:changedFiles(task,after)})
+}
+
+const RISK_ORDER = ['none', 'docs-comments', 'refactor', 'arithmetic-change', 'branch-change', 'public-entry']
+function mergeRisk(list) {
+  let tier = 'none', isMoneyOrStock = false
+  for (const r of list) {
+    if (!r) continue
+    if (r.isMoneyOrStock) isMoneyOrStock = true
+    if (RISK_ORDER.indexOf(r.tier) > RISK_ORDER.indexOf(tier)) tier = r.tier
+  }
+  return { tier, isMoneyOrStock }
+}
+
+function methodFaults(task, methodId) {
+  return (task.inheritedFaults || []).filter(f => f.method === methodId).map(f => f.args)
 }
 
 function applyPlans(root,task,config) {
@@ -561,12 +610,16 @@ function applyPlans(root,task,config) {
     }
     const rule=task.rules[primary]
     const asyncCall=entries.some(e=>/\basync\b/.test(fs.readFileSync(localFile(root,e.file),'utf8').split('\n')[e.definition.line-1]))
-    const sampling=samplingPlan(config.budgetMs/task.testPlan.length,asyncCall,rule.perCallUs)
+    const faultInputs=entries.flatMap(e=>methodFaults(task,e.id))
+    const diffs=entries.map((e,i)=>diffInputsForMethod(root,task,e,rule,64,task.checks.find(c=>c.test===group[i].test)?.behavior))
+    const diffInputs=diffs.flatMap(d=>d.inputs)
+    const risk={...mergeRisk(diffs.map(d=>d.risk)),hasHistoryFaults:faultInputs.length>0}
+    const sampling=samplingPlan(config.budgetMs/task.testPlan.length,asyncCall,rule.perCallUs,risk)
     const byMethod=entries.map(e=>historyInputs(root,task,assets,e,
       task.runner==='node-test'?publicEntry(root,task.files,assets,e):undefined,rule,sampling.limit))
     const history=new Map()
     for (let i=0;i<8;i++) for (const rows of byMethod) if (rows[i]) history.set(JSON.stringify(rows[i]),rows[i])
-    const batch={...combinations(rule,sampling.limit,sampling.sampleLimit,[...history.values()].slice(0,8)),sampling,primary}
+    const batch={...combinations(rule,sampling.limit,sampling.sampleLimit,[...history.values()].slice(0,8),{diffInputs,faultInputs}),sampling,primary}
     for (const p of group) shared.set(p.test,batch)
   }
   for (const plan of task.testPlan) {
@@ -577,10 +630,18 @@ function applyPlans(root,task,config) {
     const rule=plan.strategy==='property' ? task.rules[plan.test] : null
     if (entry.inputs.split(',').length!==(rule?.domains.length??1) || !entry.inputs.trim()) continue
     const asynchronous=/\basync\b/.test(fs.readFileSync(localFile(root,entry.file),'utf8').split('\n')[entry.definition.line-1])
-    const sampling=samplingPlan(config.budgetMs/task.testPlan.length,asynchronous,rule?.perCallUs)
+    let generated=shared.get(plan.test)
+    if (!generated && rule) {
+      const faultInputs=methodFaults(task,entry.id)
+      const checkBehavior=task.checks.find(c=>c.test===plan.test)?.behavior || ''
+      const {inputs:diffInputs,risk:rawRisk}=diffInputsForMethod(root,task,entry,rule,64,checkBehavior)
+      const risk={...rawRisk,hasHistoryFaults:faultInputs.length>0}
+      const sampling=samplingPlan(config.budgetMs/task.testPlan.length,asynchronous,rule?.perCallUs,risk)
+      const via=task.runner==='node-test' && task.files.length>1 ? publicEntry(root,task.files,assets,entry) : undefined
+      const history=historyInputs(root,task,assets,entry,via,rule,sampling.limit)
+      generated={...combinations(rule,sampling.limit,sampling.sampleLimit,history,{diffInputs,faultInputs}),sampling}
+    }
     const via=task.runner==='node-test' && task.files.length>1 ? publicEntry(root,task.files,assets,entry) : undefined
-    const history=rule && !shared.has(plan.test) ? historyInputs(root,task,assets,entry,via,rule,sampling.limit) : []
-    const generated=shared.get(plan.test) ?? (rule ? {...combinations(rule,sampling.limit,sampling.sampleLimit,history),sampling} : null)
     const matrix=generated ? {examples:generated.examples} : {auto:true}
     backfill(root,task,{...rec,method:plan.method,matrix,via},assets,config,generated,true)
     // 最后一个文件由紧接着的完整验收重新枚举和检查。
@@ -623,7 +684,10 @@ function backfill(root, task, args, assets, config, generated, integrated=false)
     matrix.summary.exhaustive=generated.size===matrix.samples.length
     if (generated.pairs) matrix.summary.pairs=generated.pairs
     if (generated.reused) matrix.summary.reused=generated.reused
+    if (generated.diffMatched) matrix.summary.diffMatched=generated.diffMatched
+    if (generated.faultReused) matrix.summary.faultReused=generated.faultReused
     matrix.summary.sampling=generated.sampling.reason
+    if (generated.sampling.tier) matrix.summary.riskTier=generated.sampling.tier
     matrix.summary.strategy='property'
     matrix.summary.source='commit'
     matrix.summary.remaining=Number.isSafeInteger(generated.size)?generated.size-matrix.samples.length:null
@@ -762,20 +826,38 @@ function finishCorrection(root, session, task, requestHash, brief) {
 }
 
 // 仅允许已经检查过的源码、原有测试全部不变，且新增内容是可识别的独立用例。
-function independentTests(root,task,current,assets) {
+function inspectIndependentTests(root,task,current,assets) {
   const files=changedFiles(task,current)
-  if (!files?.length || files.length>8) return
+  if (!files?.length) return { extra: null }
+  if (files.length>8) return { extra: null, diagnostic: { issue: 'too-many-files', count: files.length,
+    detail: '新增或变更了 ' + files.length + ' 个文件，超出单次修复附带上限（8 个），请先调用 task_verify。' } }
   const names=new Set([...task.protectedCases,...task.existing,...task.checks.map(c=>c.test),
     ...(task.supplemental||[]),...assets.tests.filter(t=>!files.includes(t.file)).flatMap(t=>t.names)])
   const extra=[]
   for (const file of files) {
-    if (Object.hasOwn(task.snapshot.hashes,file) || !/^(?:tests?|spec|__tests__)\//.test(file) ||
-        !isTest(file) || (task.runner==='pytest')!==file.endsWith('.py')) return
+    if (Object.hasOwn(task.snapshot.hashes,file)) {
+      return { extra: null, diagnostic: { issue: 'modified-existing-file', file,
+        detail: '已验证快照中的文件 ' + file + ' 发生变更，请先调用 task_verify 重新验证。' } }
+    }
+    if (!/^(?:tests?|spec|__tests__)\//.test(file) || !isTest(file) || (task.runner==='pytest')!==file.endsWith('.py')) {
+      return { extra: null, diagnostic: { issue: 'invalid-test-path', file,
+        detail: '变更文件 ' + file + ' 不是当前运行器可识别的独立测试文件，请先调用 task_verify。' } }
+    }
     const found=assets.tests.find(t=>t.file===file)?.names
     const dynamic=task.runner==='node-test' && /\b(?:test|it)\s*\(\s*(?![\s'"])/.test(fs.readFileSync(localFile(root,file),'utf8'))
-    if (!found || (!dynamic && !found.length) || found.length>32) return
+    if (!found || (!dynamic && !found.length)) {
+      return { extra: null, diagnostic: { issue: 'unregistered-test-file', file,
+        detail: '新增测试文件 ' + file + ' 未注册正式测试用例（JS 需使用 test()/it()，Python 需使用 def test_...），不会作为用例执行。' } }
+    }
+    if (found.length>32) {
+      return { extra: null, diagnostic: { issue: 'too-many-cases', file, count: found.length,
+        detail: '新增测试文件 ' + file + ' 包含超过 32 条用例，请先调用 task_verify。' } }
+    }
     for (const name of found) {
-      if (!name || name.length>500 || names.has(name)) return
+      if (!name || name.length>500 || names.has(name)) {
+        return { extra: null, diagnostic: { issue: 'duplicate-test-name', file, test: name || null,
+          detail: '新增测试文件 ' + file + ' 的用例名“' + (name || '') + '”与已有用例冲突或无效。' } }
+      }
       names.add(name)
     }
     extra.push({file,names:found,...(dynamic?{dynamic:true}:{})})
@@ -785,10 +867,20 @@ function independentTests(root,task,current,assets) {
     ? '' : git(root,'rev-parse','--show-prefix').replace(/\r?\n$/,'')
   const dirty=git(root,'status','--porcelain=v1','-z','--no-renames','--untracked-files=all','--','.').split('\0').filter(Boolean)
   // 未跟踪且受忽略规则隐藏的新文件不能成为下一轮的持久保护。
-  if (ignoredFiles(root,files).size) return
-  if (dirty.some(row=>!row.slice(3).startsWith(prefix) ||
-      !Object.hasOwn(current.hashes,row.slice(3+prefix.length)))) return
-  return extra
+  const ignored=ignoredFiles(root,files)
+  if (ignored.size) {
+    const file=[...ignored][0]
+    return { extra: null, diagnostic: { issue: 'ignored-test-file', file,
+      detail: '新增测试文件 ' + file + ' 被 .gitignore 忽略，无法作为持久测试资产。' } }
+  }
+  const nonTestRow=dirty.find(row=>!row.slice(3).startsWith(prefix) ||
+    !Object.hasOwn(current.hashes,row.slice(3+prefix.length)))
+  if (nonTestRow) {
+    const file=nonTestRow.slice(3)
+    return { extra: null, diagnostic: { issue: 'non-test-dirty-file', file,
+      detail: '检测到未纳入测试验证的工作区改动 ' + file + '，请先调用 task_verify。' } }
+  }
+  return { extra }
 }
 
 function repair(root, session, task, args, assets, current, request, config) {
@@ -799,9 +891,19 @@ function repair(root, session, task, args, assets, current, request, config) {
   const patches=args.edits ?? [args]
   if (patches.some(p=>!task.files.includes(p.file) || task.frozen[p.file])) refuse('out-of-scope',
     '超出任务修复范围。请保留原文件并核对允许修复的实现文件。', 'review-scope', 'task_get', {}, false)
-  const extra=task.snapshot.files===current.files ? [] : independentTests(root,task,current,assets)
-  if (!extra) refuse('snapshot-changed', '运行后源码已变化，请先重新验证。调用 task_verify 后重新检查关联失败和剩余预算。',
-    'verify-first', 'task_verify', { changedFiles: changedFiles(task, current) })
+  const checked=task.snapshot.files===current.files ? { extra: [] } : inspectIndependentTests(root,task,current,assets)
+  if (!checked.extra) {
+    const diag=checked.diagnostic
+    const message=diag?.issue==='unregistered-test-file'
+      ? '运行后源码已变化：' + diag.detail + '请补全用例注册后再调用 task_repair 或 task_verify。'
+      : diag?.detail ? '运行后源码已变化：' + diag.detail
+      : '运行后源码已变化，请先重新验证。调用 task_verify 后重新检查关联失败和剩余预算。'
+    const action=diag?.issue==='unregistered-test-file' ? 'fix-test-file' : 'verify-first'
+    const tool=diag?.issue==='unregistered-test-file' ? 'task_get' : 'task_verify'
+    refuse('snapshot-changed', message, action, tool,
+      { changedFiles: changedFiles(task, current), ...(diag ? { diagnostic: diag } : {}) })
+  }
+  const extra=checked.extra
   // 整批预检后才登记预算；原文和替换后的源码不写入历史。
   const targetHashes={...current.hashes}
   const writes=patches.map(({file,before,after})=>{
@@ -873,17 +975,22 @@ function writing(root,task) {
   catch(e) { return e.code!=='ESRCH' }
 }
 
+export function implicitTask(name,args) {
+  if (name==='task_get') return args.id===undefined
+  if (name==='task_verify') return args.id===undefined && args.requestId===undefined && args.reuseRunId===undefined
+  return false
+}
+
 export function implicitVerification(name,args) {
-  return name==='task_verify' && args.view==='repair' && args.id===undefined &&
-    args.requestId===undefined && args.reuseRunId===undefined
+  return implicitTask(name,args)
 }
 
 export function callTask(root, session, name, args, stopKey) {
   if (name === 'task_start') return start(root, session, args)
   const brief=args.view==='repair'?args:null
   let task, readHead, readStatus
-  const autoVerify=implicitVerification(name,args)
-  if ((name==='task_get' && brief && args.id===undefined) || autoVerify) {
+  const autoVerify=name==='task_verify' && implicitTask(name,args)
+  if (implicitTask(name,args)) {
     // 只在本次只读续接内复用刚解析的提交，写入和验收仍独立检查。
     const {matches,head,status}=resumable(root,session)
     readStatus=status
@@ -926,8 +1033,10 @@ export function callTask(root, session, name, args, stopKey) {
           return repairBrief(report(task),args.binding,null,null,{reason:'snapshot-changed'})
         }
         const changes=changedFiles(task,current)
-        const extra=changes?.length && task.state==='repairable' ? independentTests(root,task,current,assets) : null
-        const out=repairBrief(report(task),args.binding,config,assets,{changedFiles:extra ? [] : changes})
+        const checked=changes?.length && task.state==='repairable' ? inspectIndependentTests(root,task,current,assets) : null
+        const extra=checked?.extra || null
+        const out=repairBrief(report(task),args.binding,config,assets,
+          {changedFiles:extra ? [] : changes, ...(checked?.diagnostic ? {diagnostic:checked.diagnostic} : {})})
         if (extra) { out.pendingTests=extra.map(t=>t.file); delete out.behavior }
         return out
       } catch(e) {
@@ -972,7 +1081,7 @@ export function callTask(root, session, name, args, stopKey) {
   }
   if (request?.receipt) return request.receipt
   if (task.revision !== args.revision) refuse('stale-revision', '任务已变化，请重新读取 task_get 并核对最新结果，勿直接重放写入。',
-    'refresh-task', 'task_get', { id: task.id })
+    'refresh-task', 'task_get', { id: task.id, currentRevision: task.revision, state: task.state, next: task.state==='verified'?'done':'task_get' })
   const baseline = protectionFor(root)
   const restricted = task.bootstrap?.status === 'unprotected' && task.baselineId === null && !baseline
   if (!restricted && (!baseline || baseline.id !== task.baselineId)) throw Error('保护基线已变动')
