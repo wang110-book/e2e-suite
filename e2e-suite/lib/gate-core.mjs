@@ -263,8 +263,8 @@ function parseGeneric(out) {
 }
 
 function testCount(out) {
-  const m = out.match(/(\d+)\s+failed/i)
-  return m ? +m[1] : null
+  const matches = [...out.matchAll(/(?:^|[^\w])(\d+)\s+failed\b/gi)]
+  return matches.length ? +matches.at(-1)[1] : null
 }
 
 export function detect(projectRoot, { allowEmpty = false } = {}) {
@@ -579,13 +579,14 @@ export function runGate(projectRoot, options = {}) {
         const previous = listRuns(workspace, { limit: 1 }).items[0]
         if (previous?.issue === result.issue) result.repeatOf = previous.id
       }
-      const run = measure('recordMs', () => appendRun(workspace, session, { runner, decision, reason, scope, testResult, evidence,
+      const runData = { runner, decision, reason, scope, testResult, evidence,
         failing, fresh, policy, attempts, changedFiles: context.changedFiles, commit: context.commit,
         module, protection: result.protection, schedule: result.schedule, pending: result.pending,
         issue: result.issue, repeatOf: result.repeatOf, missingCases: result.missingCases, changedAssertions:result.changedAssertions, assetChanges:result.assetChanges, parentRunId: options.parentRunId,
         taskId: options.taskId, passed: result.passed, methodEvidence: result.methodEvidence,
         durationMs: Date.now() - started, trigger: options.taskId ? 'task' : options.parentRunId ? 'background' : options.prepare ? 'prepare'
-          : options.ci ? 'ci' : options.force ? 'manual' : 'stop' }))
+          : options.ci ? 'ci' : options.force ? 'manual' : 'stop' }
+      const run = measure('recordMs', () => appendRun(workspace, session, runData))
       result.runId = run.id
       if (context.clearMarker) context.clearMarker()
     } catch (error) {
@@ -871,7 +872,10 @@ function evaluateGate(projectRoot, context) {
         ...(context.delivery ? { messages:['项目补测与完整回归通过，业务需求仍以任务验收为准。'] } : {}) })
     }
     if (!names.length || parseIncomplete) return unknown(run, 'unparsable')
-    return R('block', ci ? 'ci-failures' : 'strict-failures', { runner: plan.runner, failing: names, ...taskEvidence, tail: out.slice(-3000) })
+    return R('block', ci ? 'ci-failures' : 'strict-failures', {
+      runner: plan.runner, failing: names, ...taskEvidence, tail: out.slice(-3000),
+      ...(context.taskId ? { failureOutput: out.length<=65536 ? out : out.slice(0,32768)+'\n=== truncated ===\n'+out.slice(-32768) } : {})
+    })
   }
   const q = loadQuarantine(st)
 

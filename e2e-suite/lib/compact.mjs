@@ -85,11 +85,12 @@ function assessment(a) {
 }
 
 export function compactTask(name, task) {
-  if (task.duplicate) return task
+  if (task.duplicate || task.next==='select-task' || task.next==='no-open-task') return task
   const result = take(task,taskFields)
   if (task.behavior) result.behavior=task.behavior
   if (task.expectationReview) result.expectationReview=task.expectationReview
   if (task.coverageSource && task.added.length) result.coverageSource=task.coverageSource
+  if (task.faultProtection) result.faultProtection=task.faultProtection
   if (task.resumedTest) result.resumedTest=task.resumedTest.file
   if (task.testPlan && name!=='task_verify') {
     result.testPlan=task.testPlan.slice(0,5)
@@ -108,7 +109,7 @@ export function compactTask(name, task) {
   if (task.reason !== 'awaiting-verification') result.assessment = assessment(task.assessment)
   result.protectedCount = task.protectedCases.length
   if (last) {
-    const item = take(last,['runId','decision','reason','total','skipped','budget','correction','sameSourceAs'])
+    const item = take(last,['runId','decision','reason','total','skipped','budget','correction','sameSourceAs','repeatFailure'])
     if (last.progress) item.progress = bounded(last.progress,['cleared','introduced'],5)
     if (last.changes) item.changes = success && !last.changes.outside?.length
       ? {kind:last.changes.kind,charged:last.changes.charged}
@@ -119,7 +120,15 @@ export function compactTask(name, task) {
     result.historyCount = task.history.length
     result.runId = last.runId
   }
-  if (success) return result
+  if (success) {
+    result.next = 'done'
+    return result
+  }
+  if (last?.repeatFailure && ['task_verify','task_repair'].includes(name)) {
+    result.repeatFailure = last.repeatFailure
+    result.next = task.state === 'repairable' ? 'task_repair' : 'review'
+    return result
+  }
   Object.assign(result,take(task,['title','level','beforeRun','commit','runner','preview','relatedAssets','pendingCorrection']))
   if (task.bootstrap) {
     result.bootstrap = take(task.bootstrap,['status','runId'])

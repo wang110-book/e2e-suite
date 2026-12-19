@@ -54,6 +54,22 @@ export function summarizeFlow(events) {
     ...(Object.keys(totals).length ? {cost:totals} : {}) }
 }
 
+export function flowTrend(events) {
+  if (!events.length) return { avgMs: 0, p95Ms: 0, byTool: {} }
+  const times = []
+  const byTool = {}
+  let total = 0
+  for (const { name, ms } of events) {
+    if (name) byTool[name] = (byTool[name] || 0) + 1
+    const v = Number.isFinite(ms) && ms >= 0 ? ms : 0
+    times.push(v)
+    total += v
+  }
+  times.sort((a, b) => a - b)
+  const p95Ms = times[Math.min(times.length - 1, Math.ceil(0.95 * times.length) - 1)]
+  return { avgMs: Math.round(total / events.length), p95Ms, byTool }
+}
+
 // 只读取末尾的有限窗口。不把同一任务不同会话的重试或不同用例合并。
 export function taskFlow(root) {
   let fd
@@ -67,7 +83,7 @@ export function taskFlow(root) {
     const events = rows.filter(Boolean).slice(-100).map(line => JSON.parse(line))
     if (events.some(e => !operations.has(e.name) || !Number.isFinite(e.ms) || !/^[a-f0-9]{64}$/.test(e.key) ||
         !(e.code === null || /^[a-z][a-z0-9-]{0,60}$/.test(e.code)))) return null
-    return summarizeFlow(events)
+    return { ...summarizeFlow(events), ...(events.length ? { trend: flowTrend(events) } : {}) }
   } catch (e) {
     return e.code === 'ENOENT' ? summarizeFlow([]) : null
   } finally {

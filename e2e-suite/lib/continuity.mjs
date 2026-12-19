@@ -49,6 +49,7 @@ export function stageCoverage(root,task,assets,passed,runId) {
     }
   }
   const files=new Map()
+  const staged=new Map()
   for (const [name,file] of paths) if (file) {
     if (!files.has(file)) files.set(file,[])
     files.get(file).push(name)
@@ -60,6 +61,7 @@ export function stageCoverage(root,task,assets,passed,runId) {
       .update('blob '+bytes.length+'\0').update(bytes).digest('hex')
     const blobs=[blob(raw)]
     if (raw.includes('\r\n')) blobs.push(blob(Buffer.from(raw.toString('utf8').replaceAll('\r\n','\n'))))
+    staged.set(file,blobs)
     const recovered=task.history.some(h=>!h.correction && h.related?.some(n=>cases.includes(n))) &&
       !task.history.some(h=>h.correction?.file===file)
     const data={commit:task.commit,file,cases,blobs,assertion:fingerprint(file,raw,new Set(cases),true),
@@ -71,6 +73,7 @@ export function stageCoverage(root,task,assets,passed,runId) {
       catch(e) { if (!fs.existsSync(dest)) throw e }
     }
   }
+  return staged
 }
 
 // 仅继承当前提交的祖先，合并提交取并集。同目录切换到兄弟分支时不串用。

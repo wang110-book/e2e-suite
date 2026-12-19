@@ -46,8 +46,12 @@ export function repairBrief(task, binding, config, assets, guidance) {
     result.recordedState=task.state
     result.state='pending'
     result.reason=!config ? guidance?.reason || 'snapshot-unavailable' : changed?.length ? 'snapshot-changed' : 'verification-required'
-    result.next=!config?'review':'task_verify'
+    result.next=!config?'review':guidance?.diagnostic?.issue==='unregistered-test-file'?'fix-test-file':'task_verify'
     result.recovery=guidance?.recovery
+    if (guidance?.diagnostic) {
+      result.diagnostic=guidance.diagnostic
+      result.hint=guidance.diagnostic.detail
+    }
     if (task.pendingEdit?.edits && assets) result.interrupted=patchResults(task.pendingEdit,assets.hashes)
     take(result,'changedFiles',changed)
     return result
@@ -139,11 +143,11 @@ export function patchInputs(args) {
   if (args.edits===undefined) return
   const list=args.edits
   if (['file','before','after'].some(k=>args[k]!==undefined) || !Array.isArray(list) ||
-    list.length<2 || list.length>8 || list.some(p=>!p || typeof p.file!=='string' ||
+    list.length<1 || list.length>8 || list.some(p=>!p || typeof p.file!=='string' ||
       typeof p.before!=='string' || typeof p.after!=='string' ||
       Object.keys(p).some(k=>!['file','before','after'].includes(k))) ||
     new Set(list.map(p=>p.file)).size!==list.length) {
-    refuse('invalid-batch','请单独使用 edits，提供 2 至 8 个不同文件的 file、before 和 after。',
+    refuse('invalid-batch','请单独使用 edits，提供 1 至 8 个不同文件的 file、before 和 after。',
       'review-patch','task_repair')
   }
 }

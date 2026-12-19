@@ -137,7 +137,8 @@ function arithmeticEdges(dims,expr,slots,add) {
 }
 
 // 小整数域逐点覆盖；大域取端点、同值、相邻值及可复现的内部组合。
-export function combinations(rule,limit=64,sampleLimit=64,history=[]) {
+export function combinations(rule,limit=64,sampleLimit=64,history=[],extra={}) {
+  const { diffInputs=[], faultInputs=[] } = extra || {}
   const dims=rule.domains
   const anchors=rule.anchors ?? []
   check(Array.isArray(anchors) && anchors.length<=32 && anchors.every(a=>Array.isArray(a)))
@@ -148,15 +149,38 @@ export function combinations(rule,limit=64,sampleLimit=64,history=[]) {
   function add(args) {
     const key=JSON.stringify(args)
     if (seen.has(key) || examples.length>=cap) return
-    seen.add(key)
     examples.push([args,expected(rule,args)])
+    seen.add(key)
   }
-  // 先保留显式历史输入。预期只能来自已绑定公式。
+  function addSafe(args) {
+    if (!Array.isArray(args) || args.length!==dims.length || !dims.every(([lo,hi],i)=>
+      lo===false ? typeof args[i]==='boolean' : Number.isSafeInteger(args[i]) && args[i]>=lo && args[i]<=hi)) return
+    add(args)
+  }
+  // 差异候选不得挤掉必测关系、历史点和端点。域内的公式错误必须向上传递。
   for (const row of anchors) add(row)
   relationSeeds(rule,add)
   const before=examples.length
   for (const row of history) add(row)
   const reused=examples.length-before
+  if (size>limit) {
+    for (const side of [0,1]) {
+      const corner=dims.map(d=>d[side])
+      add(corner)
+      for (const [i,d] of dims.entries()) if (width(d)>1) {
+        add(corner.with(i,at(d,side?width(d)-2:1)))
+      }
+    }
+  }
+  for (const row of faultInputs) addSafe(row)
+  // 同一输入可能同时来自已提交的测试模板和运行记录，只执行、计数一次。
+  const faultReused=new Set(faultInputs.map(row=>JSON.stringify(row)).filter(key=>seen.has(key))).size
+  const beforeDiff=examples.length
+  for (const row of diffInputs) {
+    if (examples.length-beforeDiff>=Math.floor(cap/4)) break
+    addSafe(row)
+  }
+  const diffMatched=examples.length-beforeDiff
   if (size<=limit) {
     for (let n=0;n<size;n++) {
       let k=n
@@ -228,7 +252,8 @@ export function combinations(rule,limit=64,sampleLimit=64,history=[]) {
     }
   }
   const pairs=verifyPairs(rule,examples)
-  return {examples,size,...(pairs?{pairs}:{}),...(reused?{reused}:{})}
+  return {examples,size,...(pairs?{pairs}:{}),...(reused?{reused}:{}),
+    ...(diffMatched?{diffMatched}:{}),...(faultReused?{faultReused}:{})}
 }
 
 // 只取已冻结且通过过的同源模板中的输入。旧预期、源文件和测试脚本都不参与计算。
@@ -272,12 +297,16 @@ export function historyInputs(root,task,assets,entry,via,rule,limit) {
   return result
 }
 
-export function samplingPlan(budgetMs,asynchronous,perCallUs) {
+export function samplingPlan(budgetMs,asynchronous,perCallUs,risk={}) {
   // 每个方法最多使用前台预算的十分之一。未知成本保留原有保守策略。
   if (asynchronous || budgetMs<3000) return {limit:64,sampleLimit:64,reason:'limited'}
   const limit=perCallUs ? Math.max(64,Math.min(4096,Math.floor(100*budgetMs/perCallUs))) : 4096
-  const cap=perCallUs ? Math.min(1024,limit) : 64
-  return {limit,sampleLimit:cap,reason:perCallUs?'cost':'default'}
+  if (!perCallUs) return {limit,sampleLimit:64,reason:'default'}
+  const tier=risk?.tier
+  const cap = tier==='docs-comments' && !risk.hasHistoryFaults ? Math.min(128,limit)
+    : tier==='refactor' && !risk.hasHistoryFaults && !risk.isMoneyOrStock ? Math.min(512,limit)
+    : Math.min(1024,limit)
+  return {limit,sampleLimit:cap,reason:'cost',...(tier && tier!=='none'?{tier}:{})}
 }
 
 const file='e2e.behaviors.json'

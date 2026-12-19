@@ -104,7 +104,7 @@ test('同提交多任务必须选择，不能跨会话、跨项目或无标识�
   assert.equal(resume().candidates.length,2)
   assert.equal(resume({id:a.id}).next,'task_verify')
   assert.equal(resume({id:a.id}).checks[0].behavior,spec.checks[0].behavior)
-  assert.throws(()=>call('task_get'),/缺少参数 id/)
+  assert.equal(call('task_get').next,'select-task')
   assert.throws(()=>call('task_get',{view:'repair',ifNoneMatch:'a'.repeat(32)}),/compact/)
   const second=createProjectService('two')
   second.bind([root])
