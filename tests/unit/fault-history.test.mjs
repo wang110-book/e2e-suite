@@ -119,3 +119,23 @@ test('extractFaultEvidence 从 pytest 失败块提取精确参数，无可靠证
   ].join('\n')
   assert.deepEqual(extractFaultEvidence('node-test', syntaxErr, ['payment'], task), [])
 })
+
+test('TAP 多行断言仅从错误消息首行读取带标记的输入', () => {
+  const generated = {added:[{...task.added[0],taggedInputs:true}]}
+  const tap = [
+    'not ok 1 - payment',
+    '  ---',
+    '  error: |-',
+    '    e2e-input=[173,420]',
+    '    ',
+    '    0 !== 166',
+    '  code: \'ERR_ASSERTION\'',
+    '  expected: 166',
+    '  actual: 0',
+    '  ...',
+  ].join('\r\n')
+  const extract = output => extractFaultEvidence('node-test',output,['payment'],generated)
+  assert.deepEqual(extract(tap)[0].args,[173,420])
+  assert.deepEqual(extract(tap.replace('e2e-input=', '')),[])
+  assert.deepEqual(extract(tap.replace('    e2e-input=', '    other error\n    e2e-input=')),[])
+})

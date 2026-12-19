@@ -65,7 +65,9 @@ function extractNodeFault(out, testName, tagged) {
     const errLine = block.find(l => /^\s*(?:error|message):\s*/.test(l) || /AssertionError \[ERR_ASSERTION\]:/.test(l))
     if (errLine) {
       const afterColon = errLine.replace(/^\s*(?:error|message):\s*/, '').replace(/^.*AssertionError \[ERR_ASSERTION\]:\s*/, '').trim()
-      args = parseInputArg(afterColon, tagged)
+      // TAP 用 YAML 文字块输出带差异详情的断言。只读紧随其后的第一行。
+      const message = /^\|[-+]?$/.test(afterColon) ? block[block.indexOf(errLine)+1]?.trim() : afterColon
+      if (message) args = parseInputArg(message, tagged)
     }
     if (!args) continue
 
