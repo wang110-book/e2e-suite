@@ -6,6 +6,9 @@ import { randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { createProjectService } from '../../e2e-suite/mcp/project.mjs'
 import { tmpProject, commitFixture, cleanup } from '../harness/project.mjs'
+import { checkChangedGuards } from '../harness/changed-guards.mjs'
+
+checkChangedGuards(false)
 
 const rule = {
   method: 'pay.mjs#pay',

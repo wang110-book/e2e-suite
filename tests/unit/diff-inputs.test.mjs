@@ -44,7 +44,11 @@ test('classifyDiffText 区分注释文档、分支、算术、公开入口和纯
   assert.equal(classifyDiffText('+ export function pay(x) {}', 'pay.mjs').tier, 'public-entry')
   assert.equal(classifyDiffText('+ if (x >= 1000) return 0', 'pay.mjs').tier, 'branch-change')
   assert.equal(classifyDiffText('+ const fee = Math.floor(x * y / 10000)', 'pay.mjs').tier, 'arithmetic-change')
-  assert.equal(classifyDiffText('+ const label = String(x)', 'helper.mjs').tier, 'refactor')
+  assert.equal(classifyDiffText('- const tmp = x   \n+ const tmp = x', 'helper.mjs').tier, 'refactor')
+  for (const diff of ['+ const label = String(x)', '- return 3600\n+ return 3601',
+    '- x = 1\n+ x = 2', '- "a"\n+ "b"', '- return true\n+ return false']) {
+    assert.equal(classifyDiffText(diff, 'helper.mjs').tier, 'unknown')
+  }
   assert.equal(classifyDiffText('+ const tmp = x', 'pay.mjs', '计算支付金额').isMoneyOrStock, true)
 })
 

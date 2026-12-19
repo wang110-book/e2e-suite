@@ -17,10 +17,15 @@ export function classifyDiffText(diffText, file = '', methodBehavior = '') {
   if (!diffText || !diffText.trim()) {
     return { tier: 'none', hasBranch: false, hasArithmetic: false, hasPublicEntry: false, isMoneyOrStock }
   }
-  const changed = []
+  const changed = [], added = [], removed = []
+  let hunks = 0
   for (const raw of diffText.split(/\r?\n/)) {
-    if ((raw.startsWith('+') && !raw.startsWith('+++')) || (raw.startsWith('-') && !raw.startsWith('---'))) {
+    if (raw.startsWith('@@ ')) hunks++
+    if (!hunks && /^(?:\+\+\+|---) /.test(raw)) continue
+    if (raw.startsWith('+') || raw.startsWith('-')) {
       changed.push(raw.slice(1))
+      const side = raw.startsWith('+') ? added : removed
+      side.push(raw.slice(1))
     }
   }
   if (!changed.length) {
@@ -29,17 +34,24 @@ export function classifyDiffText(diffText, file = '', methodBehavior = '') {
   const py = file.endsWith('.py')
   const state = { inBlockComment: false }
   const codeLines = changed.map(line => maskNonCode(line, py, state).trim()).filter(Boolean)
-  if (!codeLines.length) {
+  // 字符串也可能是业务数据。遮罩后为空不能证明改动只有注释。
+  if (!codeLines.length && changed.every(line => py ? /^\s*(?:#.*)?$/.test(line)
+    : /^\s*(?:\/\/.*|\/\*(?:(?!\*\/).)*\*\/)?\s*$/.test(line))) {
     return { tier: 'docs-comments', hasBranch: false, hasArithmetic: false, hasPublicEntry: false, isMoneyOrStock }
   }
   const joined = codeLines.join('\n')
   const hasPublicEntry = /\bexport\b/.test(joined)
   const hasBranch = /\b(?:if|else|elif|switch|case)\b|\?|>=|<=|===|!==|==|!=|[<>]/.test(joined)
   const hasArithmetic = /Math\.(?:floor|ceil|round|min|max)\b|\/\/|[%/*+-]/.test(joined)
+  // 未识别的代码变更保留完整预算。只为简单语句的行尾空白调整降档。
+  const formatting = added.length > 0 && added.length === removed.length &&
+    hunks <= 1 &&
+    added.every((line,i) => /^\s*(?:return|const|let|var)\s+[\w =;]+$/.test(line) &&
+      line.trimEnd() === removed[i].trimEnd())
   const tier = hasPublicEntry ? 'public-entry'
     : hasBranch ? 'branch-change'
     : hasArithmetic ? 'arithmetic-change'
-    : 'refactor'
+    : formatting ? 'refactor' : 'unknown'
   return { tier, hasBranch, hasArithmetic, hasPublicEntry, isMoneyOrStock }
 }
 
@@ -280,6 +292,35 @@ export function extractDiffCandidates(lines, paramNames, domains, limit = 64, py
   return out
 }
 
+// 用新文件的行号定位改动。先遮罩完整源码，再取命中改动的条件和紧邻的受控语句。
+// 不把删除行和新增行拼成同一条表达式，也不把相邻的独立 if 合并。
+function guardContext(source, changed, py) {
+  const state = {}
+  const code = source.map(line => maskNonCode(line, py, state).trim())
+  const guards = []
+  for (let i = 0; i < code.length; i++) {
+    if (!/\b(?:if|elif)\s*(?:\(|\s)/.test(code[i])) continue
+    const start = i
+    let depth = 0
+    do {
+      for (const c of code[i]) {
+        if (c === '(') depth++
+        if (c === ')') depth--
+      }
+      if (depth <= 0 && !/\\$/.test(code[i])) break
+      if (i + 1 >= code.length || i - start >= 63) break
+      i++
+    } while (true)
+    let next = i + 1
+    while (next < code.length && (!code[next] || code[next] === '{')) next++
+    const touches = code.slice(start, i + 1).some((_, j) => changed.has(start + j))
+    if (touches || (changed.has(next) && !/\breturn\b/.test(code[i]))) {
+      guards.push(code.slice(start, i + 1).join(' '))
+    }
+  }
+  return guards
+}
+
 function readPlannedBody(root, entry) {
   try {
     const text = fs.readFileSync(localFile(root, entry.file), 'utf8')
@@ -304,17 +345,32 @@ export function diffInputsForMethod(root, task, entry, rule, limit = 64, methodB
     diffText = ''
   }
   let lines = []
+  const changed = new Set()
   if (diffText.trim()) {
+    let line = -1
     for (const raw of diffText.split(/\r?\n/)) {
-      if ((raw.startsWith('+') && !raw.startsWith('+++')) || (raw.startsWith('-') && !raw.startsWith('---'))) {
+      const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(raw)
+      if (hunk) { line = Number(hunk[1]) - 1; continue }
+      if (line < 0) continue
+      if (raw.startsWith('+')) changed.add(line++)
+      if (raw.startsWith(' ')) line++
+      if (raw.startsWith('+') || raw.startsWith('-')) {
         lines.push(raw.slice(1))
       }
     }
   } else if (task.methods?.some(m=>m.id===entry.id && m.planned)) {
     lines = readPlannedBody(root, entry)
     diffText = lines.map(l => '+' + l).join('\n')
+    lines = [...guardContext(lines, new Set(lines.keys()), py), ...lines]
   }
   const risk = classifyDiffText(diffText, entry.file, methodBehavior)
+  if (changed.size) {
+    const source = fs.readFileSync(localFile(root, entry.file), 'utf8').split(/\r?\n/)
+    // 零上下文差异里的注释符和空白可能属于模板、文档字符串或续行。
+    if ((risk.tier === 'docs-comments' || risk.tier === 'refactor') &&
+        source.some(line => /['\x60"]{3}|\x60|\\\s*$/.test(line))) risk.tier = 'unknown'
+    if (risk.tier !== 'docs-comments') lines = [...guardContext(source, changed, py), ...lines]
+  }
   const inputs = extractDiffCandidates(lines, paramNames, rule.domains, limit, py)
   return { inputs, risk }
 }

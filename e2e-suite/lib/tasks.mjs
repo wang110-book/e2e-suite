@@ -580,7 +580,7 @@ function verify(root, session, task, {edit, correction, requestHash, stopKey, br
   return repairBrief(saved,brief.binding,current,afterAssets,{changedFiles:changedFiles(task,after)})
 }
 
-const RISK_ORDER = ['none', 'docs-comments', 'refactor', 'arithmetic-change', 'branch-change', 'public-entry']
+const RISK_ORDER = ['none', 'docs-comments', 'refactor', 'unknown', 'arithmetic-change', 'branch-change', 'public-entry']
 function mergeRisk(list) {
   let tier = 'none', isMoneyOrStock = false
   for (const r of list) {

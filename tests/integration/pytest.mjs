@@ -7,6 +7,9 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { createProjectService } from '../../e2e-suite/mcp/project.mjs'
+import { checkChangedGuards } from '../harness/changed-guards.mjs'
+
+checkChangedGuards(true)
 
 test('pytest 空项目只在原实现上收集并保护真实通过的特征用例', () => {
   const dir = tmpProject({'pytest.ini':'[pytest]\n', 'price.py':'def amount(n): return n * 2\n'})

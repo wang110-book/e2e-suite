@@ -361,7 +361,7 @@
       if (paired.length) view.append(stat('跨模块同源规则',paired.map(a=>a.test).join('、')),
         el('small','各入口按同一组输入和独立公式验收，结果以本次完整验证为准。'))
     }
-    const tiers={'docs-comments':'仅注释','refactor':'重构','arithmetic-change':'算术变更','branch-change':'分支变更','public-entry':'公开入口'}
+    const tiers={'docs-comments':'仅注释','refactor':'格式调整','unknown':'其他代码变更','arithmetic-change':'算术变更','branch-change':'分支变更','public-entry':'公开入口'}
     for (const a of assets) {
       const mode=a.behavior.strategy==='property'?(a.behavior.remaining===0?'组合全量':'组合抽样'):a.behavior.exhaustive?'逐值检查':a.behavior.partitions.length?'分段抽样':'指定样例'
       const tierLabel=tiers[a.behavior.riskTier]
