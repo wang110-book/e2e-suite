@@ -11,6 +11,13 @@ const task = {
   ],
 }
 
+test('不把手写断言、输出数组或堆栈数字推断成故障输入', () => {
+  const tap = "not ok 1 - payment\n  error: 'expected [999] in result'\n  code: 'ERR_ASSERTION'\n  actual: [1,2]"
+  assert.deepEqual(extractFaultEvidence('node-test',tap,['payment'],task),[])
+  const manual = tap.replace('expected [999] in result','[999]')
+  assert.deepEqual(extractFaultEvidence('node-test',manual,['payment'],{...task,added:[]}),[])
+})
+
 test('extractFaultEvidence 从 Node TAP 断言失败提取精确 JSON 参数与 range 参数', () => {
   const tap = [
     'TAP version 13',

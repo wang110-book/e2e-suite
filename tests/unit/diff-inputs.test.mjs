@@ -2,6 +2,33 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { parseParamNames, classifyDiffText, extractDiffCandidates } from '../../e2e-suite/lib/diff-inputs.mjs'
 import { variants, maskNonCode } from '../../e2e-suite/lib/behavior-probe.mjs'
+import { combinations } from '../../e2e-suite/lib/behavior-plan.mjs'
+
+test('差异输入饱和时保留关系、历史点、两端边界和精确联合输入', () => {
+  const rule = { domains: [[0,100000]], expect: '$0', anchors: [[17]],
+    relations: [{ kind: 'nondecreasing', delta: [1] }] }
+  const diffInputs = Array.from({length:64}, (_,i) => [100+i*10])
+  const batch = combinations(rule,64,64,[[42]],{diffInputs,faultInputs:[[45]]})
+  assert.equal(batch.examples.length,64)
+  assert.ok(batch.pairs > 0)
+  for (const n of [0,1,17,42,45,100,99999,100000]) assert.ok(batch.examples.some(([[x]])=>x===n))
+  assert.equal(batch.reused,1)
+  assert.equal(batch.faultReused,1)
+})
+
+test('有限预算优先保留布尔与整数联合条件', () => {
+  const rows = extractDiffCandidates(['if (x === 173 && enabled && y === 420) return 0'],
+    ['x','enabled','y'], [[0,10000],[false,true],[0,12000]], 4)
+  assert.deepEqual(rows[0],[173,true,420])
+})
+
+test('变异不进入跨行模板或文档字符串，也不在块内右括号处停止', () => {
+  const entry={definition:{line:1}}
+  const js='function f(x) {\n  const msg = `foo\n  x >= 20\n  `\n  if (x) {\n    x = 1\n  }\n  return x + 1\n}'
+  assert.deepEqual(variants(js,entry,false).map(v=>v.line),[8])
+  const py='def f(x):\n    """\n    x >= 10\n    """\n    return x + 1'
+  assert.deepEqual(variants(py,entry,true).map(v=>v.line),[5])
+})
 
 test('parseParamNames 正确清理默认值、rest 参数和 Python 类型标注', () => {
   assert.deepEqual(parseParamNames('x, y = 10'), ['x', 'y'])

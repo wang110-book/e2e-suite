@@ -16,6 +16,15 @@ export function maskNonCode(line,py,state={inBlockComment:false}) {
   const out=line.split('')
   for (let i=0;i<line.length;i++) {
     const ch=line[i], next=line[i+1]
+    if (state.quote) {
+      out[i]=' '
+      if (ch==='\\' && i+1<line.length) { out[++i]=' '; continue }
+      if (line.startsWith(state.quote,i)) {
+        for (let j=1;j<state.quote.length;j++) out[++i]=' '
+        delete state.quote
+      }
+      continue
+    }
     if (!py && state.inBlockComment) {
       out[i]=' '
       if (ch==='*' && next==='/') { out[++i]=' '; state.inBlockComment=false }
@@ -29,14 +38,9 @@ export function maskNonCode(line,py,state={inBlockComment:false}) {
       break
     }
     if (ch==="'" || ch==='"' || (!py && ch==='`')) {
-      const quote=ch
+      state.quote=py && line.startsWith(ch.repeat(3),i) ? ch.repeat(3) : ch
       out[i]=' '
-      while (++i<line.length) {
-        const c=line[i]
-        out[i]=' '
-        if (c==='\\' && i+1<line.length) { out[++i]=' '; continue }
-        if (c===quote) break
-      }
+      for (let j=1;j<state.quote.length;j++) out[++i]=' '
     }
   }
   return out.join('')
@@ -50,9 +54,8 @@ export function variants(source,entry,py) {
   let depth=0
   for (let i=start;i<lines.length && list.length<24;i++) {
     const raw=lines[i]
-    if (i>start && (py ? /^\S/.test(raw) && !/^\s*(?:#|$)/.test(raw)
-      : /^\s*(?:export\s|(?:async\s+)?function\s|})/.test(raw))) break
     let line=maskNonCode(raw,py,state)
+    if (i>start && (py ? /^\S/.test(line) : /^\s*(?:export\s|(?:async\s+)?function\s)/.test(line))) break
     // 只处理简单函数体，避免越过右括号或单行箭头表达式去变异邻近代码。
     if (!py) {
       if (i===start && /=>\s*[^{\s]/.test(line)) {

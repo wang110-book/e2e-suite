@@ -149,24 +149,38 @@ export function combinations(rule,limit=64,sampleLimit=64,history=[],extra={}) {
   function add(args) {
     const key=JSON.stringify(args)
     if (seen.has(key) || examples.length>=cap) return
-    seen.add(key)
     examples.push([args,expected(rule,args)])
+    seen.add(key)
   }
   function addSafe(args) {
-    try { add(args) } catch { /* 超出当前声明域的旧点或差异点安全跳过 */ }
+    if (!Array.isArray(args) || args.length!==dims.length || !dims.every(([lo,hi],i)=>
+      lo===false ? typeof args[i]==='boolean' : Number.isSafeInteger(args[i]) && args[i]>=lo && args[i]<=hi)) return
+    add(args)
   }
-  // 先保留显式历史输入、已验证故障输入与变更驱动边界输入。预期只能来自已绑定公式。
+  // 差异候选不得挤掉必测关系、历史点和端点。域内的公式错误必须向上传递。
   for (const row of anchors) add(row)
-  const beforeFault=examples.length
-  for (const row of faultInputs) addSafe(row)
-  const faultReused=examples.length-beforeFault
-  const beforeDiff=examples.length
-  for (const row of diffInputs) addSafe(row)
-  const diffMatched=examples.length-beforeDiff
   relationSeeds(rule,add)
   const before=examples.length
   for (const row of history) add(row)
   const reused=examples.length-before
+  if (size>limit) {
+    for (const side of [0,1]) {
+      const corner=dims.map(d=>d[side])
+      add(corner)
+      for (const [i,d] of dims.entries()) if (width(d)>1) {
+        add(corner.with(i,at(d,side?width(d)-2:1)))
+      }
+    }
+  }
+  for (const row of faultInputs) addSafe(row)
+  // 同一输入可能同时来自已提交的测试模板和运行记录，只执行、计数一次。
+  const faultReused=new Set(faultInputs.map(row=>JSON.stringify(row)).filter(key=>seen.has(key))).size
+  const beforeDiff=examples.length
+  for (const row of diffInputs) {
+    if (examples.length-beforeDiff>=Math.floor(cap/4)) break
+    addSafe(row)
+  }
+  const diffMatched=examples.length-beforeDiff
   if (size<=limit) {
     for (let n=0;n<size;n++) {
       let k=n

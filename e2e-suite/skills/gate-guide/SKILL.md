@@ -15,9 +15,9 @@ description: 测试门禁和任务验收。当用户要求开发功能并保护�
 
 ## 在当前会话完成开发任务
 
-- 修复中给 task_verify、task_repair 传 `view: "repair"`。已有最新结果直接用 binding、id、revision 和 next 继续。交接缺少上下文时才用同一视图读 task_get。单根、稳定会话、当前提交只有一个未完成任务时，可同时省去 binding 和 id。多任务按业务目标选择 id。focus 是关联失败与缺失证据，候选路径不能证明故障原因。
-- next 为 task_repair 且原因明确时，使用 binding、id、revision、reason。单文件传 before、after，多文件联动用 edits 数组，每项含 file、before、after。每批 2 至 8 个不同授权文件，自动完整复验一次。按 requireFailure 指定关联失败，单文件按 requireFile 指定文件。出现回归或未改善先核对范围，勿重复失败补丁。
-- repairable 后仅新建独立测试文件、用例名不重复且修复明确时，可直接 task_repair 合并复验。遇 snapshot-changed 先复验。其他连续编辑用一次 task_verify。已知 binding 且本会话只有一个未完成任务时，view=repair 可同时省去 id 和 revision。多候选按业务选择，勿猜测。遇到 interrupted 先检查各文件再复验，禁止重放整批或覆盖现场。冻结测试被改动或提示 stop-writing 时停止自动写入。
+- 修复中给 task_verify、task_repair 传 `view: "repair"`。已有最新结果直接用 binding、id、revision 和 next 继续。交接缺少上下文时才用同一视图读 task_get。仅只读 task_get 在单根、稳定会话、当前提交只有一个未完成任务时，可同时省去 binding 和 id。多任务按业务目标选择 id。focus 是关联失败与缺失证据，候选路径不能证明故障原因。
+- next 为 task_repair 且原因明确时，使用 binding、id、revision、reason。单文件传 before、after，多文件联动用 edits 数组，每项含 file、before、after。每批 1 至 8 个不同授权文件，自动完整复验一次。按 requireFailure 指定关联失败，单文件按 requireFile 指定文件。出现回归或未改善先核对范围，勿重复失败补丁。
+- repairable 后仅新建独立测试文件、用例名不重复且修复明确时，可直接 task_repair 合并复验。遇 snapshot-changed 先复验。其他连续编辑用一次 task_verify。已知 binding 且本会话当前提交只有一个未完成任务时，各视图均可同时省去 id 和 revision，传 requestId 或 reuseRunId 时须提供两者。多候选按业务选择，勿猜测。遇到 interrupted 先检查各文件再复验，禁止重放整批或覆盖现场。冻结测试被改动或提示 stop-writing 时停止自动写入。
 - next 为 wait 时已有进程在修复。等它结束后读最新任务，避免并发写入或立即重复复验。若进程退出后仍为 pending 且提示 task_verify，直接恢复验证。
 
 - 查看总览的 deliveryMode。自适应模式下，已建基线的单个 Node 实现改动应在独立文件直接引用并验证该实现。允许宿主 Stop 自动全量检查，缺少 Stop 时可用 project_run 的 delivery。已登记任务、共享模块、复杂改动、需要方法调用证据或明确业务验收时仍用完整任务流程。项目检查通过仅证明本次测试和补测检查通过。

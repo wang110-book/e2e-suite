@@ -88,6 +88,7 @@ test('第二个文件替换中断保留现场，重复请求不写入，恢复�
 test('原生编辑自动续接唯一任务，多个待办、无绑定和显式过期版本不能隐式写入',t=>{
   const {root,call,red,verify,ref,full,write,fix}=fixture(t)
   assert.equal(verify().next,'no-open-task')
+  assert.equal(call('task_verify',{view:'compact'}).next,'no-open-task')
   const failed=red()
   write('a.mjs',a.replace('1','2'))
   const one=verify()
@@ -104,6 +105,7 @@ test('原生编辑自动续接唯一任务，多个待办、无绑定和显式�
   const task=call('task_start',spec)
   call('task_start',{...spec,title:'另一个任务'})
   assert.equal(verify().next,'select-task')
+  assert.equal(call('task_verify',{view:'compact'}).candidates.length,2)
   assert.equal(finishManaged(root,root,'one','stop').reason,'ambiguous-task')
   assert.equal(full(task).history.length,0)
   write('b.mjs',b)

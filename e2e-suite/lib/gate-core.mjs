@@ -579,7 +579,7 @@ export function runGate(projectRoot, options = {}) {
         const previous = listRuns(workspace, { limit: 1 }).items[0]
         if (previous?.issue === result.issue) result.repeatOf = previous.id
       }
-      const { failureOutput, ...runData } = { runner, decision, reason, scope, testResult, evidence,
+      const runData = { runner, decision, reason, scope, testResult, evidence,
         failing, fresh, policy, attempts, changedFiles: context.changedFiles, commit: context.commit,
         module, protection: result.protection, schedule: result.schedule, pending: result.pending,
         issue: result.issue, repeatOf: result.repeatOf, missingCases: result.missingCases, changedAssertions:result.changedAssertions, assetChanges:result.assetChanges, parentRunId: options.parentRunId,
@@ -874,7 +874,7 @@ function evaluateGate(projectRoot, context) {
     if (!names.length || parseIncomplete) return unknown(run, 'unparsable')
     return R('block', ci ? 'ci-failures' : 'strict-failures', {
       runner: plan.runner, failing: names, ...taskEvidence, tail: out.slice(-3000),
-      ...(context.taskId ? { failureOutput: out.slice(0, 65536) } : {})
+      ...(context.taskId ? { failureOutput: out.length<=65536 ? out : out.slice(0,32768)+'\n=== truncated ===\n'+out.slice(-32768) } : {})
     })
   }
   const q = loadQuarantine(st)

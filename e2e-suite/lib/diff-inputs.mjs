@@ -136,6 +136,12 @@ export function extractDiffCandidates(lines, paramNames, domains, limit = 64, py
         if (m && paramIndex.has(m[1])) {
           const idx = paramIndex.get(m[1])
           if (domains[idx][0] === false) constraints.set(idx, false)
+          continue
+        }
+        m = /(?:^|\b(?:if|elif)\s+|\()\s*([a-zA-Z_]\w*)\s*(?:$|\)|:)/.exec(clause)
+        if (m && paramIndex.has(m[1])) {
+          const idx = paramIndex.get(m[1])
+          if (domains[idx][0] === false) constraints.set(idx, true)
         }
       }
       if (constraints.size >= 2) addJoint(constraints)
@@ -256,6 +262,7 @@ export function extractDiffCandidates(lines, paramNames, domains, limit = 64, py
     const vals = [...dimValues.get(i)]
     if (!vals.length || arity === 1) continue
     for (const v of vals) {
+      if (out.length >= limit) return out
       const otherIdx = i === 0 ? 1 : 0
       const others = new Set([
         domainDefault(domains[otherIdx], 'lo'),
@@ -263,6 +270,7 @@ export function extractDiffCandidates(lines, paramNames, domains, limit = 64, py
         ...dimValues.get(otherIdx),
       ])
       for (const o of others) {
+        if (out.length >= limit) return out
         const tuple = domains.map((dom, k) => k === i ? v : k === otherIdx ? o : domainDefault(dom, 'lo'))
         push(tuple)
       }
@@ -291,7 +299,7 @@ export function diffInputsForMethod(root, task, entry, rule, limit = 64, methodB
   const py = entry.file.endsWith('.py')
   let diffText = ''
   try {
-    diffText = git(root, 'diff', '-U0', '--no-color', task.commit, '--', entry.file)
+    diffText = git(root, '--literal-pathspecs', 'diff', '--no-ext-diff', '--no-textconv', '-U0', '--no-color', task.commit, '--', entry.file)
   } catch {
     diffText = ''
   }
@@ -302,7 +310,7 @@ export function diffInputsForMethod(root, task, entry, rule, limit = 64, methodB
         lines.push(raw.slice(1))
       }
     }
-  } else if (entry.planned) {
+  } else if (task.methods?.some(m=>m.id===entry.id && m.planned)) {
     lines = readPlannedBody(root, entry)
     diffText = lines.map(l => '+' + l).join('\n')
   }

@@ -85,7 +85,7 @@ function assessment(a) {
 }
 
 export function compactTask(name, task) {
-  if (task.duplicate) return task
+  if (task.duplicate || task.next==='select-task' || task.next==='no-open-task') return task
   const result = take(task,taskFields)
   if (task.behavior) result.behavior=task.behavior
   if (task.expectationReview) result.expectationReview=task.expectationReview
@@ -124,7 +124,7 @@ export function compactTask(name, task) {
     result.next = 'done'
     return result
   }
-  if (last?.repeatFailure) {
+  if (last?.repeatFailure && ['task_verify','task_repair'].includes(name)) {
     result.repeatFailure = last.repeatFailure
     result.next = task.state === 'repairable' ? 'task_repair' : 'review'
     return result

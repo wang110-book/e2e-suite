@@ -243,24 +243,24 @@ export function renderGenerated(root,runner,assets,check,example) {
     const assertions=packed ? (runner==='node-test'
       ? ['  for (const [args, expected] of JSON.parse('+packed+')) {',
         '    const actual = subject(...args)',
-        '    assert.deepStrictEqual(typeof actual?.then === "function" ? await actual : actual, expected, JSON.stringify(args))',
+        '    assert.deepStrictEqual(typeof actual?.then === "function" ? await actual : actual, expected, "e2e-input=" + JSON.stringify(args))',
         '  }']
       : ['    for args, expected in json.loads('+packed+'):',
-        '        assert json.dumps(subject(*args), sort_keys=True) == json.dumps(expected, sort_keys=True), args'])
+        '        assert json.dumps(subject(*args), sort_keys=True) == json.dumps(expected, sort_keys=True), "e2e-input=" + json.dumps(args)'])
       : example.spans ? example.spans.flatMap(({args,index,lo,hi,expected})=>runner==='node-test'
       ? ['  for (let value = '+lo+'; value <= '+hi+'; value++) {',
         '    const args = JSON.parse('+literal(args)+')',
         '    args['+index+'] = value',
         '    const actual = subject(...args)',
-        '    assert.deepStrictEqual(typeof actual?.then === "function" ? await actual : actual, JSON.parse('+literal(expected)+'), "input " + value)',
+        '    assert.deepStrictEqual(typeof actual?.then === "function" ? await actual : actual, JSON.parse('+literal(expected)+'), "e2e-input=" + JSON.stringify(args))',
         '  }']
       : ['    for value in range('+lo+', '+hi+' + 1):',
         '        args = json.loads('+literal(args)+')',
         '        args['+index+'] = value',
-        '        assert json.dumps(subject(*args), sort_keys=True) == json.dumps(json.loads('+literal(expected)+'), sort_keys=True), value'])
+        '        assert json.dumps(subject(*args), sort_keys=True) == json.dumps(json.loads('+literal(expected)+'), sort_keys=True), "e2e-input=" + json.dumps(args)'])
       : example.samples.map(({args,expected})=>runner==='node-test'
-      ? '  { const actual = subject(...JSON.parse('+literal(args)+')); assert.deepStrictEqual(typeof actual?.then === "function" ? await actual : actual, JSON.parse('+literal(expected)+'), '+literal(args)+') }'
-      : '    assert json.dumps(subject(*json.loads('+literal(args)+')), sort_keys=True) == json.dumps(json.loads('+literal(expected)+'), sort_keys=True), '+literal(args))
+      ? '  { const actual = subject(...JSON.parse('+literal(args)+')); assert.deepStrictEqual(typeof actual?.then === "function" ? await actual : actual, JSON.parse('+literal(expected)+'), "e2e-input=" + '+literal(args)+') }'
+      : '    assert json.dumps(subject(*json.loads('+literal(args)+')), sort_keys=True) == json.dumps(json.loads('+literal(expected)+'), sort_keys=True), "e2e-input=" + '+literal(args))
     const body=lines.findIndex(line=>/^\s+(?:const )?actual = /.test(line))
     if (body<0) throw Error('无法生成多样本断言')
     lines.splice(body,2,...assertions)

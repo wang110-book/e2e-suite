@@ -3,7 +3,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { Worker } from 'node:worker_threads'
-import { callTask, recentTask, implicitVerification } from '../lib/tasks.mjs'
+import { callTask, recentTask, implicitTask } from '../lib/tasks.mjs'
 import { runGate, stateFor, detect } from '../lib/gate-core.mjs'
 import { refuse } from '../lib/task-guidance.mjs'
 import { trackTask, taskFlow } from '../lib/task-flow.mjs'
@@ -48,7 +48,7 @@ export const projectTools = [
   tool('task_start', '已知目标文件可直接建任务，返回 relatedAssets 和 guidance。checks 填行为和用例名，files 仅列获准修复的实现。空项目先加特征测试并调用 task_characterize。',
     { binding, title: text, autoBackfill:{type:'boolean',description:'false 关闭首验按计划补测'}, files: strings, checks: { type: 'array', items: check }, methods: { type: 'array', items: method } },
     ['binding', 'title', 'files', 'checks']),
-  tool('task_get', '默认或 repair 视图下唯一未完成任务可省 id。交接用 view=repair 取计划、绑定与下一步。完整历史用 full。', { binding, id: text, ifNoneMatch }, ['binding'], true),
+  tool('task_get', '各视图下唯一未完成任务可省 id。交接用 view=repair 取计划、绑定与下一步。完整历史用 full。', { binding, id: text, ifNoneMatch }, ['binding'], true),
   tool('task_characterize', '仅用于零测试受限任务。在未改动的旧实现上执行新写的特征测试。全部通过后保护这些用例，不得把新需求当作历史行为。',
     taskRef, ['binding','id','revision']),
   tool('task_probe','按需复核已通过补测的变异效果，不签发验收。',
@@ -156,8 +156,8 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
         'review-fields', name, { allowed: Object.keys(schema.properties) })
       throw Error('只能使用宿主提供的工作区绑定与声明的字段')
     }
-    const autoVerify=name==='task_verify' && implicitVerification(name,args)
-    const required = name==='task_get' ? []
+    const autoVerify=name==='task_verify' && implicitTask(name,args)
+    const required = name==='task_get' && projects.length===1 ? []
       : name==='task_verify' && !autoVerify ? ['binding','id','revision']
       : name==='task_correct_test' && args.fromPlan!==true ? [...schema.required,'decode']
       : name==='task_backfill' && args.matrix===undefined ? [...schema.required,'args','expected']

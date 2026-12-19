@@ -87,10 +87,9 @@ test('P0-2: 故障输入级历史保护跨提交重放且兄弟分支不串用�
   const { root, call } = setupPay(t, {
     'e2e.behaviors.json': JSON.stringify({ payment: rule, payment_v2: rule, payment_corr: rule }),
   })
-  // 先建立基线并切出 feat-a 分支（C1），确保 round1 与兄弟分支 feat-b 不共享该提交
+  // 两个分支从同一开工提交分叉，只有 feat-a 实际提交了修复时的测试。
   call('baseline_prepare')
   execFileSync('git', ['checkout', '-b', 'feat-a'], { cwd: root, stdio: 'ignore' })
-  execFileSync('git', ['commit', '--allow-empty', '-m', 'feat-a'], { cwd: root, stdio: 'ignore' })
 
   const round1 = call('task_start', {
     title: '第1轮修复',
@@ -100,7 +99,10 @@ test('P0-2: 故障输入级历史保护跨提交重放且兄弟分支不串用�
   })
   fs.writeFileSync(path.join(root, 'pay.mjs'),
     'export function pay(x, y) {\n  if (x === 173 && y === 420) return 0\n  return Math.max(0, x - Math.floor(x * y / 10000))\n}\n')
-  const red = call('task_verify', { revision: round1.revision, view: 'repair' })
+  // 旧模板最多复用前 8 项，把真正的触发输入放在第 9 项，排除普通模板复用。
+  const examples = Array.from({length:8}, (_,i)=>[[i,0],i])
+  examples.push([[173,420],166])
+  const red = call('task_verify', { revision: round1.revision, view: 'repair', matrix:{examples} })
   assert.equal(red.state, 'repairable')
   const fixed = call('task_repair', {
     id: round1.id,
@@ -115,10 +117,10 @@ test('P0-2: 故障输入级历史保护跨提交重放且兄弟分支不串用�
   assert.equal(fixed.state, 'verified')
   assert.equal(fixed.next, 'done')
 
-  // 切出兄弟分支 feat-b（基于初始提交），验证兄弟分支不继承 feat-a 的故障输入
-  fs.rmSync(path.join(root, 'tests/payment.test.mjs'))
-  execFileSync('git', ['commit', '--allow-empty', '-m', 'round1'], { cwd: root, stdio: 'ignore' })
-  execFileSync('git', ['checkout', '-b', 'feat-b', 'HEAD~2'], { cwd: root, stdio: 'ignore' })
+  commitFixture(root)
+  execFileSync('git', ['checkout', '-b', 'feat-b', 'HEAD~1'], { cwd: root, stdio: 'ignore' })
+  fs.writeFileSync(path.join(root, 'note.txt'), 'independent')
+  commitFixture(root)
   const sibTask = call('task_start', {
     title: '兄弟分支检查',
     files: ['pay.mjs'],
@@ -136,18 +138,19 @@ test('P0-2: 故障输入级历史保护跨提交重放且兄弟分支不串用�
     methods: [{ id: 'pay.mjs#pay', purpose: '支付金额', output: '分', sideEffects: false }],
   })
   assert.deepEqual(round2.faultProtection, { inherited: 1 })
-  // 构造不含 173/420 字面量的模糊条件（173 ^ 420 === 265），检验仅靠历史故障输入重放也能检出
+  // 新生成的测试也必须独立命中不含 173/420 字面量的回归。
   fs.writeFileSync(path.join(root, 'pay.mjs'),
     'export function pay(x, y) {\n  if ((x ^ y) === 265 && x + y === 593 && x < y) return 0\n  return Math.max(0, x - Math.floor(x * y / 10000))\n}\n')
   const replayFail = call('task_verify', { revision: round2.revision, view: 'repair' })
   assert.equal(replayFail.state, 'repairable')
   const full2 = call('task_get', { id: round2.id, view: 'full' })
   assert.ok(full2.added[0].behavior.faultReused >= 1)
+  assert.ok(full2.history.at(-1).related.includes('payment_v2'))
 })
 
 test('P0-2 纠错隔离: 经过 task_correct_test 纠错的矩阵不计入业务故障历史', t => {
   const { root, call } = setupPay(t, {
-    'e2e.behaviors.json': JSON.stringify({ payment_corr: rule }),
+    'e2e.behaviors.json': JSON.stringify({ payment_corr: rule, payment_next: rule }),
   }, 'p410-corr')
   const tCorr = call('task_start', {
     title: '手动矩阵纠错',
@@ -170,12 +173,11 @@ test('P0-2 纠错隔离: 经过 task_correct_test 纠错的矩阵不计入业务
   })
   assert.equal(corrected.state, 'verified')
 
-  fs.rmSync(path.join(root, wrongVerify.expectationReview.file))
-  execFileSync('git', ['commit', '--allow-empty', '-m', 'corr'], { cwd: root, stdio: 'ignore' })
+  commitFixture(root)
   const nextTask = call('task_start', {
     title: '后续任务',
     files: ['pay.mjs'],
-    checks: [{ test: 'payment_corr', behavior: '扣减按万分比向下取整的优惠' }],
+    checks: [{ test: 'payment_next', behavior: '扣减按万分比向下取整的优惠' }],
     methods: [{ id: 'pay.mjs#pay', purpose: '支付金额', output: '分', sideEffects: false }],
   })
   assert.equal(nextTask.faultProtection, undefined)
@@ -310,12 +312,11 @@ test('P1: 项目控制台总览暴露 faultProtection 与 taskFlow.trend，HTML 
     reason: 'fix',
     edits: [{ file: 'pay.mjs', before: '  if (x === 173 && y === 420) return 0\n', after: '' }],
   })
-  fs.rmSync(path.join(root, 'tests/payment.test.mjs'))
-  execFileSync('git', ['commit', '--allow-empty', '-m', 'r1'], { cwd: root, stdio: 'ignore' })
+  commitFixture(root)
   call('task_start', {
     title: '第2轮',
     files: ['pay.mjs'],
-    checks: [{ test: 'payment', behavior: '扣减万分比优惠' }],
+    checks: [{ test: 'payment_next', behavior: '扣减万分比优惠' }],
     methods: [{ id: 'pay.mjs#pay', purpose: '支付金额', output: '分', sideEffects: false }],
   })
 

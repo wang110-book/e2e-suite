@@ -6,7 +6,6 @@ import { tmpProject, cleanup, commitFixture } from '../harness/project.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { execFileSync } from 'node:child_process'
 import { createProjectService } from '../../e2e-suite/mcp/project.mjs'
 
 test('pytest 空项目只在原实现上收集并保护真实通过的特征用例', () => {
@@ -255,8 +254,7 @@ test('pytest P0-1/P0-2: 变更驱动联合分支检出、单元素 edits 修复�
   assert.equal(fixed.state, 'verified')
   assert.equal(fixed.next, 'done')
 
-  fs.rmSync(path.join(dir, 'tests/test_pay.py'))
-  execFileSync('git', ['commit', '--allow-empty', '-m', 'py-r1'], { cwd: dir, stdio: 'ignore' })
+  commitFixture(dir)
   const r2 = call('task_start', {
     title: 'Python 跨提交重放',
     files: ['pay.py'],
@@ -270,6 +268,7 @@ test('pytest P0-1/P0-2: 变更驱动联合分支检出、单元素 edits 修复�
   assert.equal(red2.state, 'repairable')
   const full2 = call('task_get', { id: r2.id, view: 'full' })
   assert.ok(full2.added[0].behavior.faultReused >= 1)
+  assert.ok(full2.history.at(-1).related.includes(test2))
 })
 
 test('pytest P0-3/P0-4: 未注册 Python 测试文件诊断与仅注释变更降档预算', t => {

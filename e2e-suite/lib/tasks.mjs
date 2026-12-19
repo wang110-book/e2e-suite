@@ -249,7 +249,7 @@ function start(root, session, args) {
   const runner = baseline?.runner || initialRun.runner
   const { level, limit, managed } = policy(root, session, baseline || { runner }, !baseline)
   const methodIds=new Set(methods.map(m=>m.id))
-  const faults=baseline ? inheritedFaults(root,baseline,before.head).filter(f=>methodIds.has(f.method)).slice(0,32) : []
+  const faults=baseline && methodIds.size ? inheritedFaults(root,baseline,before.head,{methodIds}).slice(0,32) : []
   const task = { id, title, owner: sessionKey(session), baselineId: baseline?.id ?? null, beforeRun: initialRun.runId,
     ...(managed ? {managed:true} : {}),
     ...(baseline ? {} : { bootstrap: { status: 'unprotected', levelCeiling: level, source: before } }),
@@ -494,7 +494,7 @@ function verify(root, session, task, {edit, correction, requestHash, stopKey, br
       if (added.behavior && valid && !conflicts.includes(added.test) && !missingMethods.some(m=>m.id===added.method)) added.behaviorRun=result.runId
     }
   }
-  const faultEvidence = valid && !missing.length && related.length && result.failureOutput
+  const faultEvidence = valid && result.policy?.strict && !missing.length && related.length && result.failureOutput
     ? extractFaultEvidence(task.runner, result.failureOutput, related, task) : []
   if (faultEvidence.length) {
     task.observedFaults ??= []
@@ -553,10 +553,11 @@ function verify(root, session, task, {edit, correction, requestHash, stopKey, br
   } else task.reason = 'incomplete'
   if (task.state==='verified' || task.state==='completed-with-history') {
     try {
-      stageCoverage(root,task,afterAssets,passed,result.runId)
-      if (task.observedFaults?.length && task.baselineId) {
+      const staged=stageCoverage(root,task,afterAssets,passed,result.runId)
+      if (task.state==='verified' && result.policy?.strict && task.observedFaults?.length && task.baselineId) {
         const corrected=new Set(task.history.map(h=>h.correction?.file).filter(Boolean))
-        const verifiedFaults=task.observedFaults.filter(f=>passed.has(f.test) && (!f.file || !corrected.has(f.file)))
+        const verifiedFaults=task.observedFaults.filter(f=>passed.has(f.test) && !corrected.has(f.file) && staged?.has(f.file))
+          .map(f=>({...f,blobs:staged.get(f.file)}))
         if (verifiedFaults.length) recordFaultInputs(root,task.baselineId,task.commit,verifiedFaults,result.runId)
       }
     }
@@ -566,7 +567,9 @@ function verify(root, session, task, {edit, correction, requestHash, stopKey, br
     }
   }
   const prevHistory = task.history.at(-2)
-  if (prevHistory && task.state !== 'verified' && prevHistory.decision === entry.decision &&
+  if (prevHistory && related.length && prevHistory.sourceDigest === entry.sourceDigest &&
+      prevHistory.decision === entry.decision && JSON.stringify(prevHistory.unrelated) === JSON.stringify(unrelated) &&
+      JSON.stringify(prevHistory.faultEvidence) === JSON.stringify(entry.faultEvidence) &&
       prevHistory.reason === entry.reason && prevHistory.assessment?.requirements === entry.assessment?.requirements &&
       JSON.stringify(prevHistory.related) === JSON.stringify(related) &&
       JSON.stringify(prevHistory.missing) === JSON.stringify(missing)) {
@@ -588,8 +591,8 @@ function mergeRisk(list) {
   return { tier, isMoneyOrStock }
 }
 
-function methodFaults(task, methodId) {
-  return (task.inheritedFaults || []).filter(f => f.method === methodId).map(f => f.args)
+function methodFaults(task, entry, via) {
+  return (task.inheritedFaults || []).filter(f => f.method === entry.id && f.entry === (via ?? entry.file)).map(f => f.args)
 }
 
 function applyPlans(root,task,config) {
@@ -610,13 +613,14 @@ function applyPlans(root,task,config) {
     }
     const rule=task.rules[primary]
     const asyncCall=entries.some(e=>/\basync\b/.test(fs.readFileSync(localFile(root,e.file),'utf8').split('\n')[e.definition.line-1]))
-    const faultInputs=entries.flatMap(e=>methodFaults(task,e.id))
+    const routes=entries.map(e=>task.runner==='node-test'?publicEntry(root,task.files,assets,e):undefined)
+    const faultInputs=entries.flatMap((e,i)=>methodFaults(task,e,routes[i]))
     const diffs=entries.map((e,i)=>diffInputsForMethod(root,task,e,rule,64,task.checks.find(c=>c.test===group[i].test)?.behavior))
-    const diffInputs=diffs.flatMap(d=>d.inputs)
+    const diffInputs=[]
+    for (let i=0;i<64;i++) for (const d of diffs) if (d.inputs[i]) diffInputs.push(d.inputs[i])
     const risk={...mergeRisk(diffs.map(d=>d.risk)),hasHistoryFaults:faultInputs.length>0}
     const sampling=samplingPlan(config.budgetMs/task.testPlan.length,asyncCall,rule.perCallUs,risk)
-    const byMethod=entries.map(e=>historyInputs(root,task,assets,e,
-      task.runner==='node-test'?publicEntry(root,task.files,assets,e):undefined,rule,sampling.limit))
+    const byMethod=entries.map((e,i)=>historyInputs(root,task,assets,e,routes[i],rule,sampling.limit))
     const history=new Map()
     for (let i=0;i<8;i++) for (const rows of byMethod) if (rows[i]) history.set(JSON.stringify(rows[i]),rows[i])
     const batch={...combinations(rule,sampling.limit,sampling.sampleLimit,[...history.values()].slice(0,8),{diffInputs,faultInputs}),sampling,primary}
@@ -631,17 +635,16 @@ function applyPlans(root,task,config) {
     if (entry.inputs.split(',').length!==(rule?.domains.length??1) || !entry.inputs.trim()) continue
     const asynchronous=/\basync\b/.test(fs.readFileSync(localFile(root,entry.file),'utf8').split('\n')[entry.definition.line-1])
     let generated=shared.get(plan.test)
+    const via=task.runner==='node-test' && task.files.length>1 ? publicEntry(root,task.files,assets,entry) : undefined
     if (!generated && rule) {
-      const faultInputs=methodFaults(task,entry.id)
+      const faultInputs=methodFaults(task,entry,via)
       const checkBehavior=task.checks.find(c=>c.test===plan.test)?.behavior || ''
       const {inputs:diffInputs,risk:rawRisk}=diffInputsForMethod(root,task,entry,rule,64,checkBehavior)
       const risk={...rawRisk,hasHistoryFaults:faultInputs.length>0}
       const sampling=samplingPlan(config.budgetMs/task.testPlan.length,asynchronous,rule?.perCallUs,risk)
-      const via=task.runner==='node-test' && task.files.length>1 ? publicEntry(root,task.files,assets,entry) : undefined
       const history=historyInputs(root,task,assets,entry,via,rule,sampling.limit)
       generated={...combinations(rule,sampling.limit,sampling.sampleLimit,history,{diffInputs,faultInputs}),sampling}
     }
-    const via=task.runner==='node-test' && task.files.length>1 ? publicEntry(root,task.files,assets,entry) : undefined
     const matrix=generated ? {examples:generated.examples} : {auto:true}
     backfill(root,task,{...rec,method:plan.method,matrix,via},assets,config,generated,true)
     // 最后一个文件由紧接着的完整验收重新枚举和检查。
@@ -716,7 +719,7 @@ function backfill(root, task, args, assets, config, generated, integrated=false)
   task.pendingTest = { file: args.file, method: args.method, test: args.test, digest: hash(content),
     ...(generated?.primary?{matrixDigest:hash(JSON.stringify(generated.examples)),sharedRule:generated.primary}:{}),
     origin:generated || (integrated && !args.manualMatrix) ? 'plan' : integrated ? 'combined' : 'explicit',
-    ...(matrix ? {behavior:matrix.summary,via:args.via} : {}) }
+    ...(matrix ? {behavior:matrix.summary,via:args.via,taggedInputs:true} : {}) }
   save(root, task)
   fs.mkdirSync(path.dirname(target), { recursive: true })
   fs.writeFileSync(localFile(root, args.file, true), content, { flag: 'wx' })
@@ -979,10 +982,6 @@ export function implicitTask(name,args) {
   if (name==='task_get') return args.id===undefined
   if (name==='task_verify') return args.id===undefined && args.requestId===undefined && args.reuseRunId===undefined
   return false
-}
-
-export function implicitVerification(name,args) {
-  return implicitTask(name,args)
 }
 
 export function callTask(root, session, name, args, stopKey) {
