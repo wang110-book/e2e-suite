@@ -12,6 +12,7 @@ import { clearAssetCache } from '../lib/task-assets.mjs'
 import { compactOverview, compactRun, compactTask, conditional } from '../lib/compact.mjs'
 import { reportDefect, proposeCandidate, verifyCandidate, applyCandidate, revertAsset, l5Summary } from '../lib/l5-assets.mjs'
 import { gateModelConfig, configureGateModel, testGateModelConnection, analyzeWithGateModel } from '../lib/gate-model.mjs'
+import { detectHost } from '../lib/host-compat.mjs'
 import { capabilities, settingsFor, changeSettings, fields, hostSession, listRuns, runDetail,
   protectionFor, qualitySummary, reviewRun } from '../lib/project-store.mjs'
 
@@ -284,6 +285,7 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
     const old = !config.changes.project.length && legacy(root, 'preview.json')
     return { project, ...config, change, runs, sessionAvailable: !!session, quality: qualitySummary(window), taskFlow: taskFlow(root),
       l5: l5Summary(root), gateModel: gateModelConfig(root),
+      host: detectHost(process.env, { surface: 'mcp-stdio', session }),
       protection, background: background.get(root) || null, task: recentTask(root, session),
       autoRepair: old?.autoRepair ?? config.values.autoRepair,
       lastRun: runs.items[0] || legacy(root, 'last-run.json'),

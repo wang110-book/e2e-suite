@@ -267,6 +267,24 @@ function testCount(out) {
   const matches = [...out.matchAll(/(?:^|[^\w])(\d+)\s+failed\b/gi)]
   return matches.length ? +matches.at(-1)[1] : null
 }
+function vitestFailCount(out) {
+  const line = out.split(/\r?\n/).findLast(l => /^\s*Tests\s{2,}.*\d+/.test(l))
+  const m = line && line.match(/(\d+)\s+failed\b/i)
+  return m ? Number(m[1]) : testCount(out)
+}
+function jestFailCount(out) {
+  const line = out.split(/\r?\n/).findLast(l => /^\s*Tests:\s+/.test(l))
+  const m = line && line.match(/(\d+)\s+failed\b/i)
+  return m ? Number(m[1]) : testCount(out)
+}
+function goFailCount(out) {
+  const count = (out.match(/^---\s+FAIL:\s+\S+/gm) || []).length
+  return count > 0 ? count : null
+}
+function dotnetFailCount(out) {
+  const m = out.match(/Failed:\s*(\d+)/i) || out.match(/失败:\s*(\d+)/)
+  return m ? Number(m[1]) : testCount(out)
+}
 
 export function detect(projectRoot, { allowEmpty = false } = {}) {
   const p = (f) => path.join(projectRoot, f)
@@ -300,7 +318,7 @@ export function detect(projectRoot, { allowEmpty = false } = {}) {
         test: native ? {cmd:process.execPath,args:['--test']} :
           { cmd: pm, args: pm === 'npm' ? ['test', '--silent'] : ['run', 'test'] },
         parse: (o) => parser(stripAnsi(o)),
-        failCount: runner === 'node-test' ? nodeFailCount : testCount,
+        failCount: runner === 'node-test' ? nodeFailCount : runner === 'vitest' ? vitestFailCount : runner === 'jest' ? jestFailCount : testCount,
       }
     }
   }
@@ -319,10 +337,13 @@ export function detect(projectRoot, { allowEmpty = false } = {}) {
     parse: (o) => parseCargo(stripAnsi(o)), failCount: testCount }
   if (has('go.mod')) return { runner: 'gotest', test: { cmd: 'go', args: ['test', './...'] },
     select: selectGo(projectRoot),
-    parse: (o) => parseGo(stripAnsi(o)), failCount: testCount }
+    parse: (o) => parseGo(stripAnsi(o)), failCount: goFailCount }
   const sln = lsSafe(projectRoot).find(f => f.endsWith('.sln'))
   if (sln) return { runner: 'dotnet', test: { cmd: 'dotnet', args: ['test', sln, '--nologo', '-v', 'q'] },
-    parse: (o) => parseDotnet(stripAnsi(o)), failCount: testCount }
+    parse: (o) => parseDotnet(stripAnsi(o)), failCount: dotnetFailCount }
+  const csproj = lsSafe(projectRoot).find(f => f.endsWith('.csproj') && /Microsoft\.NET\.Test\.Sdk|xunit|nunit|MSTest/i.test(read(f)))
+  if (csproj) return { runner: 'dotnet', test: { cmd: 'dotnet', args: ['test', csproj, '--nologo', '-v', 'q'] },
+    parse: (o) => parseDotnet(stripAnsi(o)), failCount: dotnetFailCount }
   if (has('CMakeLists.txt') && has('build') && /add_executable\(\s*unit_tests/.test(read('CMakeLists.txt'))) {
     let cmakeBin = 'cmake'
     try {
@@ -530,7 +551,7 @@ function dirtyPaths(root, st, context) {
 }
 
 function expectedTests(root, files, runner) {
-  if (!['node-test', 'pytest'].includes(runner)) return []
+  if (!['node-test', 'pytest', 'vitest', 'jest'].includes(runner)) return []
   return files.filter(f => {
     const name = path.basename(f)
     if (!(runner === 'pytest' ? name.endsWith('.py') : /\.[cm]?[jt]sx?$/i.test(name))) return false
@@ -704,8 +725,8 @@ function evaluateGate(projectRoot, context) {
     if (!context.commit || cleanRevision(projectRoot, st) !== context.commit) {
       return R('unevaluated', 'clean-revision-required', { messages: ['需要干净的 Git 提交且无待检查改动，未建立修改前基线。'] })
     }
-    if (!['node-test', 'pytest'].includes(plan?.runner)) return R('unevaluated', 'unsupported-protection',
-      { messages: ['当前仅支持有用例证据的 Node 和 pytest 修改前基线。'] })
+    if (!['node-test', 'pytest', 'vitest', 'jest'].includes(plan?.runner)) return R('unevaluated', 'unsupported-protection',
+      { messages: ['当前支持有用例证据的 Node、pytest、Vitest 与 Jest 修改前基线。'] })
   }
   if (protection && !hasAncestor(projectRoot, protection.commit, context.commit)) return R('unevaluated', 'unrelated-baseline',
     { messages: ['无法确认保护基线属于当前提交的历史，请核对分支和 Git 历史。'] })

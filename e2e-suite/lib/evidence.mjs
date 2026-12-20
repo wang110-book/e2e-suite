@@ -61,6 +61,40 @@ export function passedNames(runner, output) {
   if (runner === 'pytest') {
     return new Set([...out.matchAll(/^(\S+::.+?)\s+PASSED(?:\s|$)/gm)].map(m => m[1]))
   }
+  if (runner === 'gotest') {
+    return new Set([...out.matchAll(/^---\s+PASS:\s+(\S+)/gm)].map(m => m[1]))
+  }
+  if (runner === 'dotnet') {
+    return new Set([...out.matchAll(/^\s*Passed\s+(\S+)/gm)].map(m => m[1]))
+  }
+  if (runner === 'vitest') {
+    const passed = []
+    let currentFile = null
+    for (const line of out.split(/\r?\n/)) {
+      const header = line.match(/^\s*[✓✔√❯×✕]\s+(\S+\.(?:test|spec)\.[cm]?[jt]sx?)\s*\(\d+[^)]*\)/i)
+      if (header) { currentFile = normPath(header[1]); continue }
+      if (/^\s*(?:Test Files|Tests|Start at|Duration)\s{2,}/i.test(line)) { currentFile = null; continue }
+      const m = line.match(/^\s*[✓✔√]\s+(.+?)\s*$/)
+      if (!m) continue
+      const body = m[1].trim()
+      if (/\.(?:test|spec)\.[cm]?[jt]sx?\s*\(\d+[^)]*\)/i.test(body)) continue
+      const name = body.replace(/\s+\d+(?:\.\d+)?\s*(?:ms|s)$/i, '').replace(/\s*\(\d+(?:\.\d+)?\s*(?:ms|s|m|h)\)$/i, '').trim()
+      if (name && !/\s+#\s*(?:TODO|SKIP)\b/i.test(name)) {
+        passed.push(currentFile ? `${currentFile} > ${name}` : name)
+      }
+    }
+    return new Set(passed)
+  }
+  if (runner === 'jest') {
+    const passed = []
+    for (const line of out.split(/\r?\n/)) {
+      const m = line.match(/^\s*[✓✔√]\s+(.+?)\s*$/)
+      if (!m) continue
+      const name = m[1].replace(/\s*\(\d+(?:\.\d+)?\s*(?:ms|s|m|h)\)$/i, '').trim()
+      if (name) passed.push(name)
+    }
+    return new Set(passed)
+  }
   if (runner !== 'node-test') return new Set()
   const passed = []
   for (const line of out.split(/\r?\n/)) {
@@ -73,6 +107,10 @@ export function passedNames(runner, output) {
 
 export function nodeFailCount(out) {
   return sum(clean(out), /^(?:#|ℹ)\s+fail\s+(\d+)\s*$/gm)
+}
+
+function normPath(file) {
+  return file.replace(/\\/g, '/').replace(/^\.\//, '')
 }
 
 // “发现文件”和“执行用例”是两种证据。探针不支持的模式不能据此宣称文件已覆盖。
@@ -98,11 +136,62 @@ export function checkEvidence(root, runner, result, output, expected) {
     }
     const seen = new Set(out.split(/\r?\n/).filter(l => l.includes('::')).map(l => l.split('::')[0].replaceAll('\\', '/')))
     missing = expected.filter(f => !seen.has(f))
+  } else if (runner === 'vitest') {
+    const line = out.split(/\r?\n/).findLast(l => /^\s*Tests\s{2,}.*\d+/.test(l))
+    if (line) {
+      const paren = line.match(/\((\d+)\)\s*$/)
+      total = paren ? Number(paren[1]) : sum(line, /(\d+)\s+(?:passed|failed|skipped|todo)\b/gi)
+      skipped = sum(line, /(\d+)\s+(?:skipped|todo)\b/gi) || 0
+    } else if (/no test files found/i.test(out)) {
+      total = 0
+    }
+    const seen = new Set()
+    for (const m of out.matchAll(/(?:[✓✔√❯×✕]|FAIL|PASS)\s+(\S+\.(?:test|spec)\.[cm]?[jt]sx?)(?=\s|$|>|\()/g)) {
+      seen.add(normPath(m[1]))
+    }
+    missing = expected.filter(f => !seen.has(normPath(f)))
+  } else if (runner === 'jest') {
+    const line = out.split(/\r?\n/).findLast(l => /^\s*Tests:\s+/.test(l))
+    if (line) {
+      const t = line.match(/(\d+)\s+total\b/i)
+      total = t ? Number(t[1]) : sum(line, /(\d+)\s+(?:passed|failed|skipped|todo|pending)\b/gi)
+      skipped = sum(line, /(\d+)\s+(?:skipped|todo|pending)\b/gi) || 0
+    } else if (/no tests found/i.test(out)) {
+      total = 0
+    }
+    const seen = new Set()
+    for (const m of out.matchAll(/^\s*(?:PASS|FAIL)\s+(\S+\.(?:test|spec)\.[cm]?[jt]sx?)(?=\s|$)/gm)) {
+      seen.add(normPath(m[1]))
+    }
+    missing = expected.filter(f => !seen.has(normPath(f)))
+  } else if (runner === 'gotest') {
+    const passCount = (out.match(/^---\s+PASS:\s+/gm) || []).length
+    const failCount = (out.match(/^---\s+FAIL:\s+/gm) || []).length
+    const skipCount = (out.match(/^---\s+SKIP:\s+/gm) || []).length
+    if (passCount + failCount + skipCount > 0) {
+      total = passCount + failCount + skipCount
+      skipped = skipCount
+    } else {
+      const okPkgs = (out.match(/^ok\s+\S+/gm) || []).length
+      const failPkgs = (out.match(/^FAIL\s+\S+/gm) || []).length
+      if (okPkgs + failPkgs > 0) total = okPkgs + failPkgs
+      else if (/\[no test files\]|no packages to test/i.test(out)) total = 0
+    }
+  } else if (runner === 'dotnet') {
+    const en = out.match(/Failed:\s*(\d+),\s*Passed:\s*(\d+),\s*Skipped:\s*(\d+),\s*Total:\s*(\d+)/i)
+    const zh = out.match(/失败:\s*(\d+)[,，]\s*通过:\s*(\d+)[,，]\s*已跳过:\s*(\d+)[,，]\s*总计:\s*(\d+)/)
+    const m = en || zh
+    if (m) {
+      total = Number(m[4])
+      skipped = Number(m[3])
+    } else if (/no test is available|Total:\s*0\b|总计:\s*0\b/i.test(out)) {
+      total = 0
+    }
   } else if (/\b(?:no tests (?:found|ran)|0 tests?, 0 assertions)\b/i.test(out)) total = 0
   const evidence = { total, skipped, missing }
   if (total === 0 || (total !== null && total <= skipped)) return { evidence, issue: 'no-tests-executed' }
   if (missing.length) return { evidence, issue: 'tests-not-discovered' }
-  if (total === null && result.status === 0 && ['node-test', 'pytest'].includes(runner)) {
+  if (total === null && result.status === 0 && ['node-test', 'pytest', 'vitest', 'jest'].includes(runner)) {
     return { evidence, issue: 'missing-test-summary' }
   }
   return { evidence }

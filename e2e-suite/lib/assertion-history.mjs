@@ -177,7 +177,12 @@ export function fingerprint(file,raw,names,gitBacked=false) {
 }
 
 export function baselineAssertions(root,passed,paths) {
-  const names=new Set(passed)
+  const names=new Set()
+  for (const name of passed) {
+    names.add(name)
+    const sep = typeof name === 'string' ? name.lastIndexOf(' > ') : -1
+    if (sep >= 0) names.add(name.slice(sep + 3).trim())
+  }
   if(!names.size) return []
   const items=[]
   const files=paths ?? git(root,'ls-files','-z','--','.').split('\0').filter(isAssertionTest)

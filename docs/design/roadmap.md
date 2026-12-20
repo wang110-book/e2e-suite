@@ -192,6 +192,8 @@ P2 按[连续交付与保护研究](phase-4-2-p2.md)执行。三组同题逐轮�
 
 对每次支持声明，保留客户端及版本、宿主环境、入口位置、项目绑定、设置回读、记录隔离、降级结果。不同宿主共用业务逻辑，必要时分别打包。桌面、本地、远程、网页和命令行分别验收；某一个环境通过不代表整条产品线都支持。
 
+按[阶段 6 设计](phase-6.md)（分支 `phase-6-multi-runner-host-coverage`）已补齐 Vitest / Jest / Go / dotnet（含独立 `.csproj`）运行器执行证据、Vitest / Jest 修改前基线与 L5 隔离重放、`gate-cli.mjs doctor` 与 `host-compat.mjs` 兼容矩阵；VS Code Copilot、Codex App、Remote/Web/Mobile 及 Rhino 桌面宿主运行时仍明确标记为未验证外部环境，待实机验收。
+
 ## 后期可选扩展
 
 独立 API 模型总结、会话与独立模型混合总结、外部记忆服务对接均暂缓，未安排版本。本期不开发模型设置页面、凭据管理、总结队列或按次计费控制。普通测试的后台执行仍按测试预算规划。
