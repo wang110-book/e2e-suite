@@ -2,7 +2,9 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {git,hash,isTest,localFile} from './task-assets.mjs'
 
-const tsTestFile = /\.(?:[jt]sx|ts)$/
+const tsTestFile = /\.(?:[cm]?ts|[jt]sx)$/
+const isAssertionTest = file =>
+  isTest(file) || /(?:^|\/)(?:test\.[cm]?[jt]sx?|[^/]+\.(?:test|spec)\.[cm]?[jt]sx?)$/.test(file)
 function readAssertionFile(root, file) {
   if (!tsTestFile.test(file)) return fs.readFileSync(localFile(root, file))
   if (typeof file !== 'string' || /[\\:\0\r\n]/.test(file) ||
@@ -178,7 +180,7 @@ export function baselineAssertions(root,passed,paths) {
   const names=new Set(passed)
   if(!names.size) return []
   const items=[]
-  const files=paths ?? git(root,'ls-files','-z','--','.').split('\0').filter(isTest)
+  const files=paths ?? git(root,'ls-files','-z','--','.').split('\0').filter(isAssertionTest)
   for(const file of files){
     let raw
     try { raw=readAssertionFile(root,file) }

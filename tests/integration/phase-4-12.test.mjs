@@ -96,8 +96,10 @@ test('TS/Vitest 风格 expect 断言文件可独立登记基线并检出篡改',
   const content = "import { test, expect } from 'vitest'\ntest('ts_price', () => {\n  expect(2 + 3).toBe(5)\n})\n"
   const root = tmpProject({ [file]: content })
   t.after(() => cleanup(root))
-  const records = baselineAssertions(root, ['ts_price'], [file])
+  commitFixture(root)
+  const records = baselineAssertions(root, ['ts_price'])
   assert.equal(records.length, 1)
+  assert.equal(records[0].file, file)
   fs.writeFileSync(path.join(root, file), content.replace('.toBe(5)', '.toBeDefined()'))
   assert.deepEqual(changedAssertions(root, records), ['ts_price'])
 })
