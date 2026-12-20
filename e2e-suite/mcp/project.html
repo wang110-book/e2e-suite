@@ -1,0 +1,797 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>项目测试</title>
+<style>
+  :root { color-scheme:light dark; font:14px/1.5 Inter,system-ui,"Microsoft YaHei",sans-serif;
+    --line:light-dark(#dce1e6,#394248); --muted:light-dark(#576675,#acb6c2);
+    --accent:light-dark(#006e60,#6ce0c7); --soft:light-dark(#ecf6f3,#18352f);
+    --paper:light-dark(#fff,#1c2024); --ink:light-dark(#182533,#f2f5f7); color:var(--ink); background:var(--paper) }
+  * { box-sizing:border-box }
+  body { margin:0; padding:16px; overflow-wrap:anywhere }
+  main { max-width:680px; margin:auto }
+  h1,h2,p { margin:0 }
+  h1 { font-size:20px; letter-spacing:-.02em }
+  h2 { font-size:15px; margin:18px 0 8px }
+  button,select,input { border:1px solid var(--line); border-radius:8px; padding:8px 10px;
+    background:var(--paper); color:inherit; font:inherit; max-width:100% }
+  button,select { cursor:pointer }
+  button:hover:enabled { border-color:var(--accent) }
+  button:disabled { opacity:.52; cursor:default }
+  :focus-visible { outline:2px solid var(--accent); outline-offset:2px }
+  .row { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px }
+  .muted,small { font-size:12px; color:var(--muted) }
+  #path { margin:6px 0 12px }
+  #message { font-size:13px; margin:8px 0; color:var(--accent) }
+  #message.error,.failed { color:light-dark(#ac3323,#ff9d91) }
+  nav { display:flex; gap:16px; border-bottom:1px solid var(--line); margin-bottom:16px }
+  nav button { padding:9px 0; border:0; border-bottom:2px solid transparent; border-radius:0 }
+  nav button[aria-pressed=true] { font-weight:650; border-color:var(--accent); color:var(--accent) }
+  .primary { background:var(--accent); color:var(--paper); border-color:var(--accent); font-weight:600 }
+  article { padding:15px; background:var(--soft); border-radius:12px; margin:12px 0 }
+  #result { margin:6px 0; font-weight:650; font-size:18px }
+  .field,.record { padding:12px 0; border-bottom:1px solid var(--line) }
+  .record { width:100%; text-align:left; border-radius:0; border-width:0 0 1px }
+  .field select,.field input { width:48%; min-width:128px }
+  .field small { display:block }
+  .actions { margin:14px 0 }
+  #projects { width:100% }
+  #detail { scroll-margin-top:10px }
+  #detail:focus { outline:none }
+  .stat { padding:8px 0; border-bottom:1px solid var(--line); font-size:13px }
+  .record small { display:block; margin-top:4px }
+  .record:hover { color:var(--accent) }
+  #limits,#hint { margin-top:8px }
+  #message:empty { display:none }
+  #settings .row { gap:6px }
+  #range input { width:100%; margin:4px 0 8px }
+  details { margin:10px 0 }
+  [hidden] { display:none!important }
+</style>
+<main>
+  <header class="row"><h1 id="title">项目测试</h1><button id="refresh" disabled>刷新</button></header>
+  <p id="path" class="muted"></p>
+  <p id="message" role="status">正在连接项目服务…</p>
+  <select id="projects" hidden aria-label="切换工作区"></select>
+  <div id="console" hidden>
+    <nav><button data-tab="overview">总览</button><button data-tab="task">任务</button><button data-tab="settings">设置</button><button data-tab="history">运行记录</button></nav>
+    <section id="task" hidden>
+      <div id="taskInfo"></div>
+      <details><summary>开发流畅度 · 最近 100 次任务操作</summary><div id="taskFlow"></div></details>
+      <button id="characterize" hidden>在原实现上验证特征测试</button>
+      <button id="verifyTask" class="primary" hidden>完整复验任务</button>
+      <details><summary>查找测试和共享方法</summary>
+        <div class="actions row"><input id="assetQuery" aria-label="搜索方法或用例" placeholder="方法、用例或文件名"><button id="searchAssets">查找</button></div>
+        <div id="assets"></div>
+      </details>
+    </section>
+    <section id="overview">
+      <article><small>最近运行</small><p id="result"></p><p class="muted" id="details"></p></article>
+      <p id="pending" role="status"></p>
+      <button id="resume" hidden>后台完整复验当前代码</button>
+      <div class="row"><h2>当前策略</h2><button id="configure">调整设置</button></div>
+      <p id="summary"></p>
+      <p id="limits" class="muted"></p>
+      <p id="hostInfo" class="muted"></p>
+      <div class="actions row"><button class="primary" id="run">立即完整验证</button><button id="custom">只用一次</button></div>
+      <h2>修改前保护</h2>
+      <p id="protection"></p>
+      <details id="prepareOptions">
+        <summary>准备基线</summary>
+        <p class="muted">请在修改前使用。将对干净的 Git 提交运行完整的 Node 或 pytest 测试。</p>
+        <div class="actions row"><input id="requirement" maxlength="500" placeholder="要保护的行为（可选）" aria-label="要保护的行为">
+          <button id="prepare">运行并建立基线</button></div>
+      </details>
+      <details><summary>质量指标 · 最近 50 次运行</summary><div id="quality"></div></details>
+      <details><summary>L5 资产与缺陷闭环</summary><div id="l5Assets"></div></details>
+    </section>
+    <section id="settings" hidden>
+      <div class="row"><label for="scope">应用范围</label><select id="scope">
+        <option value="project">本机当前项目</option><option value="session">仅本次会话</option>
+        <option value="once">只用一次</option><option value="global">个人全局默认</option>
+      </select></div>
+      <p class="muted" id="hint"></p>
+      <div id="fields"></div>
+      <p id="preview" class="muted" aria-live="polite"></p>
+      <div class="actions row"><button id="reset">恢复继承</button><button class="primary" id="save">保存设置</button></div>
+      <div id="changes"></div>
+      <details><summary>独立门禁模型（可选）</summary><div id="gateModelPanel"></div></details>
+    </section>
+    <section id="history" hidden>
+      <div class="row"><select id="filter" aria-label="筛选判定"><option value="">全部判定</option><option value="block">已拦截</option><option value="unevaluated">无法评估</option><option value="pass">放行</option></select>
+      <label id="sessionFilter"><input type="checkbox" id="sessionOnly"> 仅本次会话</label></div>
+      <details id="range">
+        <summary>按日期和模块筛选</summary>
+        <label>运行日期<input type="date" id="day"></label>
+        <label>模块相对路径<input id="module" placeholder="全部模块"></label>
+        <button id="applyFilter">应用筛选</button>
+      </details>
+      <div id="records"></div><button id="more" hidden>加载更多</button>
+      <div id="detail" tabindex="-1"></div>
+    </section>
+  </div>
+</main>
+<script>
+  const $ = id => document.getElementById(id)
+  const requests = new Map()
+  let sequence = 0, current, ready = false, busy = false
+  function send(message) {
+    window.parent.postMessage({ jsonrpc: '2.0', ...message }, '*')
+  }
+  function rpc(method, params) {
+    return new Promise((resolve, reject) => {
+      const id = ++sequence
+      // 工具调用可能需要在会话里手动确认，宿主握手仍使用短超时。
+      const needsApproval = method === 'tools/call'
+      if (needsApproval) $('message').textContent = '正在等待项目服务，请留意会话中的权限提示。'
+      const timer = setTimeout(() => {
+        requests.delete(id)
+        reject(Error(needsApproval ? '等待超时，请刷新核对当前项目设置。' : '连接超时，请重新打开面板。'))
+      }, ['project_run','baseline_prepare','task_verify','task_characterize'].includes(params.name) ? 1200000 : needsApproval ? 120000 : 7000)
+      requests.set(id, response => {
+        clearTimeout(timer)
+        if (response.error) reject(Error(response.error.message))
+        else resolve(response.result)
+      })
+      send({ id, method, params })
+    })
+  }
+  window.addEventListener('message', event => {
+    if (event.source !== window.parent || event.data?.jsonrpc !== '2.0') return
+    const m = event.data
+    if ('result' in m || 'error' in m) {
+      const resolve = requests.get(m.id)
+      requests.delete(m.id)
+      resolve?.(m)
+    } else if (m.method === 'ping' || m.method === 'ui/resource-teardown') {
+      if (m.id !== undefined) send({ id: m.id, result: {} })
+    }
+  })
+  async function tool(name, args = {}) {
+    if (['project_overview','task_assets','project_run'].includes(name)) args = {...args,view:'full'}
+    const r = await rpc('tools/call', { name, arguments: args })
+    if (r.isError) throw Error(r.content?.[0]?.text || '工具调用失败')
+    return r.structuredContent || JSON.parse(r.content[0].text)
+  }
+
+  const scopes = { defaults:'内置默认', global:'个人默认', shared:'项目共享', project:'本机项目', session:'本次会话', once:'单次' }
+  const profiles = { light:'轻量', balanced:'均衡', strict:'严格' }
+  const modes = { assisted:'辅助', automatic:'自动', autonomous:'自主' }
+  const decisions = { pass:'放行', block:'已拦截', unevaluated:'无法评估' }
+  const results = { passed:'测试通过', failed:'测试有失败', flaky:'复验恢复', unknown:'结果未知', 'not-run':'未运行' }
+  const fields = {
+    level:['自主等级', ['关闭','建议','自动测试','主动补测','自主修复','持续进化'].map((v,i)=>'L'+i+' · '+v)],
+    mode:['运行模式', modes], profile:['检查强度', profiles],
+    deliveryMode:['交付策略',{standard:'标准',adaptive:'自适应 · 收工时检查独立补测'}],
+    testScope:['收工检查范围', {affected:'受影响范围优先',full:'完整入口'}],
+    taskRepair:['任务内修复', {true:'开启', false:'关闭'}],
+    repairLimit:['每个任务最多修复', Array.from({length:11},(_,i)=>i+' 次')],
+    foregroundBudgetMs:['前台预算（秒）'], namespaceWarnings:['命名提醒', { true:'开启', false:'关闭' }],
+  }
+  let next, draftId, selectedTab = 'overview'
+  function operationId() {
+    return crypto.getRandomValues(new Uint32Array(4)).join('-')
+  }
+  function el(tag, text) {
+    const node = document.createElement(tag)
+    if (text !== undefined) node.textContent = text
+    return node
+  }
+  function tab(name) {
+    selectedTab = name
+    for (const button of document.querySelectorAll('[data-tab]')) {
+      const active = button.dataset.tab === name
+      button.setAttribute('aria-pressed', String(active))
+      $(button.dataset.tab).hidden = !active
+    }
+  }
+  function notify(text, error=false) {
+    $('message').textContent = text
+    $('message').classList.toggle('error', error)
+  }
+  function when(at) { return new Date(at).toLocaleString('zh-CN',{hour12:false}) }
+  function valueText(key,value) {
+    if (value === undefined) return '继承'
+    if (key === 'foregroundBudgetMs') return (value/1000)+' 秒'
+    return fields[key]?.[1]?.[value] ?? (value ? '开启' : '关闭')
+  }
+  function stat(title,text) {
+    const line = el('div')
+    line.className = 'row stat'
+    line.append(el('span',title),el('span',text))
+    return line
+  }
+  const reasons = {
+    'baseline-required':'请先在改动前建立 Node 保护基线', 'no-current-delta':'没有待交付改动',
+    'docs-only':'只有文档变化，没有可验收的代码改动',
+    'missing-revision':'无法确认 Git 提交', 'historical-evidence':'有历史失败或跳过，需完整任务验收',
+    'new-test-required':'缺少直接覆盖本轮实现的独立测试', 'new-test-unverified':'未确认新增用例全部通过',
+    'frozen-test':'受保护测试发生变化', 'missing-call-evidence':'未取得新增测试的实际调用证据',
+    'complex-scope':'改动范围需要完整任务验收', 'sensitive-change':'敏感或未知改动，需要完整任务验收',
+    'unknown-dependency':'依赖关系不明确', 'shared-dependency':'涉及共享依赖',
+    'ambiguous-method':'无法唯一识别方法', 'ambiguous-new-test':'新增用例名称重复',
+    'inventory-unavailable':'无法核对项目文件', 'shared-config':'配置发生变化', 'shared-code':'公共代码变化',
+    'baseline-unknown':'缺少修改前证据', 'prepared-failures':'已记录修改前失败', 'coverage-reduced':'受保护用例减少', 'assertion-review':'旧测试断言有变化，待复核',
+    'runner-changed':'测试入口已变化', 'clean-revision-required':'需要干净的 Git 提交', 'already-prepared':'已有基线',
+    'unrelated-baseline':'无法确认基线所属分支', 'incomplete-case-evidence':'用例标识不完整或重复',
+    'ambiguous-test-identity':'无法唯一识别用例', 'retry-pending':'待复验',
+    'unsupported-protection':'不支持采集基线', 'workspace-changed':'采集期间项目有改动',
+    'green':'通过', 'subset-green':'选中用例通过', 'baseline-created':'首次登记失败',
+    'known-failures':'已有失败', 'no-test-stack':'未检测到测试入口',
+    'test-timeout':'超过测试预算', 'strict-failures':'严格检查失败',
+    'tests-not-discovered':'缺少文件执行证据', 'no-tests-executed':'无用例执行',
+    'new-failures':'新增失败', 'regression-after-green':'出现回归'
+  }
+  function outcome(r) { return decisions[r.decision] + ' · ' + results[r.testResult] }
+  function info(r) {
+    return [when(r.at), r.runner, { full:'完整入口', subset:'子集', none:'未执行' }[r.scope],
+      r.reason === 'green' ? '' : reasons[r.reason] || r.reason,
+      r.module === '.' ? '' : r.module].filter(Boolean).join(' · ')
+  }
+  function editor() {
+    const scope = $('scope').value
+    const once = scope === 'once'
+    draftId = operationId()
+    $('fields').replaceChildren()
+    $('hint').textContent = {
+      global:'影响所有继承个人默认的项目。', project:'下次调度生效，项目共享值由仓库配置维护。',
+      session:'只覆盖当前项目的本次会话。', once:'这次验证结束后自动失效。'
+    }[scope]
+    $('save').textContent = once ? '立即验证' : '保存设置'
+    $('reset').hidden = once
+    for (const [key,[label,choices]] of Object.entries(fields)) {
+      if (once && !['profile','foregroundBudgetMs','namespaceWarnings'].includes(key)) continue
+      const input = el(choices ? 'select' : 'input')
+      const field = el('label')
+      field.className = 'row field'
+      const title = el('span',label)
+      title.append(el('small',valueText(key,current.values[key])+' · ' + scopes[current.sources[key]]))
+      input.id = key
+      if (choices) {
+        input.add(new Option('继承', ''))
+        for (const [code,text] of Object.entries(choices)) input.add(new Option(text, code))
+      } else {
+        input.type = 'number'
+        input.min = '0.001'
+        input.max = '1200'
+        input.step = '0.001'
+        input.placeholder = '继承'
+      }
+      const value = current.layers[scope]?.[key]
+      input.value = value === undefined ? '' : key === 'foregroundBudgetMs' ? value/1000 : value
+      input.oninput = () => { draftId = operationId(); preview() }
+      field.append(title,input)
+      $('fields').append(field)
+    }
+    if (!once) $('fields').append(el('p','任务修复需要 L4 或以上和自主模式。仅限任务列出的实现文件，连续两次无改善会停止。'))
+    preview()
+    $('changes').replaceChildren()
+    const changes = current.changes[scope] || []
+    if (!changes.length) return
+    const undo = el('button','撤销最近变更')
+    undo.onclick = () => change('settings_revert',{ changeId:changes[0].id },operationId())
+    $('changes').append(undo,el('h2','设置变更'))
+    for (const c of changes) {
+      const item = el('details')
+      item.append(el('summary',when(c.at)+(c.reverts?' · 撤销':' · 更新')))
+      for (const key of new Set([...Object.keys(c.before), ...Object.keys(c.after)])) {
+        if (c.before[key] === c.after[key]) continue
+        item.append(stat(fields[key]?.[0] || '自动修复偏好', valueText(key,c.before[key])+' → '+valueText(key,c.after[key])))
+      }
+      $('changes').append(item)
+    }
+  }
+  function preview() {
+    const scope = $('scope').value
+    const changed = []
+    for (const input of $('fields').querySelectorAll('select,input:enabled')) {
+      const key = input.id
+      let value, source
+      for (const layer of ['defaults','global','shared','project','session','once']) {
+        const v = layer === scope ? input.value : current.layers[layer]?.[key]
+        if (v === '' || v === undefined) continue
+        value = layer === scope && key === 'foregroundBudgetMs' ? Math.round(Number(v)*1000) : v
+        source = layer
+      }
+      if (String(value) !== String(current.values[key]) || source !== current.sources[key]) {
+        changed.push(fields[key][0]+' → '+valueText(key,value)+'（'+scopes[source]+'）')
+      }
+    }
+    $('preview').textContent = changed.length ? '预计生效 · '+changed.join('，') : ''
+  }
+  function taskInfo(task) {
+    const view = $('taskInfo')
+    $('verifyTask').hidden = !task
+    $('characterize').hidden = task?.bootstrap?.status !== 'unprotected'
+    if (!task) {
+      view.replaceChildren(el('h2','尚无开发任务'),
+        el('p','在修改前告诉当前会话需要实现的行为和允许修改的文件，请它建立验收任务。'))
+      return
+    }
+    const states = {planned:'待开发',pending:'待处理',repairable:'可在任务内修复',verified:'上次验收通过','completed-with-history':'本次需求已完成'}
+    const labels = {passed:'通过',failed:'失败',pending:'待验证',unknown:'证据不足'}
+    const reasons = {'no-improvement':'连续两次无改善，已停止修复','budget-exhausted':'修复次数已用完',
+      'missing-evidence':'缺少用例执行证据','unrelated-failures':'仍有历史失败，完整入口未通过',
+      'unexpected-failures':'出现基线外失败，需核对','characterization-required':'没有历史用例，请在改动实现前新增特征测试。',
+      'characterization-overlap':'特征测试与需求用例重名，请分别命名。','characterization-incomplete':'特征验证不足，未建立保护。',
+      'manual-repair':'请检查失败原因，当前不能自动修复','repair-in-progress':'正在修复或等待恢复。请先刷新，确认进程已退出后再完整复验。',
+      'backfill-in-progress':'补测待核实，请先完整复验',
+      'correction-in-progress':'测试纠错待核实，请先完整复验','correction-not-applied':'测试纠错未写入，请检查原文件',
+      'all-verified':'需求与原有用例均已通过','awaiting-verification':'需要完整复验','task-failures':'本轮有关联失败'}
+    const card = el('article')
+    card.append(el('small',states[task.state]+' · '+when(task.updated)),el('h2',task.title),el('p',reasons[task.reason]||task.reason))
+    view.replaceChildren(card)
+    const latest=task.history?.at(-1)
+    if (task.reason==='repair-in-progress') {
+      view.append(el('small','以下为上次记录，当前补丁尚未完成验收。'))
+    } else if (latest?.progress && latest.runId===task.assessment?.runId) {
+      const change=latest.progress
+      view.append(stat('最近一次复验',change.status==='incomplete'?'证据不足，暂无法比较':
+        '恢复 '+change.cleared.length+' 项 · 新增关联失败 '+change.introduced.length+' 项'))
+    }
+    if (task.bootstrap) view.append(stat('初始用例 0 项', task.bootstrap.status==='characterized'?'原实现特征已验证':'受限任务 · 缺少历史保护'))
+    const a = task.assessment
+    if (a) {
+      view.append(stat('需求验收',labels[a.requirements]),stat('原有功能保护',labels[a.protection]),stat('完整入口',labels[a.health]))
+      for (const [k,label] of Object.entries({regressions:'原有功能回归',historical:'历史失败',unexpected:'新增未关联失败'})) {
+        if (a[k]?.length) view.append(stat(label,a[k].join('、')))
+      }
+    }
+    view.append(stat('已用修复次数',(task.used ?? task.attempts)+' / '+(task.effectiveLimit ?? task.limit)),
+      stat('插件补丁',task.attempts+' 次'),stat('外部实现变更',(task.externalBatches||0)+' 批，其中计入修复 '+(task.externalAttempts||0)+' 次'),
+      el('small','按相邻验证之间的文件变化计数，无法判定修改者。首次实现不扣次。'),el('h2','验收条件'))
+    const origins={plan:'计划自动生成',combined:'验收时提供矩阵',explicit:'单独补测',existing:'手写或复用',disabled:'已关闭',level:'权限不足','missing-rule':'缺少明确依据','not-applicable':'计划未适用'}
+    if (task.coverageSource) view.append(stat('测试来源',task.coverageSource.split('+').map(k=>origins[k]||k).join('、')))
+    if (task.resumedTest) view.append(stat('续接补测',task.resumedTest.file))
+    if (task.protectedCases) view.append(stat('受保护历史用例',String(task.protectedCases.length)))
+    if (task.recoveredCount) view.append(stat('历史故障测试文件',String(task.recoveredCount)))
+    if (task.faultProtection?.inherited) view.append(stat('继承历史故障输入',task.faultProtection.inherited+' 组'))
+    const capturedFaults=(task.history||[]).reduce((n,h)=>n+(h.faultEvidence?.length||0),0)
+    if (capturedFaults) view.append(stat('捕获精确故障输入',capturedFaults+' 组'))
+    const runs=task.history.filter(h=>Number.isFinite(h.elapsedMs))
+    if (runs.length) view.append(stat('完整验证耗时',runs.at(-1).elapsedMs+' ms · 累计 '+runs.reduce((s,r)=>s+r.elapsedMs,0)+' ms'))
+    if (task.behavior) view.append(stat('多样本断言 · 最近一次',task.behavior.passed+' / '+task.behavior.planned+' 项通过'),
+      stat('声明域内未抽样',String(task.behavior.gaps ?? '未知')),
+      el('small','按组统计，多组可能重复。仅累计整组通过的输入。'))
+    const assets=(task.added||[]).filter(a=>a.behavior)
+    if (assets.length) {
+      const total=k=>assets.reduce((n,a)=>n+(a.behavior[k]||0),0)
+      view.append(stat('优先复用历史输入',total('reused')+' 项次'),stat('业务关系',total('pairs')+' 对'))
+      if (total('diffMatched')>0) view.append(stat('变更驱动新增输入',total('diffMatched')+' 项次'))
+      if (total('businessMatched')>0) view.append(stat('取整与差值新增输入',total('businessMatched')+' 项次'))
+      if (total('faultReused')>0) view.append(stat('历史故障输入重放',total('faultReused')+' 项次'))
+      const paired=assets.filter(a=>a.sharedRule)
+      if (paired.length) view.append(stat('跨模块同源规则',paired.map(a=>a.test).join('、')),
+        el('small','各入口按同一组输入和独立公式验收，结果以本次完整验证为准。'))
+    }
+    const tiers={'docs-comments':'仅注释','refactor':'格式调整','unknown':'其他代码变更','arithmetic-change':'算术变更','branch-change':'分支变更','public-entry':'公开入口'}
+    for (const a of assets) {
+      const mode=a.behavior.strategy==='property'?(a.behavior.remaining===0?'组合全量':'组合抽样'):a.behavior.exhaustive?'逐值检查':a.behavior.partitions.length?'分段抽样':'指定样例'
+      const tierLabel=tiers[a.behavior.riskTier]
+      view.append(stat(a.test,mode+' · '+a.behavior.count+' 项'+(tierLabel?' · '+tierLabel:'')))
+    }
+    if (task.expectationReview) view.append(el('small','开工时的业务规则与生成预期有差异，请核对 '+task.expectationReview.file))
+    for (const c of task.checks) view.append(stat(c.behavior,labels[c.status]),el('small',c.test))
+    const list = el('details')
+    list.append(el('summary','原有保护 · '+task.protectedCases.length+' 项'))
+    for (const name of task.protectedCases) list.append(el('p',name))
+    view.append(list)
+    if (task.protectedFiles?.length) {
+      const files = el('details')
+      files.append(el('summary','冻结文件 · '+task.protectedFiles.length+' 个'))
+      for (const file of task.protectedFiles) files.append(el('p',file))
+      view.append(files,el('small','请将新增用例放到独立文件，勿向冻结文件追加或覆盖。'))
+    }
+    view.append(stat('任务起点',task.commit.slice(0,12)))
+    if (task.files.length) view.append(stat('允许修复',task.files.join('、')))
+    for (const m of task.methods) {
+      view.append(stat(m.id,m.purpose),el('small','调用方候选 · '+(m.callers?.join('、')||'未识别')))
+      if (m.planned) view.append(stat('新增方法',({planned:'计划中',implemented:'已实现，待验证',verified:'已验证'})[m.status]))
+      if (m.cleanup) view.append(stat('清理验证 · '+labels[m.cleanupStatus||'pending'],m.cleanup))
+      if (m.cleanupNote) view.append(el('small',m.cleanupNote))
+    }
+    for (const item of [...task.history].reverse()) {
+      const d = el('details')
+      d.append(el('summary',when(item.at)+' · '+(item.correction?'纠错复验':item.edit?'修复复验':'完整验证')+' · '+decisions[item.decision]),
+        el('small',item.runId))
+      if (item.correction) d.append(stat('测试纠错',item.correction.file+' · '+item.correction.reason),
+        item.correction.source ? stat('按开工规则纠正',item.correction.changed.length+' 项') : stat('解码位置',item.correction.decode.join('、')))
+      if (item.conflicts?.length) d.append(stat('预期与独立业务规则冲突',item.conflicts.join('、')))
+      const delta=item.changes
+      if (delta?.implementation?.length) d.append(stat(({initial:'首次实现',development:'开发变更','external-repair':'外部修复','after-stop':'停止自动修复后的变更'})[delta.kind],delta.implementation.join('、')))
+      if (delta?.outside?.length) d.append(stat('范围外变更，请核对',delta.outside.join('、')))
+      if (delta?.testFiles?.length) d.append(stat('外部测试变更',delta.testFiles.join('、')))
+      if (item.budget) d.append(stat('当时修复预算',item.budget.used+' / '+item.budget.limit))
+      if (item.edit?.includedTests) d.append(stat('随补丁复验',item.edit.includedTests.map(t=>t.file).join('、')))
+      if (item.edit) d.append(stat(item.edit.edits?'批量修复 · '+item.edit.edits.length+' 个文件':item.edit.file,item.edit.reason))
+      for (const p of delta?.patches||[]) d.append(stat(p.file,({applied:'已应用',unchanged:'原文未变',modified:'内容另有变化'})[p.status]))
+      if (item.progress) {
+        d.append(stat('与上轮失败对比',({improved:'失败减少',unchanged:'未改善',incomplete:'证据不足',
+          'new-failures':'出现新的关联失败'})[item.progress.status]))
+        if (item.progress.cleared?.length) d.append(stat('已恢复',item.progress.cleared.join('、')))
+        if (item.progress.introduced?.length) d.append(stat('新增关联失败',item.progress.introduced.join('、')))
+      }
+      for (const [key,label] of Object.entries({regressions:'已有功能回归',related:'关联失败',unrelated:'无关失败',missing:'缺少证据'})) {
+        if (item[key].length) d.append(stat(label,item[key].join('、')))
+      }
+      view.append(d)
+    }
+  }
+  function populate(value) {
+    if (current?.project.binding !== value.project?.binding) {
+      $('requirement').value = ''
+      $('assets').replaceChildren()
+      $('assetQuery').value = ''
+      $('prepareOptions').open = false
+    }
+    current = value.project ? value : undefined
+    $('console').hidden = !current
+    $('title').textContent = current?.project.name || '项目测试'
+    $('path').textContent = current?.project.root || ''
+    notify(value.message || '')
+    if (!current) {
+      $('projects').hidden = !value.projects?.length
+      $('projects').replaceChildren(new Option('请选择工作区',''),...(value.projects||[]).map(p=>new Option(p.root,p.binding)))
+      return
+    }
+    $('projects').value = current.project.binding
+    const {lastRun:r,values:v,capabilities:c} = current
+    taskInfo(value.task)
+    const flow = value.taskFlow
+    $('taskFlow').replaceChildren(...(flow ? [
+      stat('任务操作',flow.calls+' 次'),stat('工具拒绝',flow.rejected+' 次'),
+      stat('重复同类拒绝',flow.repeated+' 次'),stat('重试获受理',flow.recovered+' 次'),
+      stat('操作累计耗时',flow.durationMs+' ms'),
+      ...(flow.trend ? [stat('单次耗时 均值 / P95',flow.trend.avgMs+' / '+flow.trend.p95Ms+' ms')] : []),
+      ...Object.entries({runnerMs:'测试与构建进程',startupMs:'启动至首个测试进程',workersMs:'测试进程活动窗口',drainMs:'末个测试进程退出后',
+        gitMs:'资产与快照 Git 操作',indexMs:'读取与索引',recordMs:'运行记录保存',saveMs:'任务保存',
+        parsedFiles:'解析文件',reusedFiles:'复用解析结果'}).filter(([key])=>flow.cost?.[key]!=null)
+        .map(([key,label])=>stat(label,flow.cost[key]+(key.endsWith('Ms')?' ms':' 次'))),
+      ...Object.entries(flow.reasons).map(([code,count])=>stat(code,count+' 次')),
+      el('small','仅统计本项目任务写入及验证请求，含测试执行时间。重试获受理不代表验收通过。刷新后更新。')
+    ] : [el('small','暂无可读取的统计记录')]))
+    $('result').textContent = r ? outcome(r) : '暂无运行记录'
+    $('result').classList.toggle('failed',r?.testResult==='failed')
+    $('details').textContent = r ? info(r) : ''
+    const b = value.protection, q = value.quality, bg = value.background
+    $('pending').textContent = bg?.active ? '后台复验中，稍后刷新查看结果。' : bg?.error || (r?.pending ? '验证未完成' : '')
+    $('resume').hidden = !!bg?.active || !r?.pending || r.module !== '.' || r.trigger==='background' || !/(?:-timeout|^retry-pending)$/.test(r.reason)
+    $('protection').textContent = b ? [b.commit.slice(0,10), b.total+' 项', b.skipped+' 跳过', b.failing+' 项历史失败未确认恢复', b.requirement].filter(Boolean).join(' · ') : '尚未建立修改前基线'
+    $('prepareOptions').hidden = !!b || !['node-test','pytest'].includes(value.runner)
+    if (q) $('quality').replaceChildren(
+      stat('收工等待 P95', q.p95Ms==null ? '暂无数据' : q.p95Ms+' 毫秒 · '+q.stopSamples+' 次'),
+      stat('误拦 / 已复核', q.reviewed ? q.falseBlocks+' / '+q.reviewed+' · '+(100*q.falseBlockRate).toFixed(1)+'%' : '暂无数据'),
+      stat('未复核拦截', q.samples ? q.unreviewed : '暂无数据'),
+      stat('已报告漏测 / 假绿', q.missed+q.falseGreen ? q.missed+' / '+q.falseGreen : '暂无数据'))
+    $('summary').textContent = ['请求 L'+v.level+' / 可用 L'+c.level, modes[v.mode],profiles[v.profile],
+      v.deliveryMode==='adaptive'?'自适应交付':'标准交付',v.foregroundBudgetMs/1000+' 秒', c.automatic?'收工自动检查':'手动检查'].join(' · ')
+    $('limits').textContent = c.reasons.join('。')
+    const hi = $('hostInfo')
+    if (hi) hi.textContent = value.host ? `宿主：${value.host.host} · ${value.host.environment}` + (value.host.degradations?.length ? ' · ' + value.host.degradations.join('；') : '') : ''
+    $('scope').querySelector('[value=session]').disabled = !value.sessionAvailable
+    $('scope').querySelector('[value=session]').hidden = !value.sessionAvailable
+    if (!value.sessionAvailable && $('scope').value === 'session') $('scope').value = 'project'
+    $('sessionFilter').hidden = !value.sessionAvailable
+    $('sessionOnly').checked = false
+    $('filter').value = ''
+    appliedFilters = {}
+    $('day').value = $('module').value = ''
+    records(value.runs)
+    renderL5(value.l5)
+    renderGateModel(value.gateModel)
+    editor()
+    tab(selectedTab)
+  }
+  function renderL5(data) {
+    const box = $('l5Assets')
+    if (!box) return
+    box.replaceChildren()
+    if (!data) { box.append(el('p','暂无 L5 资产数据')); return }
+    const pct = v => v === null || v === undefined ? '暂无' : Math.round(v * 100) + '%'
+    box.append(
+      stat('重放捕获率', pct(data.replayCaptureRate)),
+      stat('常规入口发现率', pct(data.regularDiscoveryRate)),
+      stat('重复缺陷归并 / 未重放', `${data.duplicateReportsMerged} / ${data.unreproducibleDefects}`),
+      stat('候选 / 已应用 / 已撤销', `${data.candidatesTotal} / ${data.appliedAssets} / ${data.revertedAssets}`),
+      stat('活跃选测规则 / 额外模型调用', `${data.activeSelectionRules} / ${data.extraSummaryCalls}`),
+    )
+    for (const c of data.candidates || []) {
+      const row = el('div')
+      row.className = 'field'
+      row.append(stat(`${c.kind} · ${c.status}`, c.file || c.module || c.id))
+      if (c.verification?.reason) row.append(el('small', `验证：${c.verification.reason}`))
+      const btns = el('div')
+      btns.className = 'row'
+      const makeBtn = (label, action) => {
+        const b = el('button', label)
+        b.onclick = () => perform(async () => {
+          await bound('l5_assets', { action, candidateId: c.id })
+          populate(await bound('project_overview', {}))
+          notify('L5 操作已完成：' + action)
+        })
+        return b
+      }
+      if (c.status === 'candidate' || c.status === 'rejected') btns.append(makeBtn('重放验证', 'verify'))
+      if (c.status === 'verified') btns.append(makeBtn('应用资产', 'apply'))
+      if (c.status === 'applied') btns.append(makeBtn('撤销回退', 'revert'))
+      if (btns.children.length) row.append(btns)
+      box.append(row)
+    }
+  }
+  function renderGateModel(cfg) {
+    const box = $('gateModelPanel')
+    if (!box) return
+    box.replaceChildren()
+    if (!cfg) return
+    const enabled = el('select'); enabled.innerHTML = '<option value="false">关闭</option><option value="true">启用</option>'
+    enabled.value = String(!!cfg.enabled)
+    const provider = el('select'); provider.innerHTML = '<option value="openai-compatible">openai-compatible</option><option value="anthropic">anthropic</option><option value="gemini">gemini</option><option value="custom-bearer">custom-bearer</option>'
+    provider.value = cfg.provider || 'openai-compatible'
+    const authMode = el('select'); authMode.innerHTML = '<option value="api-key">api-key</option><option value="env">env</option><option value="authorized-host">authorized-host</option>'
+    authMode.value = cfg.authMode || 'api-key'
+    const dataScope = el('select'); dataScope.innerHTML = '<option value="summary-only">summary-only</option><option value="diff-and-errors">diff-and-errors</option>'
+    dataScope.value = cfg.dataScope || 'summary-only'
+    const baseUrl = el('input'); baseUrl.placeholder = 'https://...'; baseUrl.value = cfg.baseUrl || ''
+    const model = el('input'); model.placeholder = '模型名'; model.value = cfg.model || ''
+    const apiKeyEnv = el('input'); apiKeyEnv.placeholder = '环境变量名（authMode=env）'; apiKeyEnv.value = cfg.apiKeyEnv || ''
+    const apiKey = el('input'); apiKey.type = 'password'; apiKey.placeholder = cfg.hasApiKey ? '已保存（留空保留）' : 'API Key（只写不回显）'
+    const maxCalls = el('input'); maxCalls.type = 'number'; maxCalls.min = '1'; maxCalls.max = '500'; maxCalls.value = String(cfg.maxCallsPerDay ?? 20)
+    const line = (label, node) => { const w = el('div'); w.className = 'field row'; w.append(el('span', label), node); return w }
+    box.append(
+      stat('当前状态 / 今日调用', `${cfg.enabled ? '已启用' : '未启用'} · ${cfg.callsToday}/${cfg.maxCallsPerDay}`),
+      stat('凭据状态', cfg.hasApiKey ? (cfg.apiKeyPreview || '已配置') : '未配置'),
+      line('启用', enabled), line('提供商', provider), line('认证方式', authMode),
+      line('Base URL', baseUrl), line('模型', model), line('环境变量', apiKeyEnv),
+      line('API Key', apiKey), line('数据范围', dataScope), line('每日上限', maxCalls),
+    )
+    const actions = el('div'); actions.className = 'actions row'
+    const saveBtn = el('button', '保存模型配置'); saveBtn.className = 'primary'
+    saveBtn.onclick = () => perform(async () => {
+      const patch = {
+        action: 'configure', scope: 'project', enabled: enabled.value === 'true',
+        provider: provider.value, authMode: authMode.value, baseUrl: baseUrl.value.trim(),
+        model: model.value.trim(), apiKeyEnv: apiKeyEnv.value.trim(),
+        dataScope: dataScope.value, maxCallsPerDay: Number(maxCalls.value),
+      }
+      if (apiKey.value.trim()) patch.apiKey = apiKey.value.trim()
+      await bound('gate_model', patch)
+      populate(await bound('project_overview', {}))
+      notify('独立门禁模型配置已保存')
+    })
+    const testBtn = el('button', '测试连接')
+    testBtn.onclick = () => perform(async () => {
+      const res = await bound('gate_model', { action: 'test_connection' })
+      notify(res.ok ? '模型连接成功' : '连接失败：' + (res.error || '未知错误'), !res.ok)
+    })
+    actions.append(testBtn, saveBtn)
+    box.append(actions)
+  }
+  function records(page, append=false) {
+    if (!append) {
+      $('records').replaceChildren()
+      $('detail').replaceChildren()
+    }
+    for (const r of page.items) {
+      const item = el('button')
+      item.className = 'record'
+      item.append(el('div',outcome(r)),el('small',info(r)))
+      item.onclick = () => perform(async () => {
+        const run = await bound('run_detail',{id:r.id})
+        const panel = $('detail')
+        panel.replaceChildren(el('h2','运行详情'),el('p',info(run)),
+          stat('触发方式', {manual:'手动',stop:'收工',ci:'CI',prepare:'准备基线',background:'后台复验',task:'任务复验'}[run.trigger]),
+          stat('耗时', (run.durationMs/1000).toFixed(2)+' 秒'), stat('模块',run.module))
+        if (run.commit) panel.append(stat('运行前 HEAD',run.commit.slice(0,12)))
+        if (run.protection) {
+          panel.append(stat('保护基线',run.protection.commit.slice(0,12)))
+          if (run.protection.requirement) panel.append(stat('要保护的行为',run.protection.requirement))
+        }
+        if (run.schedule) panel.append(stat('选择依据',({
+          prepare:'采集修改前基线',strict:'严格全量',affected:'受影响目标',unmapped:'无法完整映射，检查全部',
+          'full-requested':'指定全量','shared-config':'配置或依赖变化','shared-code':'公共代码变化',
+          'large-change':'大范围改动','subset-fallback':'子集失败，回退全量'
+        })[run.schedule.reason] || run.schedule.reason))
+        if (run.repeatOf) panel.append(stat('重复问题',run.repeatOf))
+        const delivery=run.schedule?.delivery
+        if (delivery) {
+          panel.append(stat('交付检查',delivery.status==='checked'?'项目回归通过':reasons[delivery.reason]||delivery.reason||'未取得通过证据'))
+          for (const method of delivery.called||[]) panel.append(stat('新增测试调用',method))
+          if (delivery.file) panel.append(stat('涉及文件',delivery.file))
+          for (const file of delivery.added||[]) panel.append(stat('新增测试',file))
+        }
+        if (run.parentRunId) panel.append(stat('复验来源',run.parentRunId))
+        for (const name of run.changedAssertions || []) panel.append(stat('请核对原测试断言',name))
+        for (const d of run.assetChanges||[]) panel.append(stat(d.file,
+          d.reason==='samples'?'输入或预期变化 · '+d.previous+' → '+d.current+' 项':
+          d.reason==='range'?'覆盖区间缩减':'调用入口或模板变化'))
+        for (const name of run.missingCases || []) panel.append(stat('缺少受保护用例',name))
+        for (const [index,attempt] of run.attempts.entries()) {
+          panel.append(el('h2',(attempt.stage==='build'?'构建':'测试')+' · '+(index+1)),
+            stat('退出码',attempt.status ?? '未知'))
+          const evidence = attempt.evidence
+          if (attempt.timing) panel.append(stat('入口与耗时',attempt.entry+' · '+attempt.timing.elapsedMs+' ms'))
+          if (attempt.timing?.startupMs!=null) panel.append(stat('启动 / 测试进程窗口 / 收尾',
+            [attempt.timing.startupMs,attempt.timing.workersMs,attempt.timing.drainMs].join(' / ')+' ms'))
+          if (evidence?.total != null) panel.append(stat('用例 / 跳过',evidence.total+' / '+evidence.skipped))
+          if (attempt.problem || attempt.error) panel.append(el('p',attempt.problem || attempt.error))
+          for (const target of attempt.targets || []) panel.append(stat('选中目标',target))
+          for (const file of evidence?.missing || []) panel.append(stat('缺少执行证据',file))
+          for (const name of attempt.failing || []) panel.append(stat('失败',name))
+        }
+        panel.append(el('h2','运行时策略'))
+        for (const [key,[label]] of Object.entries(fields)) {
+          if (!Object.hasOwn(run.policy.values,key)) continue
+          panel.append(stat(label,valueText(key,run.policy.values[key])+' · '+scopes[run.policy.sources[key]]))
+        }
+        panel.append(stat('严格判定',run.policy.strict?'开启':'关闭'))
+        if (run.changedFiles?.length) {
+          const files = el('details')
+          files.append(el('summary','改动文件 · '+run.changedFiles.length))
+          for (const file of run.changedFiles) files.append(el('p',file))
+          panel.append(files)
+        }
+        const verdicts = { confirmed:'确认拦截', 'false-block':'误拦', missed:'漏测', 'false-green':'假绿' }
+        if (run.review) panel.append(stat('复核结果',verdicts[run.review.verdict]),el('p',run.review.note))
+        else {
+          const review = el('details'), verdict = el('select'), note = el('input'), submit = el('button','提交复核')
+          const options = run.decision==='block' ? ['confirmed','false-block'] : run.testResult==='passed' ? ['missed','false-green'] : ['missed']
+          verdict.append(new Option('选择结论',''),...options.map(k=>new Option(verdicts[k],k)))
+          note.maxLength = 500
+          note.placeholder = '备注（可选）'
+          review.append(el('summary','复核本次运行'),el('p','提交后将保留本次结论，不能重复修改。'),verdict,note,submit)
+          submit.onclick = () => perform(async()=>{
+            if (!verdict.value) return notify('请选择复核结论',true)
+            await bound('run_review',{id:r.id,verdict:verdict.value,note:note.value})
+            populate(await bound('project_overview',{}))
+            notify('复核已记录')
+          })
+          panel.append(review)
+        }
+        panel.scrollIntoView({block:'start'})
+        panel.focus()
+        notify('')
+      })
+      $('records').append(item)
+    }
+    if (!$('records').children.length) $('records').append(el('p','没有匹配的运行记录'))
+    next = page.next
+    $('more').hidden = next === null
+  }
+  function bound(name,args) { return tool(name,{ binding:current.project.binding,...args }) }
+  async function perform(action) {
+    if (busy || !ready) return
+    busy = true
+    $('console').inert = true
+    $('refresh').disabled = $('projects').disabled = true
+    try { await action() }
+    catch(e) { notify(e.message,true) }
+    finally {
+      busy = false
+      $('console').inert = false
+      $('refresh').disabled = $('projects').disabled = false
+    }
+  }
+  function change(name,data,id) {
+    const args = { scope:$('scope').value, revision:current.revision, operationId:id, ...data }
+    return perform(async()=>populate(await bound(name,args)))
+  }
+  function run(once) {
+    perform(async()=>{
+      const r = await bound('project_run',{once})
+      const page = await bound('project_overview',{})
+      tab('overview')
+      populate(page)
+      if (!r.runId) notify(r.messages?.join(' ') || outcome(r),true)
+      else notify('')
+    })
+  }
+  let appliedFilters = {}
+  function loadRecords(offset) {
+    perform(async()=>{
+      if (offset === 0) {
+        appliedFilters = {sessionOnly:$('sessionOnly').checked}
+        if ($('filter').value) appliedFilters.decision = $('filter').value
+        if ($('module').value.trim()) appliedFilters.module = $('module').value.trim()
+        if ($('day').value) {
+          const date = new Date($('day').value+'T00:00:00')
+          appliedFilters.from = date.getTime()
+          appliedFilters.until = date.setDate(date.getDate()+1)
+        }
+      }
+      const page = await bound('runs_list',{offset,...appliedFilters})
+      records(page,offset>0)
+      notify(page.unreadable ? '部分历史记录无法读取。' : '')
+    })
+  }
+  for (const button of document.querySelectorAll('[data-tab]')) button.onclick=()=>tab(button.dataset.tab)
+  $('run').onclick=()=>run({})
+  $('verifyTask').onclick=()=>perform(async()=>{
+    const {id,revision}=current.task
+    await bound('task_verify',{id,revision})
+    populate(await bound('project_overview',{}))
+  })
+  $('characterize').onclick=()=>perform(async()=>{
+    const {id,revision}=current.task
+    await bound('task_characterize',{id,revision})
+    populate(await bound('project_overview',{}))
+  })
+  $('searchAssets').onclick=()=>perform(async()=>{
+    const query=$('assetQuery').value.trim()
+    const assets=await bound('task_assets',query?{query}:{})
+    const view=$('assets')
+    view.replaceChildren(el('h2','方法 · '+assets.methods.length))
+    for (const m of assets.methods) view.append(stat(m.id,m.purpose||m.inputs),el('small','调用方候选 · '+(m.callers.join('、')||'未识别')))
+    view.append(el('h2','测试文件 · '+assets.tests.length))
+    for (const t of assets.tests) view.append(stat(t.file,t.names.join('、')||'未识别静态用例名'))
+    notify('每类最多显示 100 条匹配结果。')
+  })
+  $('prepare').onclick=()=>perform(async()=>{
+    const r = await bound('baseline_prepare',{requirement:$('requirement').value})
+    populate(await bound('project_overview',{}))
+    notify(r.messages?.join(' ') || reasons[r.reason] || outcome(r),r.decision!=='pass')
+  })
+  $('resume').onclick=()=>perform(async()=>{
+    await bound('project_resume',{id:current.lastRun.id})
+    $('resume').hidden=true
+    notify('')
+    $('pending').textContent='后台复验中，稍后刷新查看结果。'
+  })
+  $('configure').onclick=()=>tab('settings')
+  $('custom').onclick=()=>{ $('scope').value='once';editor();tab('settings') }
+  $('more').onclick=()=>loadRecords(next)
+  $('filter').onchange=$('sessionOnly').onchange=()=>loadRecords(0)
+  $('applyFilter').onclick=()=>loadRecords(0)
+  $('scope').onchange=editor
+  $('refresh').onclick=()=>perform(async()=>{
+    tab('overview')
+    $('scope').value='project'
+    populate(await tool('project_overview'))
+  })
+  $('projects').onchange=()=>{
+    const binding = $('projects').value
+    $('console').hidden=true
+    current=undefined
+    if (binding) perform(async()=>{
+      tab('overview')
+      $('scope').value='project'
+      populate(await tool('project_overview',{binding}))
+    })
+  }
+  $('reset').onclick=()=>{
+    for (const input of $('fields').querySelectorAll('select,input:enabled')) input.value=''
+    draftId=operationId()
+    preview()
+    notify('已清空本层草稿，保存后恢复继承。')
+  }
+  $('save').onclick=()=>{
+    const patch = {}
+    const once = $('scope').value==='once'
+    for (const input of $('fields').querySelectorAll('select,input:enabled')) {
+      if (!input.reportValidity()) return
+      const key = input.id
+      if (input.value==='') {
+        if (!once) patch[key]=null
+      } else if (key==='foregroundBudgetMs') patch[key]=Math.round(Number(input.value)*1000)
+      else if (key==='level'||key==='repairLimit') patch[key]=Number(input.value)
+      else if (key==='namespaceWarnings'||key==='taskRepair') patch[key]=input.value==='true'
+      else patch[key]=input.value
+    }
+    if (once) run(patch)
+    else change('settings_update',{patch},draftId)
+  }
+  async function start() {
+    try {
+      await rpc('ui/initialize', { protocolVersion: '2026-01-26', appInfo: { name: 'e2e-suite', version: '1.0.0' },
+        appCapabilities: { availableDisplayModes: ['inline', 'fullscreen'] } })
+      send({ method: 'ui/notifications/initialized' })
+      ready = true
+      if (typeof ResizeObserver === 'function') new ResizeObserver(() => {
+        send({ method: 'ui/notifications/size-changed', params: { height: Math.ceil(document.body.getBoundingClientRect().height) } })
+      }).observe(document.body)
+      await perform(async () => populate(await tool('project_overview')))
+    } catch (e) { $('message').textContent = e.message }
+  }
+  start()
+</script>
+</html>

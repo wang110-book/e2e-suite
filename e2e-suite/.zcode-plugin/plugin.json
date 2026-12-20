@@ -1,10 +1,10 @@
 {
   "name": "e2e-suite",
-  "version": "1.2.5",
-  "description": "All-in-one self-evolving test suite: contract-based e2e skill family (orchestrator + 19 members — joint front/back-end testing, negative paths, persistence boundaries, UX acceptance, visual regression, API contract diff, performance probing, whitebox suites, canary self-evolution, harness-scaffold blueprint, test-namespace) PLUS an automated test gate (Stop-hook enforcement with auto baseline, flaky quarantine, regression blocking; TIA for pytest/go; per-runner failure parsing for jest/vitest/mocha/node --test/pytest/cargo/go/dotnet/CMake; MCP tools status/run/reset/family_skills with real before/after topological scheduling; platform-agnostic gate-core with CLI). One install, full functionality.",
+  "version": "1.3.0",
+  "description": "All-in-one self-evolving test suite: contract-based e2e skill family (orchestrator + 19 members — joint front/back-end testing, negative paths, persistence boundaries, UX acceptance, visual regression, API contract diff, performance probing, whitebox suites, canary self-evolution, harness-scaffold blueprint, test-namespace) PLUS an automated test gate (Stop-hook enforcement with auto baseline, flaky quarantine, regression blocking; TIA for pytest/go; per-runner failure parsing for jest/vitest/mocha/node --test/pytest/cargo/go/dotnet/CMake; MCP tools for the gate, family scheduling, and project console preview; platform-agnostic gate-core with CLI). One install, full functionality.",
   "description_i18n": {
     "en": "All-in-one self-evolving test suite: contract-based e2e skill family (orchestrator + 19 members) plus an automated test gate (Stop-hook enforcement, auto baseline, flaky quarantine, regression blocking, per-runner failure parsing, MCP tools, platform-agnostic CLI). One install, full functionality.",
-    "zh-CN": "一体化自进化测试套件：契约式联动测试技能家族（总控 + 19 成员——前后端联动、负向路径、持久化边界、UX 验收、视觉回归、API 契约比对、性能探针、白盒套件、金丝雀自进化、测试脚手架蓝图、测试命名空间），外加自动测试门禁（Stop hook 收工把关：基线全自动、抖动隔离、回归拦截、无法评估显式告警；pytest/go 影响面选择；按运行器分别解析失败名；MCP 四工具（含家族发现入口 family_skills，真 before/after 拓扑编排）；判定引擎平台无关并带 CLI）。装一次，全功能。"
+    "zh-CN": "一体化自进化测试套件：契约式联动测试技能家族（总控 + 19 成员——前后端联动、负向路径、持久化边界、UX 验收、视觉回归、API 契约比对、性能探针、白盒套件、金丝雀自进化、测试脚手架蓝图、测试命名空间），外加自动测试门禁（Stop hook 收工把关：基线全自动、抖动隔离、回归拦截、无法评估显式告警；pytest/go 影响面选择；按运行器分别解析失败名；MCP 工具（含 family_skills 拓扑编排与项目控制台原型）；判定引擎平台无关并带 CLI）。装一次，全功能。"
   },
   "author": {
     "name": "e2e-suite contributors"
@@ -22,5 +22,20 @@
   ],
   "skills": "./skills",
   "hooks": "./hooks/hooks.json",
-  "mcpServers": "./.mcp.json"
+  "mcpServers": "./.mcp.json",
+  "ui": {
+    "surfaces": [
+      {
+        "id": "project",
+        "title": {
+          "zh-CN": "项目测试",
+          "en-US": "Project tests"
+        },
+        "icon": "shield-check",
+        "server": "test-gate",
+        "resourceUri": "ui://e2e-suite/project.html",
+        "availability": "session"
+      }
+    ]
+  }
 }
