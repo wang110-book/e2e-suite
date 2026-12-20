@@ -119,9 +119,9 @@ function readLayer(dir, history) {
 
 export function capabilities(settings, hasRunner = true, protectedProject = false, layers) {
   const canRepair = settings.taskRepair && settings.mode === 'autonomous' && settings.repairLimit > 0
-  const ceiling = protectedProject ? (canRepair ? 4 : 3) : 2
+  const ceiling = protectedProject ? (canRepair ? 5 : 3) : 2
   const requested = Math.min(settings.level, settings.mode === 'assisted' || !hasRunner ? 1 : ceiling)
-  // 共享配置可以收紧策略，不能自行授予补测或修复写权限。
+  // 共享配置可以收紧策略，不能自行授予补测、修复或 L5 资产应用写权限。
   const personal = layers && { ...layers.defaults, ...layers.global, ...layers.project, ...layers.session }
   const level = !personal || requested < 3 ? requested :
     Math.min(requested, Math.max(2, capabilities(personal, hasRunner, protectedProject).level))
@@ -130,10 +130,10 @@ export function capabilities(settings, hasRunner = true, protectedProject = fals
   if (level < requested) reasons.push('任务写入受个人和本机授权限制')
   if (settings.level > 2 && !protectedProject) reasons.push('任务补测需要 Node 原生测试或 pytest 保护基线')
   if (settings.level >= 4 && !canRepair) reasons.push('任务内修复需开启自主模式、任务修复和正数修复预算')
-  if (settings.level === 5) reasons.push('长期自主维护尚未接入')
+  if (settings.level === 5 && (!protectedProject || !canRepair)) reasons.push('L5 资产维护需开启自主模式、任务修复、正数修复预算与保护基线')
   if (settings.level >= 2 && !hasRunner) reasons.push('未识别到项目根目录的测试入口')
   if (settings.mode === 'assisted') reasons.push('辅助模式仅按要求执行测试')
-  return { level, automatic, reasons, autoRepair: level >= 4 }
+  return { level, automatic, reasons, autoRepair: level >= 4, l5Assets: level >= 5 }
 }
 
 export function settingsFor(root, session = hostSession(), once = {}, history = false) {

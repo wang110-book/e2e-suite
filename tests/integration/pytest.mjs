@@ -6,6 +6,7 @@ import { tmpProject, cleanup, commitFixture } from '../harness/project.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
 import { createProjectService } from '../../e2e-suite/mcp/project.mjs'
 import { checkChangedGuards } from '../harness/changed-guards.mjs'
 
@@ -348,4 +349,73 @@ test('pytest P0-3/P0-4: 未注册 Python 测试文件诊断与仅注释变更降
   const brief = call2('task_get', { view: 'repair' })
   assert.equal(brief.next, 'fix-test-file')
   assert.equal(brief.diagnostic.issue, 'unregistered-test-file')
+})
+
+test('pytest L5: 回归测试隔离重放、受控应用、选测规则并入 TIA 与撤销回退', t => {
+  const dir = tmpProject({
+    'pyproject.toml': '[tool.pytest.ini_options]\ntestpaths = ["tests"]\n',
+    'calc.py': 'def discount(n):\n    return 0\n',
+    'tests/test_calc.py': 'from calc import discount\ndef test_base():\n    assert discount(1) == 0\n',
+  })
+  t.after(() => cleanup(dir))
+  commitFixture(dir)
+
+  const svc = createProjectService('py5-l5', { defaultView: 'full' })
+  svc.bind([dir])
+  const binding = svc.call('project_overview').project.binding
+  const call = (name, args = {}) => svc.call(name, { binding, ...args })
+
+  assert.equal(call('baseline_prepare', { requirement: 'pytest L5' }).decision, 'pass')
+  call('settings_update', {
+    operationId: randomUUID(),
+    revision: call('settings_get').revision,
+    patch: { level: 5, mode: 'autonomous', taskRepair: true, repairLimit: 3 },
+  })
+
+  fs.writeFileSync(path.join(dir, 'calc.py'), 'def discount(n):\n    return 10 if n > 5 else 0\n')
+  commitFixture(dir)
+  const bugCommit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: dir, encoding: 'utf8' }).trim()
+
+  fs.writeFileSync(path.join(dir, 'calc.py'), 'def discount(n):\n    return 10 if n >= 5 else 0\n')
+  commitFixture(dir)
+  const fixedCommit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: dir, encoding: 'utf8' }).trim()
+
+  const cand = call('l5_assets', {
+    action: 'propose',
+    kind: 'regression-test',
+    file: 'tests/test_discount_edge.py',
+    testName: 'test_threshold_five',
+    content: 'from calc import discount\ndef test_threshold_five():\n    assert discount(5) == 10\n',
+    bugCommit,
+    fixedCommit,
+  })
+  const verified = call('l5_assets', { action: 'verify', candidateId: cand.candidate.id })
+  assert.equal(verified.verification.ok, true, JSON.stringify(verified.verification))
+  assert.equal(verified.verification.bugFailed, true)
+  assert.equal(verified.verification.fixedPassed, true)
+  assert.equal(verified.verification.regularDiscovered, true)
+
+  call('l5_assets', { action: 'apply', candidateId: cand.candidate.id })
+  commitFixture(dir)
+
+  const rule = call('l5_assets', {
+    action: 'propose',
+    kind: 'selection-rule',
+    module: 'calc.py',
+    targets: ['tests/test_discount_edge.py'],
+    historyCases: [{ dirtyFiles: ['calc.py'], expectedTargets: ['tests/test_discount_edge.py'] }],
+  })
+  assert.equal(call('l5_assets', { action: 'verify', candidateId: rule.candidate.id }).verification.ok, true)
+  call('l5_assets', { action: 'apply', candidateId: rule.candidate.id })
+
+  fs.writeFileSync(path.join(dir, 'calc.py'), 'def discount(n):\n    return 10 if n >= 5 else 0\n# touch\n')
+  const run = CORE.runGate(dir, { force: true, full: false })
+  assert.equal(run.schedule.reason, 'affected')
+  const detail = call('run_detail', { id: run.runId })
+  assert.ok(detail.attempts.at(-1).targets.includes('tests/test_discount_edge.py'))
+  assert.equal(run.decision, 'pass')
+
+  const reverted = call('l5_assets', { action: 'revert', candidateId: cand.candidate.id })
+  assert.equal(reverted.candidate.status, 'reverted')
+  assert.equal(fs.existsSync(path.join(dir, 'tests/test_discount_edge.py')), false)
 })

@@ -25,6 +25,7 @@ import { inspectDelivery, deliveryResult } from './delivery.mjs'
 import { count, measure } from './task-cost.mjs'
 import {baselineAssertions,changedAssertions} from './assertion-history.mjs'
 import { inheritedCoverage } from './continuity.mjs'
+import { activeSelectionRules } from './l5-assets.mjs'
 import { appendRun, hostSession, projectIdentity, settingsFor, protectionFor, publishProtection, capabilities as available,
   recordRecoveries, resetProtection, listRuns } from './project-store.mjs'
 import fs from 'node:fs'
@@ -398,6 +399,43 @@ function selectGo(projectRoot) {
   }
 }
 
+function applyL5SelectionRules(projectRoot, dirtyFiles, plan, selected) {
+  const rules = activeSelectionRules(projectRoot)
+  if (!rules.length || !dirtyFiles.length) return selected
+  const matched = rules.filter(r => r.module === '.' || dirtyFiles.some(f => f === r.module || f.startsWith(r.module + '/')))
+  if (!matched.length) return selected
+  const extraTargets = [...new Set(matched.flatMap(r => Array.isArray(r.targets) ? r.targets : []))]
+  if (!extraTargets.length || extraTargets.some(f => !fs.existsSync(path.join(projectRoot, f)))) return null
+  if (plan.runner === 'pytest') {
+    const baseTargets = selected ? selected.args.slice(plan.test.args.length) : null
+    if (!baseTargets) {
+      const covered = dirtyFiles.every(f => {
+        const base = f.split('/').pop() || ''
+        if (base === 'conftest.py' || base === '__init__.py') return false
+        return NS_TEST_PY.test(base) || matched.some(r => r.module === '.' || f === r.module || f.startsWith(r.module + '/'))
+      })
+      if (!covered) return null
+    }
+    const allTargets = [...new Set([...(baseTargets || []), ...dirtyFiles.filter(f => NS_TEST_PY.test(f.split('/').pop() || '') && fs.existsSync(path.join(projectRoot, f))), ...extraTargets])].sort()
+    return { args: ['-m', 'pytest', '-vv', '--no-header', '-rf', ...allTargets], targets: allTargets, note: `${allTargets.length} 个目标（含 L5 规则）` }
+  }
+  if (plan.runner === 'node-test' && !selected) {
+    try {
+      const { scripts } = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf8'))
+      if (scripts?.test?.trim() !== 'node --test' || scripts.pretest || scripts.posttest) return null
+    } catch { return null }
+    const covered = dirtyFiles.every(f => {
+      const base = f.split('/').pop() || ''
+      if (base === 'package.json' || /config|lock/.test(base)) return false
+      return NS_TEST_JS.test(base) || matched.some(r => r.module === '.' || f === r.module || f.startsWith(r.module + '/'))
+    })
+    if (!covered) return null
+    const allTargets = [...new Set([...dirtyFiles.filter(f => NS_TEST_JS.test(f.split('/').pop() || '') && fs.existsSync(path.join(projectRoot, f))), ...extraTargets])].sort()
+    return { cmd: process.execPath, args: ['--test', ...allTargets.map(f => './' + f)], targets: allTargets, note: `${allTargets.length} 个目标（含 L5 规则）` }
+  }
+  return selected
+}
+
 const sig = (s) => crypto.createHash('sha1').update(s).digest('hex')
 
 // ── 基线 ────────────────────────────────────────────────────────────────
@@ -719,12 +757,14 @@ function evaluateGate(projectRoot, context) {
   }).filter(Boolean))]
   if (nsWarnings.length) log(st, `命名空间警告 ${nsWarnings.length} 条：${nsWarnings.map(w => w.code).join(',')}`)
 
-  // TIA：pytest/go 能把脏文件映射到测试目标；映射不全 → 安全侧全量（只多跑不漏跑）
+  // TIA：pytest/go 能把脏文件映射到测试目标；叠加已验证的 L5 选测规则；映射不全 → 安全侧全量（只多跑不漏跑）
   let testStep = plan.test
-  const selected = !context.feedbackOnly && context.schedule.reason === 'unmapped' && plan.select ? plan.select(projectRoot, dirtyFiles) : null
+  const baseSelected = !context.feedbackOnly && context.schedule.reason === 'unmapped' && plan.select ? plan.select(projectRoot, dirtyFiles) : null
+  const selected = !context.feedbackOnly && context.schedule.reason === 'unmapped'
+    ? applyL5SelectionRules(projectRoot, dirtyFiles, plan, baseSelected) : baseSelected
   if (selected && selected.args) {
     context.schedule.reason = 'affected'
-    testStep = { ...plan.test, args: selected.args }
+    testStep = { ...plan.test, ...(selected.cmd ? { cmd: selected.cmd } : {}), args: selected.args }
     selection = selected
     log(st, `TIA 选择跑测：${selected.note}`)
   }
@@ -752,8 +792,8 @@ function evaluateGate(projectRoot, context) {
     attempts.push({ stage: 'test', scope: selection ? 'subset' : 'full', status: result.status,
       ...(result.timing ? {timing:result.timing,entry:step.cmd===process.execPath?'node':step.cmd} : {}),
       problem, evidence: observed, failing: names,
-      targets: selection && ['pytest', 'gotest'].includes(plan.runner)
-        ? selection.args.slice(plan.runner === 'gotest' ? 1 : plan.test.args.length) : undefined })
+      targets: selection && ['pytest', 'gotest', 'node-test'].includes(plan.runner)
+        ? (selection.targets || selection.args.slice(plan.runner === 'gotest' ? 1 : plan.test.args.length)) : undefined })
     return { result, out, names, failedCount, parseIncomplete, problem, message: failure?.message }
   }
   const unknown = (run, reason = run.problem) => R('unevaluated', reason, {
@@ -822,7 +862,7 @@ function evaluateGate(projectRoot, context) {
     if (!protection && !bootstrap) return null
     const passed = passedNames(plan.runner, attempted.out)
     const seen = new Set([...passed, ...attempted.names])
-    const selectedFiles = selection && new Set(selection.args.slice(plan.test.args.length))
+    const selectedFiles = selection && new Set(selection.targets || selection.args.slice(plan.test.args.length))
     const all=bootstrap ? [] : [...new Set([...protection.cases,...inherited])]
     const required=!selection ? all : all.filter(name=>selectedFiles.has(name.split('::')[0]))
     const missingCases = required.filter(name => !seen.has(name))

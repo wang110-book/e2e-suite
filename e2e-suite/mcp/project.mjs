@@ -10,6 +10,8 @@ import { trackTask, taskFlow } from '../lib/task-flow.mjs'
 import { clearDeliveryCache } from '../lib/delivery.mjs'
 import { clearAssetCache } from '../lib/task-assets.mjs'
 import { compactOverview, compactRun, compactTask, conditional } from '../lib/compact.mjs'
+import { reportDefect, proposeCandidate, verifyCandidate, applyCandidate, revertAsset, l5Summary } from '../lib/l5-assets.mjs'
+import { gateModelConfig, configureGateModel, testGateModelConnection, analyzeWithGateModel } from '../lib/gate-model.mjs'
 import { capabilities, settingsFor, changeSettings, fields, hostSession, listRuns, runDetail,
   protectionFor, qualitySummary, reviewRun } from '../lib/project-store.mjs'
 
@@ -92,6 +94,24 @@ export const projectTools = [
   tool('project_settings', '兼容旧面板，保存自动修复偏好。', {
     binding, revision: { type: ['integer', 'string'] }, autoRepair: { type: 'boolean' },
   }, ['binding', 'revision', 'autoRepair']),
+  tool('l5_assets', 'L5 缺陷与候选资产闭环。', {
+    binding, action: { enum: ['summary', 'report_defect', 'propose', 'verify', 'apply', 'revert'] },
+    runId: text, defectId: text, candidateId: text, auditId: text,
+    kind: { enum: ['regression-test', 'selection-rule', 'shared-method'] },
+    summary: text, behavior: text, module: text, failureSignature: text, source: text,
+    bugCommit: text, fixedCommit: text, file: text, testName: text, content: text,
+    symbol: text, targets: strings, historyCases: { type: 'array', items: { type: 'object' } }, note: text,
+  }, ['binding', 'action']),
+  tool('gate_model', '独立门禁分析模型配置与调用。', {
+    binding, action: { enum: ['get', 'configure', 'test_connection', 'analyze'] },
+    scope: { enum: ['project', 'global'] }, enabled: { type: 'boolean' },
+    provider: { enum: ['openai-compatible', 'anthropic', 'gemini', 'custom-bearer'] },
+    authMode: { enum: ['api-key', 'env', 'authorized-host'] },
+    baseUrl: text, model: text, apiKey: text, apiKeyEnv: text, clearApiKey: { type: 'boolean' },
+    dataScope: { enum: ['summary-only', 'diff-and-errors'] },
+    maxCallsPerDay: { type: 'integer' }, timeoutMs: { type: 'integer' }, maxOutputTokens: { type: 'integer' },
+    runId: text, defectId: text, prompt: text,
+  }, ['binding', 'action']),
 ]
 
 export function fromRoots(roots) {
@@ -188,7 +208,43 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
       return listRuns(root, { ...args, session: args.sessionOnly ? session : undefined })
     }
     if (name === 'run_detail') return runDetail(root, args.id)
-    if (name === 'run_review') return reviewRun(root, args.id, args.verdict, args.note)
+    if (name === 'run_review') {
+      const review = reviewRun(root, args.id, args.verdict, args.note)
+      if (args.verdict === 'missed' || args.verdict === 'false-green') {
+        const run = runDetail(root, args.id)
+        const { defect } = reportDefect(root, {
+          runId: args.id, verdict: args.verdict, source: 'run_review',
+          summary: args.note || ('run:' + args.id), module: run.module || '.', bugCommit: run.commit || null,
+        })
+        return { ...review, defectId: defect.id }
+      }
+      return review
+    }
+    if (name === 'l5_assets') {
+      if (args.action === 'summary') return l5Summary(root)
+      if (args.action === 'report_defect') return reportDefect(root, args)
+      if (args.action === 'propose') return proposeCandidate(root, args)
+      if (args.action === 'verify') return verifyCandidate(root, args.candidateId)
+      if (args.action === 'apply') {
+        const cfg = settingsFor(root, session)
+        const runner = detect(root)?.runner || null
+        const baseline = protectionFor(root)
+        const cap = capabilities(cfg.values, !!runner, !!baseline && baseline.runner === runner, cfg.layers)
+        return applyCandidate(root, session, args.candidateId, { capLevel: cap.level })
+      }
+      if (args.action === 'revert') return revertAsset(root, args.auditId || args.candidateId)
+      throw Error('未知 l5_assets action：' + args.action)
+    }
+    if (name === 'gate_model') {
+      if (args.action === 'get') return gateModelConfig(root)
+      if (args.action === 'configure') {
+        const { binding: _b, action: _a, ...patch } = args
+        return configureGateModel(root, patch)
+      }
+      if (args.action === 'test_connection') return testGateModelConnection(root)
+      if (args.action === 'analyze') return analyzeWithGateModel(root, { runId: args.runId, defectId: args.defectId, prompt: args.prompt })
+      throw Error('未知 gate_model action：' + args.action)
+    }
     if (name === 'project_resume') return resume(root, session, args.id)
     if (name === 'baseline_prepare') return runGate(root, { prepare: true, session, requirement: args.requirement })
     if (name === 'project_run') {
@@ -227,6 +283,7 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
     }
     const old = !config.changes.project.length && legacy(root, 'preview.json')
     return { project, ...config, change, runs, sessionAvailable: !!session, quality: qualitySummary(window), taskFlow: taskFlow(root),
+      l5: l5Summary(root), gateModel: gateModelConfig(root),
       protection, background: background.get(root) || null, task: recentTask(root, session),
       autoRepair: old?.autoRepair ?? config.values.autoRepair,
       lastRun: runs.items[0] || legacy(root, 'last-run.json'),

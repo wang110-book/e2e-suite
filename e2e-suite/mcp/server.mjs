@@ -111,6 +111,12 @@ const feedback = batchFeedback(args => callTool('project_run',args))
 function success(id,out) {
   respond(id, { content: [{ type:'text', text:JSON.stringify(out) }], structuredContent:out, isError:false })
 }
+function failTool(id,e) {
+  const message = String(e?.message || e)
+  const text = e?.details?.recovery ? message + '\n' + JSON.stringify(e.details) : message
+  respond(id, { content: [{ type: 'text', text }], isError: true,
+    ...(e?.details ? { structuredContent: { ...e.details, message } } : {}) })
+}
 process.stdin.setEncoding('utf8')
 process.stdin.on('data', (chunk) => {
   buf += chunk
@@ -155,21 +161,18 @@ process.stdin.on('data', (chunk) => {
         process.stdout.write('{"jsonrpc":"2.0","id":'+JSON.stringify(id)+',"result":'+catalogJSON+'}\n')
       } else if (method === 'tools/call') {
         if (params?.name === 'project_run' && params.arguments?.feedbackOnly === true && !params.arguments.once) {
-          feedback(params.arguments).then(out=>success(id,out),e=>respond(id,{
-            content:[{type:'text',text:String(e.message || e)}],isError:true
-          }))
-        } else success(id,callTool(params?.name, params?.arguments))
+          feedback(params.arguments).then(out=>success(id,out),e=>failTool(id,e))
+        } else {
+          const out = callTool(params?.name, params?.arguments)
+          if (out && typeof out.then === 'function') out.then(r=>success(id,r),e=>failTool(id,e))
+          else success(id,out)
+        }
       } else {
         respondErr(id, -32601, `method not found: ${method}`)
       }
     } catch (e) {
-      if (method === 'tools/call') {
-        // 部分客户端只转发 content。保留可读原因和同一份恢复字段。
-        const message = String(e?.message || e)
-        const text = e?.details?.recovery ? message + '\n' + JSON.stringify(e.details) : message
-        respond(id, { content: [{ type: 'text', text }], isError: true,
-          ...(e?.details ? { structuredContent: { ...e.details, message } } : {}) })
-      } else respondErr(id, -32603, String(e?.message || e))
+      if (method === 'tools/call') failTool(id,e)
+      else respondErr(id, -32603, String(e?.message || e))
     }
   }
 })

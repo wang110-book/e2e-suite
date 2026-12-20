@@ -91,10 +91,10 @@ test('repairBrief 对多方法非 sameAs 修复任务给出结构化提示，不
   assert.equal(sameAsBrief.testHint, undefined)
 })
 
-test('MCP projectTools 精简后体积低于 11.5 KiB 且保留全部 20 个工具与绑定约束', () => {
-  assert.equal(projectTools.length, 20)
+test('MCP projectTools 精简后体积低于 13.5 KiB 且保留全部 22 个工具与绑定约束', () => {
+  assert.equal(projectTools.length, 22)
   const bytes = Buffer.byteLength(JSON.stringify(projectTools))
-  assert.ok(bytes < 11500, `expected < 11500 bytes, got ${bytes}`)
+  assert.ok(bytes < 13500, `expected < 13500 bytes, got ${bytes}`)
   for (const t of projectTools) {
     if (t.inputSchema.properties.binding) {
       assert.equal(t.inputSchema.required.includes('binding'), !t.annotations.readOnlyHint, t.name)

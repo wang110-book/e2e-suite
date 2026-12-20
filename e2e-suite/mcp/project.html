@@ -83,6 +83,7 @@
           <button id="prepare">运行并建立基线</button></div>
       </details>
       <details><summary>质量指标 · 最近 50 次运行</summary><div id="quality"></div></details>
+      <details><summary>L5 资产与缺陷闭环</summary><div id="l5Assets"></div></details>
     </section>
     <section id="settings" hidden>
       <div class="row"><label for="scope">应用范围</label><select id="scope">
@@ -94,6 +95,7 @@
       <p id="preview" class="muted" aria-live="polite"></p>
       <div class="actions row"><button id="reset">恢复继承</button><button class="primary" id="save">保存设置</button></div>
       <div id="changes"></div>
+      <details><summary>独立门禁模型（可选）</summary><div id="gateModelPanel"></div></details>
     </section>
     <section id="history" hidden>
       <div class="row"><select id="filter" aria-label="筛选判定"><option value="">全部判定</option><option value="block">已拦截</option><option value="unevaluated">无法评估</option><option value="pass">放行</option></select>
@@ -473,8 +475,94 @@
     appliedFilters = {}
     $('day').value = $('module').value = ''
     records(value.runs)
+    renderL5(value.l5)
+    renderGateModel(value.gateModel)
     editor()
     tab(selectedTab)
+  }
+  function renderL5(data) {
+    const box = $('l5Assets')
+    if (!box) return
+    box.replaceChildren()
+    if (!data) { box.append(el('p','暂无 L5 资产数据')); return }
+    const pct = v => v === null || v === undefined ? '暂无' : Math.round(v * 100) + '%'
+    box.append(
+      stat('重放捕获率', pct(data.replayCaptureRate)),
+      stat('常规入口发现率', pct(data.regularDiscoveryRate)),
+      stat('重复缺陷归并 / 未重放', `${data.duplicateReportsMerged} / ${data.unreproducibleDefects}`),
+      stat('候选 / 已应用 / 已撤销', `${data.candidatesTotal} / ${data.appliedAssets} / ${data.revertedAssets}`),
+      stat('活跃选测规则 / 额外模型调用', `${data.activeSelectionRules} / ${data.extraSummaryCalls}`),
+    )
+    for (const c of data.candidates || []) {
+      const row = el('div')
+      row.className = 'field'
+      row.append(stat(`${c.kind} · ${c.status}`, c.file || c.module || c.id))
+      if (c.verification?.reason) row.append(el('small', `验证：${c.verification.reason}`))
+      const btns = el('div')
+      btns.className = 'row'
+      const makeBtn = (label, action) => {
+        const b = el('button', label)
+        b.onclick = () => perform(async () => {
+          await bound('l5_assets', { action, candidateId: c.id })
+          populate(await bound('project_overview', {}))
+          notify('L5 操作已完成：' + action)
+        })
+        return b
+      }
+      if (c.status === 'candidate' || c.status === 'rejected') btns.append(makeBtn('重放验证', 'verify'))
+      if (c.status === 'verified') btns.append(makeBtn('应用资产', 'apply'))
+      if (c.status === 'applied') btns.append(makeBtn('撤销回退', 'revert'))
+      if (btns.children.length) row.append(btns)
+      box.append(row)
+    }
+  }
+  function renderGateModel(cfg) {
+    const box = $('gateModelPanel')
+    if (!box) return
+    box.replaceChildren()
+    if (!cfg) return
+    const enabled = el('select'); enabled.innerHTML = '<option value="false">关闭</option><option value="true">启用</option>'
+    enabled.value = String(!!cfg.enabled)
+    const provider = el('select'); provider.innerHTML = '<option value="openai-compatible">openai-compatible</option><option value="anthropic">anthropic</option><option value="gemini">gemini</option><option value="custom-bearer">custom-bearer</option>'
+    provider.value = cfg.provider || 'openai-compatible'
+    const authMode = el('select'); authMode.innerHTML = '<option value="api-key">api-key</option><option value="env">env</option><option value="authorized-host">authorized-host</option>'
+    authMode.value = cfg.authMode || 'api-key'
+    const dataScope = el('select'); dataScope.innerHTML = '<option value="summary-only">summary-only</option><option value="diff-and-errors">diff-and-errors</option>'
+    dataScope.value = cfg.dataScope || 'summary-only'
+    const baseUrl = el('input'); baseUrl.placeholder = 'https://...'; baseUrl.value = cfg.baseUrl || ''
+    const model = el('input'); model.placeholder = '模型名'; model.value = cfg.model || ''
+    const apiKeyEnv = el('input'); apiKeyEnv.placeholder = '环境变量名（authMode=env）'; apiKeyEnv.value = cfg.apiKeyEnv || ''
+    const apiKey = el('input'); apiKey.type = 'password'; apiKey.placeholder = cfg.hasApiKey ? '已保存（留空保留）' : 'API Key（只写不回显）'
+    const maxCalls = el('input'); maxCalls.type = 'number'; maxCalls.min = '1'; maxCalls.max = '500'; maxCalls.value = String(cfg.maxCallsPerDay ?? 20)
+    const line = (label, node) => { const w = el('div'); w.className = 'field row'; w.append(el('span', label), node); return w }
+    box.append(
+      stat('当前状态 / 今日调用', `${cfg.enabled ? '已启用' : '未启用'} · ${cfg.callsToday}/${cfg.maxCallsPerDay}`),
+      stat('凭据状态', cfg.hasApiKey ? (cfg.apiKeyPreview || '已配置') : '未配置'),
+      line('启用', enabled), line('提供商', provider), line('认证方式', authMode),
+      line('Base URL', baseUrl), line('模型', model), line('环境变量', apiKeyEnv),
+      line('API Key', apiKey), line('数据范围', dataScope), line('每日上限', maxCalls),
+    )
+    const actions = el('div'); actions.className = 'actions row'
+    const saveBtn = el('button', '保存模型配置'); saveBtn.className = 'primary'
+    saveBtn.onclick = () => perform(async () => {
+      const patch = {
+        action: 'configure', scope: 'project', enabled: enabled.value === 'true',
+        provider: provider.value, authMode: authMode.value, baseUrl: baseUrl.value.trim(),
+        model: model.value.trim(), apiKeyEnv: apiKeyEnv.value.trim(),
+        dataScope: dataScope.value, maxCallsPerDay: Number(maxCalls.value),
+      }
+      if (apiKey.value.trim()) patch.apiKey = apiKey.value.trim()
+      await bound('gate_model', patch)
+      populate(await bound('project_overview', {}))
+      notify('独立门禁模型配置已保存')
+    })
+    const testBtn = el('button', '测试连接')
+    testBtn.onclick = () => perform(async () => {
+      const res = await bound('gate_model', { action: 'test_connection' })
+      notify(res.ok ? '模型连接成功' : '连接失败：' + (res.error || '未知错误'), !res.ok)
+    })
+    actions.append(testBtn, saveBtn)
+    box.append(actions)
   }
   function records(page, append=false) {
     if (!append) {
