@@ -57,6 +57,11 @@ function at([lo],i) {
   return lo===false ? !!i : lo+i
 }
 
+function inDomain(dims,args) {
+  return Array.isArray(args) && args.length===dims.length && dims.every(([lo,hi],i)=>
+    lo===false ? typeof args[i]==='boolean' : Number.isSafeInteger(args[i]) && args[i]>=lo && args[i]<=hi)
+}
+
 // 每条关系必须可在声明域内构造一对输入。关系只选择输入，预期仍由独立公式给出。
 function relationSeeds(rule,add) {
   const {domains,relations=[],anchors=[]}=rule
@@ -103,7 +108,7 @@ function verifyPairs(rule,examples) {
 }
 
 // 针对 x-y 及 floor(x*y/d) 选取成组输入。保留其余维度，避免靠题目特定值匹配。
-function arithmeticEdges(dims,expr,slots,add) {
+function arithmeticTargets(dims,expr) {
   const targets=[]
   function visit(t,depth=0) {
     if (!Array.isArray(t) || depth>=16 || targets.length>=4) return
@@ -118,6 +123,10 @@ function arithmeticEdges(dims,expr,slots,add) {
     for (const a of t.slice(1)) visit(a,depth+1)
   }
   visit(expr)
+  return targets
+}
+
+function arithmeticEdges(dims,targets,slots,add) {
   for (const {i,j,d} of targets) {
     const limit=Math.floor(slots/targets.length)
     let used=0
@@ -134,6 +143,59 @@ function arithmeticEdges(dims,expr,slots,add) {
       }
     }
   }
+}
+
+// 取整以多个商的跳变点和全额扣减点为中心。差值用等量平移、交换和缺口两侧。
+// 候选只改变参数，预期仍由开工公式计算。多个运算交替取点，避免先遇到的分支耗尽预算。
+function* businessPairs(dims,{i,j,d}) {
+  const [lo,hi]=dims[i], [min,max]=dims[j]
+  const row=(x,y)=>dims.map(([v],n)=>n===i?x:n===j?y:v)
+  const scales=[1,2,5,10,20,50,100,200,500,1000,2000,5000,10000]
+  if (d) {
+    const xs=new Set([hi,hi-1,lo+1,...scales,...scales.map(n=>n-1),...scales.map(n=>n+1)])
+    for (const x of xs) {
+      if (x<=0 || x<lo || x>hi) continue
+      for (const q of [1,2,5,10,100]) {
+        if (!Number.isSafeInteger(q*d)) break
+        const pivot=Math.ceil(q*d/x)
+        for (const y of [pivot-1,pivot,pivot+1]) yield row(x,y)
+        if (q===1) {
+          for (const y of [d-1,d,d+1,0,1,max]) yield row(x,y)
+          for (const parts of [2,4,5,10]) yield row(x,Math.floor(d/parts))
+        }
+      }
+    }
+  } else {
+    const lower=Math.max(lo,min), upper=Math.min(hi,max)
+    if (lower>upper) return
+    const pivots=new Set([lower,upper, ...scales, ...scales.map(n=>n-1)])
+    for (let k=1;k<16;k++) pivots.add(lower+Math.floor((upper-lower)*k/16))
+    for (const n of pivots) {
+      if (n<lower || n>upper) continue
+      for (const delta of [0,1,2,5,10,20,50,100]) {
+        yield row(n,n-delta)
+        yield row(n-delta,n)
+        if (!delta) {
+          for (const edge of [min,min+1,max-1,max]) yield row(n,edge)
+          for (const edge of [lo,lo+1,hi-1,hi]) yield row(edge,n)
+        }
+      }
+    }
+  }
+}
+
+function addBusinessInputs(dims,targets,slots,add,seen) {
+  const active=targets.map(t=>businessPairs(dims,t))
+  const before=seen.size
+  while (active.length && seen.size-before<slots) {
+    const source=active.shift()
+    const next=source.next()
+    if (!next.done) {
+      add(next.value)
+      active.push(source)
+    }
+  }
+  return seen.size-before
 }
 
 // 小整数域逐点覆盖；大域取端点、同值、相邻值及可复现的内部组合。
@@ -153,16 +215,12 @@ export function combinations(rule,limit=64,sampleLimit=64,history=[],extra={}) {
     seen.add(key)
   }
   function addSafe(args) {
-    if (!Array.isArray(args) || args.length!==dims.length || !dims.every(([lo,hi],i)=>
-      lo===false ? typeof args[i]==='boolean' : Number.isSafeInteger(args[i]) && args[i]>=lo && args[i]<=hi)) return
+    if (!inDomain(dims,args)) return
     add(args)
   }
   // 差异候选不得挤掉必测关系、历史点和端点。域内的公式错误必须向上传递。
   for (const row of anchors) add(row)
   relationSeeds(rule,add)
-  const before=examples.length
-  for (const row of history) add(row)
-  const reused=examples.length-before
   if (size>limit) {
     for (const side of [0,1]) {
       const corner=dims.map(d=>d[side])
@@ -175,12 +233,20 @@ export function combinations(rule,limit=64,sampleLimit=64,history=[],extra={}) {
   for (const row of faultInputs) addSafe(row)
   // 同一输入可能同时来自已提交的测试模板和运行记录，只执行、计数一次。
   const faultReused=new Set(faultInputs.map(row=>JSON.stringify(row)).filter(key=>seen.has(key))).size
+  const before=examples.length
+  // 普通模板只占部分名额，不能把已确认的故障、差异候选和关系点挤出预算。
+  for (const row of history) {
+    if (examples.length-before>=Math.floor(cap/4)) break
+    addSafe(row)
+  }
+  const reused=examples.length-before
   const beforeDiff=examples.length
   for (const row of diffInputs) {
     if (examples.length-beforeDiff>=Math.floor(cap/4)) break
     addSafe(row)
   }
   const diffMatched=examples.length-beforeDiff
+  let businessMatched=0
   if (size<=limit) {
     for (let n=0;n<size;n++) {
       let k=n
@@ -230,7 +296,10 @@ export function combinations(rule,limit=64,sampleLimit=64,history=[],extra={}) {
         }
       }
     }
-    arithmeticEdges(dims,rule.expect,Math.min(cap-examples.length,Math.floor(cap/4)),add)
+    const targets=arithmeticTargets(dims,rule.expect)
+    arithmeticEdges(dims,targets,Math.min(cap-examples.length,Math.floor(cap/4)),add)
+    if (cap>=128) businessMatched=addBusinessInputs(dims,targets,
+      Math.min(cap-examples.length,Math.floor(cap/3)),addSafe,seen)
     // 先覆盖常用的小值和成对组合，再在每个维度分层抽样。只计算预期，不调用业务方法。
     if (cap>64) {
       for (let i=0;i<dims.length;i++) for (let j=i+1;j<dims.length;j++) {
@@ -252,8 +321,26 @@ export function combinations(rule,limit=64,sampleLimit=64,history=[],extra={}) {
     }
   }
   const pairs=verifyPairs(rule,examples)
+  const missingFaults=new Set(faultInputs.filter(row=>inDomain(dims,row))
+    .map(row=>JSON.stringify(row)).filter(key=>!seen.has(key))).size
   return {examples,size,...(pairs?{pairs}:{}),...(reused?{reused}:{}),
+    ...(missingFaults?{missingFaults}:{}),...(businessMatched?{businessMatched}:{}),
     ...(diffMatched?{diffMatched}:{}),...(faultReused?{faultReused}:{})}
+}
+
+// 先交替各来源的首尾，再向中间取点。避免一份长表独占多模块的历史名额。
+export function mergeHistory(groups,limit) {
+  const unique=new Map()
+  const longest=Math.max(0,...groups.map(rows=>rows.length))
+  for (let i=0;i<longest;i++) {
+    for (const rows of groups) {
+      if (i>=rows.length) continue
+      const args=rows[i%2 ? rows.length-1-(i>>1) : i>>1]
+      unique.set(JSON.stringify(args),args)
+      if (unique.size>=limit) return [...unique.values()]
+    }
+  }
+  return [...unique.values()]
 }
 
 // 只取已冻结且通过过的同源模板中的输入。旧预期、源文件和测试脚本都不参与计算。
@@ -261,11 +348,11 @@ export function historyInputs(root,task,assets,entry,via,rule,limit) {
   if (!entry.callers?.length || rule.domains.reduce((n,d)=>n*width(d),1)<=limit) return []
   const accepted=new Set(task.protectedCases)
   const files=new Set(assets.tests.filter(t=>t.names.length===1 && accepted.has(t.names[0])).map(t=>t.file))
-  const result=[],keys=new Set()
+  const groups=[]
   const preferred=new Set(task.recoveredFiles||[])
   const callers=entry.callers.filter(f=>files.has(f))
   callers.sort((a,b)=>Number(preferred.has(b))-Number(preferred.has(a)))
-  for (const file of callers.slice(0,8)) {
+  for (const file of callers.slice(0,16)) {
     if (!task.frozen[file] || task.frozen[file]!==assets.hashes[file]) continue
     const source=fs.readFileSync(localFile(root,file),'utf8')
     if (hash(source)!==task.frozen[file]) continue
@@ -279,22 +366,21 @@ export function historyInputs(root,task,assets,entry,via,rule,limit) {
     if (!text.startsWith(header)) continue
     const literals=py ? /(?:subject\(\*|for args, expected in )json\.loads\(("(?:\\.|[^"\\])*")\)/g
       : /(?:subject\(\.\.\.|for \(const \[args, expected\] of )JSON\.parse\(("(?:\\.|[^"\\])*")\)/g
+    const result=[]
     for (const match of text.matchAll(literals)) {
       let values
       try {values=JSON.parse(JSON.parse(match[1]))} catch {continue}
       if (!Array.isArray(values)) continue
-      const rows=match[0].startsWith('for ')?values.slice(0,64).map(pair=>pair?.[0]):[values]
+      const rows=match[0].startsWith('for ')?values.slice(0,4096).map(pair=>pair?.[0]):[values]
       for (const args of rows) {
-        if (!Array.isArray(args)) continue
-        try {expected(rule,args)} catch {continue}
-        const key=JSON.stringify(args)
-        if (!keys.has(key)) result.push(args)
-        keys.add(key)
-        if (result.length===8) return result
+        if (result.length>=4096) break
+        if (inDomain(rule.domains,args)) result.push(args)
       }
+      if (result.length>=4096) break
     }
+    if (result.length) groups.push(result)
   }
-  return result
+  return mergeHistory(groups,256)
 }
 
 export function samplingPlan(budgetMs,asynchronous,perCallUs,risk={}) {

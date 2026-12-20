@@ -60,12 +60,14 @@ export function repairBrief(task, binding, config, assets, guidance) {
     return {...result,next:'task_characterize'}
   }
   if (!last || task.reason==='awaiting-verification' || task.reason==='correction-not-applied') {
+    take(result,'files',task.files)
     take(result,'checks',task.checks)
     if (task.testPlan && task.autoBackfill!==false && Math.min(config.level,task.level)>=3) {
       take(result,'testPlan',task.testPlan)
       result.autoBackfill=task.testPlan[0].strategy!=='supply-matrix'
     }
     if (task.autoBackfill===false) result.autoBackfill=false
+    if (result.checks?.some(c=>c.behavior===result.title)) delete result.title
     return {...result,next:'task_verify'}
   }
   const kind=failureKind(task,last)
@@ -77,6 +79,7 @@ export function repairBrief(task, binding, config, assets, guidance) {
     for (const key of ['regressions','historical','unexpected']) take(result,key,a[key])
   }
   if (['verified','completed-with-history'].includes(task.state)) {
+    if (task.state==='verified') delete result.title
     result.next=task.state==='verified'?'done':'report-history'
   } else {
     take(result,'files',task.files)
@@ -112,6 +115,10 @@ export function repairBrief(task, binding, config, assets, guidance) {
       return item
     })
     if (focus.length>5) (result.truncated ??= {}).focus=focus.length
+    if (result.focus.some(f=>f.behavior===result.title)) delete result.title
+    if (allowed && task.methods.length>1 && /万分比|折扣|入账|清算|结算/.test(task.title)) {
+      result.testHint='用独立公式逐入口校验零值、满额、超额和多次取整临界点两侧，不能仅比较两端相等。'
+    }
     if (task.stalled) {
       const prior=task.history.findLast(h=>h.edit || h.changes?.charged)
       if (prior) result.lastAttempt={runId:prior.runId,file:prior.edit?.file,

@@ -48,7 +48,7 @@ export const projectTools = [
   tool('task_start', '已知目标文件可直接建任务，返回 relatedAssets 和 guidance。checks 填行为和用例名，files 仅列获准修复的实现。空项目先加特征测试并调用 task_characterize。',
     { binding, title: text, autoBackfill:{type:'boolean',description:'false 关闭首验按计划补测'}, files: strings, checks: { type: 'array', items: check }, methods: { type: 'array', items: method } },
     ['binding', 'title', 'files', 'checks']),
-  tool('task_get', '各视图下唯一未完成任务可省 id。交接用 view=repair 取计划、绑定与下一步。完整历史用 full。', { binding, id: text, ifNoneMatch }, ['binding'], true),
+  tool('task_get', '唯一活动任务可省 id。repair 返回绑定、文件与计划，按 files 一次读取，autoBackfill=true 时直接改实现再 task_verify。完整历史用 full。', { binding, id: text, ifNoneMatch }, ['binding'], true),
   tool('task_characterize', '仅用于零测试受限任务。在未改动的旧实现上执行新写的特征测试。全部通过后保护这些用例，不得把新需求当作历史行为。',
     taskRef, ['binding','id','revision']),
   tool('task_probe','按需复核已通过补测的变异效果，不签发验收。',

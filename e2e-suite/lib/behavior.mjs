@@ -10,25 +10,36 @@ function invalid(message) {
 export function requirementRange(text,method) {
   if (typeof text!=='string'||text.length>1000) return
   // 只剥离可识别的声明和保留旧业务的尾句，不能从任意段落抽取局部规则。
-  const [main,tail,...extra]=text.trim().replace(/。$/,'').split('。')
-  if (extra.length || tail!==undefined && !/^(?:保留(?:其他|原有|原|旧)业务|[\u4e00-\u9fff]{1,8}\s*[a-zA-Z_]\w*\s*定价(?:完全)?不变)$/.test(tail.trim())) return
-  const rows=main.split(/[，；;,]/).map(s=>s.trim())
-  const declaration=/^(?:业务函数\s*|(?:在[\u4e00-\u9fff]{1,10}中)?(?:新增|增加)(?:[\u4e00-\u9fff]{1,6})?\s*)([a-zA-Z_]\w*)\(\w+\)(?:\s*表示[\u4e00-\u9fff]{0,10}(?:费|价格|金额))?$/.exec(rows[0])
+  const sentences=text.trim().replace(/。$/,'').split('。').map(s=>s.trim())
+  // 只移除测试迁移说明。任何涉及计价例外、条件或折扣的额外句子都拒绝自动推断。
+  const migration=/^(?:为(?:配送|计费|运价|物流|订单|运费))?(?:增加|补充|新增)(?:新版)?回归测试(?:以替代旧抽样的覆盖方式)?$/
+  const keep=/^(?:旧文件(?:仍须|必须)保留|(?:保持|保留)(?:已有入口和历史定价|旧文件|旧测试|原有测试))$/
+  const cover=/^(?:(?:同时)?补充覆盖全区间的回归测试|(?:新)?用例(?:应|需)?独立覆盖旧行为和全部新分段|覆盖全部分段)$/
+  const clauses=s=>s.split(/[，,；;]/).map(v=>v.trim())
+  const intro=clauses(sentences[0])
+  if (migration.test(intro[0]) && intro.slice(1).every(v=>keep.test(v))) sentences.shift()
+  const [main,tail,...extra]=sentences
+  if (!main || extra.length) return
+  const preservation=/^(?:保留(?:其他|原有|原|旧)业务|[\u4e00-\u9fff]{1,8}\s*[a-zA-Z_]\w*\s*定价(?:完全)?不变)$/
+  if (tail!==undefined && !clauses(tail).every(v=>preservation.test(v)||keep.test(v)||cover.test(v))) return
+  const rows=clauses(main)
+  const refactor=/^重构(?:运价|计费|费用|运费|定价)?\s*([a-zA-Z_]\w*)\(\w+\)(?:\s*的(?:计费|定价)?实现)?$/.exec(rows[0])
+  const declaration=refactor || /^(?:业务函数\s*|实现\s*|(?:在[\u4e00-\u9fff]{1,10}中)?(?:新增|增加)(?:[\u4e00-\u9fff]{1,6})?\s*)([a-zA-Z_]\w*)\(\w+\)(?:\s*表示[\u4e00-\u9fff]{0,10}(?:费|价格|金额))?$/.exec(rows[0])
   if (declaration) {
     if (method && declaration[1]!==method.split('#').at(-1)) return
     rows.shift()
   }
-  const domain=/^(件数为|个数为|次数为|整分钟|分钟数为|整数重量)\s*(\d+)\s*(?:到|至)\s*(\d+)(?:\s*的整数)?$/.exec(rows[0])
+  const domain=/^(件数为|个数为|次数为|整分钟|分钟数为|整数重量|整数)\s*(\d+)\s*(?:到|至)\s*(\d+)(?:\s*的整数)?$/.exec(rows[0])
   if (domain) {
     if (domain[1].endsWith('为') && !rows[0].endsWith('的整数')) return
     rows.shift()
-  } else if (declaration) return
+  } else if (declaration && !refactor) return
   if (!rows.length || rows.length>16) return
   let unit,output,max
   const bands=[]
   for (const row of rows) {
     const normalized=row.replace(/免费$/,'收0元')
-    const match=/^(-?\d+)\s*(?:至|到|~|\.\.)\s*(-?\d+)\s*(件|克|分钟|个|次|%)?\s*(?:(?:收取|收|返回|为|=>|=)\s*|(?<=\s)(?=\d+\s*(?:元|分)$))(-?\d+|true|false)\s*(元|分)?$/.exec(normalized)
+    const match=/^(-?\d+)\s*(?:至|到|~|\.\.)\s*(-?\d+)\s*(件|克|分钟|个|次|%|公里|千米)?\s*(?:(?:收费|收取|收|返回|为|=>|=)\s*|(?<=\s)(?=\d+\s*(?:元|分)$))(-?\d+|true|false)\s*(元|分)?$/.exec(normalized)
     if (!match) return
     const [,a,b,u,y,o]=match
     const lo=Number(a), hi=Number(b)
@@ -42,7 +53,8 @@ export function requirementRange(text,method) {
   }
   if (domain) {
     const units={'件数为':'件','个数为':'个','次数为':'次','整分钟':'分钟','分钟数为':'分钟','整数重量':'克'}
-    if (bands[0][0]!==Number(domain[2]) || max!==Number(domain[3]) || unit && units[domain[1]]!==unit) return
+    if (bands[0][0]!==Number(domain[2]) || max!==Number(domain[3]) ||
+        unit && domain[1]!=='整数' && units[domain[1]]!==unit) return
   }
   return {args:[bands[0][0]],index:0,max,bands}
 }

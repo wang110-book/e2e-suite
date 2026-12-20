@@ -356,6 +356,7 @@
       const total=k=>assets.reduce((n,a)=>n+(a.behavior[k]||0),0)
       view.append(stat('优先复用历史输入',total('reused')+' 项次'),stat('业务关系',total('pairs')+' 对'))
       if (total('diffMatched')>0) view.append(stat('变更驱动新增输入',total('diffMatched')+' 项次'))
+      if (total('businessMatched')>0) view.append(stat('取整与差值新增输入',total('businessMatched')+' 项次'))
       if (total('faultReused')>0) view.append(stat('历史故障输入重放',total('faultReused')+' 项次'))
       const paired=assets.filter(a=>a.sharedRule)
       if (paired.length) view.append(stat('跨模块同源规则',paired.map(a=>a.test).join('、')),

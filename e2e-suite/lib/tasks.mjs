@@ -8,7 +8,7 @@ import { guidance, missingCheck, projectHints, refuse } from './task-guidance.mj
 import { describeTestChange } from './frozen-delta.mjs'
 import { assetPage, compactTask, conditional, relatedAssets } from './compact.mjs'
 import { probeBehavior } from './behavior-probe.mjs'
-import { bindPlans, samplingPlan, combinations, historyInputs, correctedSamples, expected, verifyRules } from './behavior-plan.mjs'
+import { bindPlans, samplingPlan, combinations, historyInputs, mergeHistory, correctedSamples, expected, verifyRules } from './behavior-plan.mjs'
 import { candidateRunner, confirmDynamic } from './candidate.mjs'
 import { planBehavior, behaviorSummary } from './behavior.mjs'
 import { checkExample, decodedExample } from './example-input.mjs'
@@ -249,7 +249,7 @@ function start(root, session, args) {
   const runner = baseline?.runner || initialRun.runner
   const { level, limit, managed } = policy(root, session, baseline || { runner }, !baseline)
   const methodIds=new Set(methods.map(m=>m.id))
-  const faults=baseline && methodIds.size ? inheritedFaults(root,baseline,before.head,{methodIds}).slice(0,32) : []
+  const faults=baseline && methodIds.size ? inheritedFaults(root,baseline,before.head,{methodIds}) : []
   const task = { id, title, owner: sessionKey(session), baselineId: baseline?.id ?? null, beforeRun: initialRun.runId,
     ...(managed ? {managed:true} : {}),
     ...(baseline ? {} : { bootstrap: { status: 'unprotected', levelCeiling: level, source: before } }),
@@ -621,9 +621,8 @@ function applyPlans(root,task,config) {
     const risk={...mergeRisk(diffs.map(d=>d.risk)),hasHistoryFaults:faultInputs.length>0}
     const sampling=samplingPlan(config.budgetMs/task.testPlan.length,asyncCall,rule.perCallUs,risk)
     const byMethod=entries.map((e,i)=>historyInputs(root,task,assets,e,routes[i],rule,sampling.limit))
-    const history=new Map()
-    for (let i=0;i<8;i++) for (const rows of byMethod) if (rows[i]) history.set(JSON.stringify(rows[i]),rows[i])
-    const batch={...combinations(rule,sampling.limit,sampling.sampleLimit,[...history.values()].slice(0,8),{diffInputs,faultInputs}),sampling,primary}
+    const history=mergeHistory(byMethod,256)
+    const batch={...combinations(rule,sampling.limit,sampling.sampleLimit,history,{diffInputs,faultInputs}),sampling,primary}
     for (const p of group) shared.set(p.test,batch)
   }
   for (const plan of task.testPlan) {
@@ -644,6 +643,10 @@ function applyPlans(root,task,config) {
       const sampling=samplingPlan(config.budgetMs/task.testPlan.length,asynchronous,rule?.perCallUs,risk)
       const history=historyInputs(root,task,assets,entry,via,rule,sampling.limit)
       generated={...combinations(rule,sampling.limit,sampling.sampleLimit,history,{diffInputs,faultInputs}),sampling}
+    }
+    if (generated?.missingFaults) {
+      refuse('fault-budget-exceeded','本次抽样无法容纳全部域内故障点，请拆分验收范围或调整预算。',
+        'review-budget','task_get',{test:plan.test,missingFaults:generated.missingFaults})
     }
     const matrix=generated ? {examples:generated.examples} : {auto:true}
     backfill(root,task,{...rec,method:plan.method,matrix,via},assets,config,generated,true)
@@ -689,6 +692,7 @@ function backfill(root, task, args, assets, config, generated, integrated=false)
     if (generated.reused) matrix.summary.reused=generated.reused
     if (generated.diffMatched) matrix.summary.diffMatched=generated.diffMatched
     if (generated.faultReused) matrix.summary.faultReused=generated.faultReused
+    if (generated.businessMatched) matrix.summary.businessMatched=generated.businessMatched
     matrix.summary.sampling=generated.sampling.reason
     if (generated.sampling.tier) matrix.summary.riskTier=generated.sampling.tier
     matrix.summary.strategy='property'
