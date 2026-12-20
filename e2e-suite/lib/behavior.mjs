@@ -6,55 +6,79 @@ function invalid(message) {
   refuse('invalid-matrix',message,'review-example','task_backfill')
 }
 
-// 仅接受完整、连续、无歧义的单参数整数规则。缺一段或单位不一致时不能外推。
+const UNSAFE_QUALIFIER = /优惠|折扣|会员|节假日|活动|例外|补贴|减免|discount|vip|member|holiday|promo|coupon|except|unless/i
+const ZH_MIGRATION = /(?:新增|增加|补充|构建).*(?:回归)?测试/
+const ZH_KEEP = /(?:(?:旧文件|旧测试|原有测试|原测试).*(?:保留|不变)|(?:保留|保持).*(?:旧文件|旧测试|原有测试|原测试|原有业务|原业务|旧业务|其他业务|已有入口|历史定价))/
+const ZH_COVER = /(?:覆盖|验证).*(?:全部分段|全区间|全部区间|所有分段|所有区间|旧行为和全部新分段)/
+const ZH_PRESERVE_FN = /^[\u4e00-\u9fff]{1,8}\s*[a-zA-Z_]\w*\s*定价(?:完全)?不变$/
+const EN_MIGRATION = /^(?:add|create|update)\s+(?:new\s+)?regression\s+tests?$/i
+const EN_KEEP = /^(?:keep|preserve)\s+(?:existing|old|legacy|other)\s+(?:tests?|files?|behavior|pricing|entries)$/i
+const EN_COVER = /^cover\s+all\s+(?:ranges|tiers|bands|segments)$/i
+
+const isNeutralClause = (c, allowCover = false) => {
+  if (!c || UNSAFE_QUALIFIER.test(c)) return false
+  return ZH_KEEP.test(c) || ZH_PRESERVE_FN.test(c) || EN_KEEP.test(c) ||
+    (allowCover && (ZH_COVER.test(c) || EN_COVER.test(c)))
+}
+
+const isMigrationClause = c => !UNSAFE_QUALIFIER.test(c) && (ZH_MIGRATION.test(c) || EN_MIGRATION.test(c))
+
+// 仅接受完整、连续、无歧义的单参数整数规则（支持中英文）。缺一段、单位不一致或含额外优惠条件时拒绝推断。
 export function requirementRange(text,method) {
   if (typeof text!=='string'||text.length>1000) return
-  // 只剥离可识别的声明和保留旧业务的尾句，不能从任意段落抽取局部规则。
-  const sentences=text.trim().replace(/。$/,'').split('。').map(s=>s.trim())
-  // 只移除测试迁移说明。任何涉及计价例外、条件或折扣的额外句子都拒绝自动推断。
-  const migration=/^(?:为(?:配送|计费|运价|物流|订单|运费))?(?:增加|补充|新增)(?:新版)?回归测试(?:以替代旧抽样的覆盖方式)?$/
-  const keep=/^(?:旧文件(?:仍须|必须)保留|(?:保持|保留)(?:已有入口和历史定价|旧文件|旧测试|原有测试))$/
-  const cover=/^(?:(?:同时)?补充覆盖全区间的回归测试|(?:新)?用例(?:应|需)?独立覆盖旧行为和全部新分段|覆盖全部分段)$/
-  const clauses=s=>s.split(/[，,；;]/).map(v=>v.trim())
-  const intro=clauses(sentences[0])
-  if (migration.test(intro[0]) && intro.slice(1).every(v=>keep.test(v))) sentences.shift()
+  const sentences=text.trim().replace(/[。.]$/,'').split(/(?:。|(?<!\.)\.(?!\.))\s*/).map(s=>s.trim())
+  const clauses=s=>s.split(/[，,；;]/).map(v=>v.trim()).filter(Boolean)
+  const intro=clauses(sentences[0]||'')
+  if (intro.length && isMigrationClause(intro[0]) && intro.slice(1).every(v=>isNeutralClause(v))) sentences.shift()
   const [main,tail,...extra]=sentences
   if (!main || extra.length) return
-  const preservation=/^(?:保留(?:其他|原有|原|旧)业务|[\u4e00-\u9fff]{1,8}\s*[a-zA-Z_]\w*\s*定价(?:完全)?不变)$/
-  if (tail!==undefined && !clauses(tail).every(v=>preservation.test(v)||keep.test(v)||cover.test(v))) return
+  if (tail!==undefined && !clauses(tail).every(v=>isNeutralClause(v,true))) return
   const rows=clauses(main)
-  const refactor=/^重构(?:运价|计费|费用|运费|定价)?\s*([a-zA-Z_]\w*)\(\w+\)(?:\s*的(?:计费|定价)?实现)?$/.exec(rows[0])
-  const declaration=refactor || /^(?:业务函数\s*|实现\s*|(?:在[\u4e00-\u9fff]{1,10}中)?(?:新增|增加)(?:[\u4e00-\u9fff]{1,6})?\s*)([a-zA-Z_]\w*)\(\w+\)(?:\s*表示[\u4e00-\u9fff]{0,10}(?:费|价格|金额))?$/.exec(rows[0])
+  const zhRefactor=/^重构(?:[\u4e00-\u9fff]{0,6})?\s*([a-zA-Z_]\w*)\(\w+\)(?:\s*的(?:[\u4e00-\u9fff]{0,6})?实现)?$/.exec(rows[0])
+  const enRefactor=/^refactor\s+([a-zA-Z_]\w*)\(\w+\)$/i.exec(rows[0])
+  const refactor=zhRefactor || enRefactor
+  const declaration=refactor ||
+    /^(?:业务函数\s*|实现\s*|(?:在[\u4e00-\u9fff]{1,10}中)?(?:新增|增加)(?:[\u4e00-\u9fff]{1,6})?\s*)([a-zA-Z_]\w*)\(\w+\)(?:\s*表示[\u4e00-\u9fff]{0,10}(?:费|价格|金额))?$/.exec(rows[0]) ||
+    /^(?:implement|add|function)\s+([a-zA-Z_]\w*)\(\w+\)$/i.exec(rows[0])
   if (declaration) {
     if (method && declaration[1]!==method.split('#').at(-1)) return
     rows.shift()
   }
-  const domain=/^(件数为|个数为|次数为|整分钟|分钟数为|整数重量|整数)\s*(\d+)\s*(?:到|至)\s*(\d+)(?:\s*的整数)?$/.exec(rows[0])
+  const zhDomain=/^(件数为|个数为|次数为|整分钟|分钟数为|整数重量|整数)\s*(-?\d+)\s*(?:到|至)\s*(-?\d+)(?:\s*的整数)?$/.exec(rows[0])
+  const enDomain=/^(?:integer|int|for)\s+(-?\d+)\s*(?:to|\.\.)\s*(-?\d+)$/i.exec(rows[0])
+  const domain=zhDomain || enDomain
   if (domain) {
-    if (domain[1].endsWith('为') && !rows[0].endsWith('的整数')) return
+    if (zhDomain && zhDomain[1].endsWith('为') && !rows[0].endsWith('的整数')) return
     rows.shift()
   } else if (declaration && !refactor) return
   if (!rows.length || rows.length>16) return
   let unit,output,max
   const bands=[]
   for (const row of rows) {
-    const normalized=row.replace(/免费$/,'收0元')
-    const match=/^(-?\d+)\s*(?:至|到|~|\.\.)\s*(-?\d+)\s*(件|克|分钟|个|次|%|公里|千米)?\s*(?:(?:收费|收取|收|返回|为|=>|=)\s*|(?<=\s)(?=\d+\s*(?:元|分)$))(-?\d+|true|false)\s*(元|分)?$/.exec(normalized)
+    const normalized=row.replace(/免费$/,'收0元').replace(/\bfree$/i,'=> 0')
+    const zhMatch=/^(-?\d+)\s*(?:至|到|~|\.\.)\s*(-?\d+)\s*(件|克|分钟|个|次|%|公里|千米)?\s*(?:(?:收费|收取|收|返回|为|=>|=)\s*|(?<=\s)(?=\d+\s*(?:元|分)$))(-?\d+|true|false)\s*(元|分)?$/.exec(normalized)
+    const enMatch=/^(-?\d+)\s*(?:to|~|\.\.)\s*(-?\d+)\s*(items?|units?|km|g|mins?|minutes?|%)?\s*(?:(?:charges?|costs?|returns?)\s+|(?:=>|->|=|:)\s*)(-?\d+|true|false)(?:\s*(usd|cents?|dollars?))?$/i.exec(normalized)
+    const match=zhMatch || enMatch
     if (!match) return
     const [,a,b,u,y,o]=match
     const lo=Number(a), hi=Number(b)
-    const value=y==='true'?true:y==='false'?false:Number(y)
+    const yLower=y.toLowerCase()
+    const value=yLower==='true'?true:yLower==='false'?false:Number(y)
+    const normU=u?.toLowerCase()
+    const normO=o?.toLowerCase()
     if (![lo,hi].every(Number.isSafeInteger) || lo>hi || typeof value==='number'&&!Number.isSafeInteger(value) ||
-        o && typeof value!=='number' || bands.length && (u!==unit || o!==output || lo!==max+1)) return
+        normO && typeof value!=='number' || bands.length && (normU!==unit || normO!==output || lo!==max+1)) return
     bands.push([lo,value])
-    unit=u
-    output=o
+    unit=normU
+    output=normO
     max=hi
   }
   if (domain) {
+    const loBound=Number(zhDomain ? zhDomain[2] : enDomain[1])
+    const hiBound=Number(zhDomain ? zhDomain[3] : enDomain[2])
     const units={'件数为':'件','个数为':'个','次数为':'次','整分钟':'分钟','分钟数为':'分钟','整数重量':'克'}
-    if (bands[0][0]!==Number(domain[2]) || max!==Number(domain[3]) ||
-        unit && domain[1]!=='整数' && units[domain[1]]!==unit) return
+    if (bands[0][0]!==loBound || max!==hiBound ||
+        zhDomain && unit && zhDomain[1]!=='整数' && units[zhDomain[1]]!==unit) return
   }
   return {args:[bands[0][0]],index:0,max,bands}
 }

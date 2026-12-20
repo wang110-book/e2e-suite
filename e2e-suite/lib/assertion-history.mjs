@@ -1,5 +1,40 @@
 import fs from 'node:fs'
+import path from 'node:path'
 import {git,hash,isTest,localFile} from './task-assets.mjs'
+
+const tsTestFile = /\.(?:[jt]sx|ts)$/
+function readAssertionFile(root, file) {
+  if (!tsTestFile.test(file)) return fs.readFileSync(localFile(root, file))
+  if (typeof file !== 'string' || /[\\:\0\r\n]/.test(file) ||
+      file.split('/').some(part => !part || part.startsWith('.') || part === 'node_modules' || /[. ]$/.test(part))) {
+    throw Error('需要项目内的相对测试文件路径')
+  }
+  let target = root
+  const parts = file.split('/')
+  for (const [i, part] of parts.entries()) {
+    target = path.join(target, part)
+    const stat = fs.lstatSync(target, { throwIfNoEntry: false })
+    const last = i === parts.length - 1
+    if (!stat || stat.isSymbolicLink() || (last ? !stat.isFile() || stat.nlink !== 1 : !stat.isDirectory())) {
+      throw Error('文件不可用或包含链接：' + file)
+    }
+    if (last && stat.size > 1024 * 1024) throw Error('源文件超过 1 MiB：' + file)
+  }
+  return fs.readFileSync(target)
+}
+
+function consumeBalanced(tokens, start) {
+  let j = start, depth = 0
+  for (; j < tokens.length; j++) {
+    const c = tokens[j]
+    if (['(','[','{'].includes(c)) depth++
+    else if ([')',']','}'].includes(c)) {
+      depth--
+      if (!depth) return j + 1
+    }
+  }
+  return j
+}
 
 // 仅识别常见的字面量测试名和直接断言。忽略空白和注释，保留字符串中的空白。
 // 这是需要核对的线索，不能从文本变化直接判定行为是否等价。
@@ -22,7 +57,22 @@ function signatures(file,text) {
       const name=tokens[i+2]
       test=/^['"\x60]/.test(name)?name.slice(1,-1):undefined
     }
-    if(!test || token!=='assert') continue
+    if(!test) continue
+    if(!py && token==='expect' && tokens[i+1]==='('){
+      let j=consumeBalanced(tokens,i+1)
+      let matched=false
+      while(tokens[j]==='.' && /^[a-zA-Z_$][\w$]*$/.test(tokens[j+1]||'')){
+        matched=true
+        j+=2
+        if(tokens[j]==='(') j=consumeBalanced(tokens,j)
+      }
+      if(!matched) continue
+      if(!result.has(test)) result.set(test,[])
+      result.get(test).push(hash(JSON.stringify(tokens.slice(i,j))))
+      i=j-1
+      continue
+    }
+    if(token!=='assert') continue
     let j=i+1, depth=0
     if(!py){
       if(tokens[j]==='.') j+=2
@@ -131,7 +181,7 @@ export function baselineAssertions(root,passed,paths) {
   const files=paths ?? git(root,'ls-files','-z','--','.').split('\0').filter(isTest)
   for(const file of files){
     let raw
-    try { raw=fs.readFileSync(localFile(root,file)) }
+    try { raw=readAssertionFile(root,file) }
     catch { continue } // 与现有索引相同的安全路径与文件大小上限。
     const item=fingerprint(file,raw,names,paths===undefined)
     if(item) items.push(item)
@@ -156,7 +206,7 @@ export function changedAssertions(root,records,commit,details=[]) {
     const {file,digest,marks}=record
     if(!inputs.has(file)){
       try {
-        const raw=fs.readFileSync(localFile(root,file))
+        const raw=readAssertionFile(root,file)
         inputs.set(file,{raw,digest:hash(raw)})
       } catch { inputs.set(file,{}) }
     }

@@ -15,7 +15,7 @@ import { capabilities, settingsFor, changeSettings, fields, hostSession, listRun
 
 export const resourceUri = 'ui://e2e-suite/project.html'
 export const mimeType = 'text/html;profile=mcp-app'
-const binding = { type: 'string', description: '从 project_overview 获取的工作区绑定' }
+const binding = { type: 'string' }
 const scope = { enum: ['project', 'global', 'session'], default: 'project' }
 const write = { binding, scope, revision: { type: 'string' }, operationId: { type: 'string' } }
 const patchFields = Object.fromEntries(Object.entries(fields).map(([k, spec]) => [k, { anyOf: [spec, { type: 'null' }] }]))
@@ -29,72 +29,67 @@ function tool(name, description, properties, required, readOnly = false) {
 }
 
 const text = { type: 'string' }
-const view = { enum:['compact','full'], description:'MCP 默认 compact，完整详情用 full' }
-const repairView = {enum:['compact','full','repair'],description:'repair 返回续接所需的失败范围、预算和下一步'}
-const ifNoneMatch = { type:'string',pattern:'^[a-f0-9]{32}$',description:'上次摘要的 etag，仅适用于 compact' }
+const view = { enum:['compact','full'] }
+const repairView = {enum:['compact','full','repair']}
+const ifNoneMatch = { type:'string',pattern:'^[a-f0-9]{32}$' }
 const strings = { type: 'array', items: text }
 const taskRef = { binding, id: text, revision: { type: 'integer' } }
 const jsonType = { enum: ['array', 'object', 'null', 'number', 'string', 'boolean'] }
-const exampleTypes = { argTypes: { type: 'array', items: jsonType }, expectedType: jsonType,
-  literalStrings: { ...strings, description: '有意保留为字符串的 JSON Pointer 列表，例如 /args/0 或 /expected' } }
-const check = object({ behavior: text, test: text, pure:{const:true,description:'显式确认唯一授权方法无副作用，省略 methods'} }, ['behavior', 'test'])
+const exampleTypes = { argTypes: { type: 'array', items: jsonType }, expectedType: jsonType, literalStrings: strings }
+const check = object({ behavior: text, test: text, pure:{const:true} }, ['behavior', 'test'])
 const method = object({ id: text, purpose: text, output: text, sideEffects: { anyOf: [text, { const: false }] },
-  planned: { type:'boolean', description:'仅新增方法填 true。用已授权且存在的实现文件#新符号，实际实现并通过完整验证后才登记为已验证。' },
-  cleanup: { type: 'string', description: '清理用例的准确 ID，必须已存在或在 checks 中声明' }, cleanupNote: text },
+  planned: { type:'boolean' }, cleanup: { type: 'string' }, cleanupNote: text },
   ['id', 'purpose', 'output', 'sideEffects'])
 export const projectTools = [
-  tool('task_assets', '按需查找方法和用例，默认每类 10 条。用 page.next 作下一页 offset。带任务 id 可查冻结提示。调用方为静态候选。',
+  tool('task_assets', '查找方法与用例（分页 page.next）。',
     { binding, query: text, id: text, offset:{type:'integer',minimum:0}, limit:{type:'integer',minimum:1,maximum:100} }, ['binding'], true),
-  tool('task_start', '已知目标文件可直接建任务，返回 relatedAssets 和 guidance。checks 填行为和用例名，files 仅列获准修复的实现。空项目先加特征测试并调用 task_characterize。',
-    { binding, title: text, autoBackfill:{type:'boolean',description:'false 关闭首验按计划补测'}, files: strings, checks: { type: 'array', items: check }, methods: { type: 'array', items: method } },
+  tool('task_start', '建任务并返回资产提示；files 仅列授权实现。',
+    { binding, title: text, autoBackfill:{type:'boolean'}, files: strings, checks: { type: 'array', items: check }, methods: { type: 'array', items: method } },
     ['binding', 'title', 'files', 'checks']),
-  tool('task_get', '唯一活动任务可省 id。repair 返回绑定、文件与计划，按 files 一次读取，autoBackfill=true 时直接改实现再 task_verify。完整历史用 full。', { binding, id: text, ifNoneMatch }, ['binding'], true),
-  tool('task_characterize', '仅用于零测试受限任务。在未改动的旧实现上执行新写的特征测试。全部通过后保护这些用例，不得把新需求当作历史行为。',
+  tool('task_get', '读取任务（唯一任务可省 id）；repair 返回续接计划。', { binding, id: text, ifNoneMatch }, ['binding'], true),
+  tool('task_characterize', '零测试任务特征保护。',
     taskRef, ['binding','id','revision']),
-  tool('task_probe','按需复核已通过补测的变异效果，不签发验收。',
+  tool('task_probe','复核已通过补测的变异效果。',
     {...taskRef,test:text,limit:{type:'integer',minimum:1,maximum:8},budgetMs:{type:'integer',minimum:100,maximum:30000}},
     ['binding','id','revision','test']),
-  tool('task_backfill','L3 补测。args+expected 或 matrix。examples:[[参数数组,预期]]，ranges:[{args,index,max,bands:[[起点,预期]],points?}]。',
-    { ...taskRef, test: { ...text, description: 'guidance.eligibleChecks 中的用例 ID' },
-      file: { ...text, description: '对应 recommendation 的新测试文件路径，禁止追加到旧文件或填实现文件' },
-      method: { ...text, description: 'guidance.methodIds 中的完整 文件#符号' }, args: { type: 'array', items: {} }, expected: {},
-      via:{type:'string',description:'Node 同名直接再导出的公开入口，仅用于 matrix'},
-      matrix:object({auto:{type:'boolean',description:'true 自动选深度，空规则可取验收条件如 0至9件收5元，10至20件收0元'},exhaustive:{type:'boolean',description:'仅 ranges，最多 12000 项'},examples:{type:'array',maxItems:64,items:{type:'array',minItems:2,maxItems:2}},
+  tool('task_backfill','L3 补测：args+expected 或 matrix。',
+    { ...taskRef, test: text, file: text, method: text, args: { type: 'array', items: {} }, expected: {}, via: text,
+      matrix:object({auto:{type:'boolean'},exhaustive:{type:'boolean'},examples:{type:'array',maxItems:64,items:{type:'array',minItems:2,maxItems:2}},
         ranges:{type:'array',maxItems:8,items:object({args:{type:'array'},index:{type:'integer'},max:{type:'integer'},
           bands:{type:'array'},points:{type:'array'}},['args','index','max','bands'])}}),
       previewOnly: { type: 'boolean' }, ...exampleTypes },
     ['binding', 'id', 'revision', 'test', 'file', 'method']),
-  tool('task_correct_test', 'L3 从未通过的生成用例。decode 还原编码，或 fromPlan=true 按开工提交规则核对矩阵。自动严格复验。',
+  tool('task_correct_test', 'L3 纠错未通过生成用例并复验。',
     { ...taskRef, file: text, decode: strings, fromPlan:{type:'boolean'}, reason: text, ...exampleTypes },
     ['binding', 'id', 'revision', 'file', 'reason']),
-  tool('task_verify', '完整验收。唯一任务可省 id（带 requestId 或 reuseRunId 时须显式传 id），若传 revision 仍须匹配。计划自动补测，或带 matrix。reuseRunId 失效时重跑。',
-    { ...taskRef, matrix:{type:'object',description:'唯一纯函数首次验收可合并 task_backfill 的 matrix'}, reuseRunId:text, requestId:{type:'string',minLength:1,maxLength:100,description:'可选。仅重发同一请求时复用，新复验用新值。'} }, ['binding']),
-  tool('task_repair', '仅 repairable。单个关联失败或唯一授权文件可分别省略 failure 或 file。支持 edits（1 至 8 个文件）替代 file/before/after，每文件一处，统一完整复验。重发复用 requestId。',
+  tool('task_verify', '完整验收（唯一任务可省 id）。',
+    { ...taskRef, matrix:{type:'object'}, reuseRunId:text, requestId:{type:'string',minLength:1,maxLength:100} }, ['binding']),
+  tool('task_repair', 'repairable 下修补丁（单处或 edits 1..8）并复验。',
     { ...taskRef, failure: text, file: text, before: text, after: text, reason: text,
       edits:{type:'array',minItems:1,maxItems:8,items:object({file:text,before:text,after:text},['file','before','after'])},
       requestId:{type:'string',minLength:1,maxLength:100} },
     ['binding', 'id', 'revision', 'reason']),
-  { ...tool('project_overview', '取得工作区 binding、能力和最近结论。同一工作区复用 binding。设置来源和历史用 full。', { binding, ifNoneMatch }, [], true),
+  { ...tool('project_overview', '获取 binding、能力与最近结论。', { binding, ifNoneMatch }, [], true),
     _meta: { ui: { resourceUri, surface: 'project', visibility: ['model', 'app'] } } },
-  tool('settings_get', '只读配置、版本号、作用域和近期变更。', { binding }, ['binding'], true),
-  tool('settings_update', '按用户要求更新指定作用域。默认当前项目，字段为 null 时恢复继承。操作 ID 在重试时复用。',
+  tool('settings_get', '读取配置、版本与变更。', { binding }, ['binding'], true),
+  tool('settings_update', '更新配置（null 恢复继承）。',
     { ...write, patch: object(patchFields) }, ['binding', 'revision', 'operationId', 'patch']),
-  tool('settings_revert', '撤销该作用域最近一次设置变更，传入其 id。', { ...write, changeId: { type: 'string' } },
+  tool('settings_revert', '撤销指定作用域最近一次变更。', { ...write, changeId: { type: 'string' } },
     ['binding', 'revision', 'operationId', 'changeId']),
-  tool('runs_list', '按当前项目分页读取运行记录。', { binding, offset: { type: 'integer' }, limit: { type: 'integer' },
+  tool('runs_list', '分页读取运行记录。', { binding, offset: { type: 'integer' }, limit: { type: 'integer' },
     module: { type: 'string' }, from: { type: 'integer' }, until: { type: 'integer' },
     decision: { enum: ['pass', 'block', 'unevaluated'] }, sessionOnly: { type: 'boolean' } }, ['binding'], true),
-  tool('run_detail', '查看运行时策略、失败用例和每次尝试的证据。', { binding, id: { type: 'string' } }, ['binding', 'id'], true),
-  tool('project_run', '默认完整运行。delivery 检查已有保护与新增测试，不能替代任务。feedbackOnly 仅用于开发反馈。',
+  tool('run_detail', '读取运行策略、失败与证据。', { binding, id: { type: 'string' } }, ['binding', 'id'], true),
+  tool('project_run', '完整运行；delivery 轻量交付检查，feedbackOnly 局部反馈。',
     { binding, once: object(fields), feedbackOnly:{type:'boolean'}, delivery:{type:'boolean'} }, ['binding']),
-  tool('baseline_prepare', '改动前在干净的 Git 提交上运行完整 Node 或 pytest 测试，保存保护基线。已有基线不会被覆盖。',
+  tool('baseline_prepare', '在干净提交上建立修改前保护基线。',
     { binding, requirement: { type: 'string', maxLength: 500 } }, ['binding']),
-  tool('run_review', '按用户明确反馈复核某次运行。拦截可标记确认或误拦，漏测和假绿按实际报告记录。',
+  tool('run_review', '按用户反馈复核运行结果。',
     { binding, id: { type: 'string' }, verdict: { enum: ['confirmed', 'false-block', 'missed', 'false-green'] },
       note: { type: 'string', maxLength: 500 } }, ['binding', 'id', 'verdict']),
-  tool('project_resume', '用户要求时对最近超时或待复验的项目根目录在后台重新完整检查当前代码。结果另存，不替代原始证据。',
+  tool('project_resume', '后台完整复验最近超时/待复验运行。',
     { binding, id: { type: 'string' } }, ['binding', 'id']),
-  tool('project_settings', '兼容旧面板，仅保存自动修复偏好。', {
+  tool('project_settings', '兼容旧面板，保存自动修复偏好。', {
     binding, revision: { type: ['integer', 'string'] }, autoRepair: { type: 'boolean' },
   }, ['binding', 'revision', 'autoRepair']),
 ]
@@ -163,7 +158,7 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
       : name==='task_backfill' && args.matrix===undefined ? [...schema.required,'args','expected']
       : name==='task_repair' && args.edits===undefined ? [...schema.required,'before','after'] : schema.required
     const missing = required.find(k => args[k] === undefined)
-    if (missing === 'binding') refuse('missing-field', '缺少参数 binding。请先调用 project_overview 获取当前工作区的 binding。',
+    if (missing === 'binding') refuse('missing-field', '缺少参数 binding。请传入 task_get 或 project_overview 返回的 binding。',
       'get-binding', 'project_overview', { required })
     if (missing && name.startsWith('task_')) refuse('missing-field', '缺少参数 ' + missing,
       'review-fields', name, { required })

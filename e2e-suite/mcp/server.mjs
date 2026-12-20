@@ -34,27 +34,27 @@ const TOOLS = [
   ...projectTools,
   {
     name: 'test_gate_status',
-    description: '查询当前项目测试门禁状态：检测到的测试栈、脏文件清单、基线（已知失败）、绿史、门禁日志尾部。只读。',
-    inputSchema: { type: 'object', properties: { project_root: { type: 'string', description: '项目根绝对路径；省略则用服务器工作目录向上锚定' } }, additionalProperties: false },
+    description: '只读查询测试门禁状态（测试栈、脏文件、基线、绿史、日志尾部）。',
+    inputSchema: { type: 'object', properties: { project_root: { type: 'string' } }, additionalProperties: false },
   },
   {
     name: 'test_gate_run',
-    description: '立即完整跑一次门禁（构建+测试+基线判定），不等 Stop 事件。会真实执行项目测试栈，大项目可达数分钟。返回 decision=pass|block|unevaluated 与失败明细。注意：这是判定而非只读查询——它会按结果更新基线/绿史/脏标记（与 Stop hook 共用同一份状态）。只想看状态请用 test_gate_status。',
+    description: '执行完整门禁判定并更新基线/绿史/脏标记（只读查询请用 test_gate_status）。',
     inputSchema: { type: 'object', properties: { project_root: { type: 'string' } }, additionalProperties: false },
   },
   {
     name: 'test_gate_reset',
-    description: '清除该项目的修改前保护基线、观察基线、绿史与脏标记。仅在用户明确要求重置时使用，不能用来消除回归。',
+    description: '重置该项目基线、绿史与脏标记（仅在用户明确要求时使用）。',
     inputSchema: { type: 'object', properties: { project_root: { type: 'string' } }, additionalProperties: false },
   },
   {
     name: 'family_skills',
-    description: '发现 e2e-suite 测试技能家族的在册成员（解析各 SKILL.md 的家族契约块），返回成员清单（phase/before/after/inputs/outputs）与按槽位拓扑排序的编排计划。这是家族测试的 MCP 入口：拿到计划后，用宿主 Skill 工具按名单逐个加载成员执行（MCP 工具本身不加载技能——加载与计划确认是宿主/用户的职责，编排红线不变）。可选 phase 过滤。',
+    description: '发现测试技能家族成员并返回拓扑编排计划（加载与确认由宿主/用户执行）。',
     inputSchema: {
       type: 'object',
       properties: {
-        project_root: { type: 'string', description: '可选：项目根（扫描其 .zcode/skills 项目级成员）' },
-        phase: { type: 'string', enum: ['env', 'design', 'exec', 'assert', 'report', 'custom'], description: '可选：只看某槽位的成员' },
+        project_root: { type: 'string' },
+        phase: { type: 'string', enum: ['env', 'design', 'exec', 'assert', 'report', 'custom'] },
       },
       additionalProperties: false,
     },

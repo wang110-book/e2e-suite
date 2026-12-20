@@ -116,8 +116,8 @@ export function repairBrief(task, binding, config, assets, guidance) {
     })
     if (focus.length>5) (result.truncated ??= {}).focus=focus.length
     if (result.focus.some(f=>f.behavior===result.title)) delete result.title
-    if (allowed && task.methods.length>1 && /万分比|折扣|入账|清算|结算/.test(task.title)) {
-      result.testHint='用独立公式逐入口校验零值、满额、超额和多次取整临界点两侧，不能仅比较两端相等。'
+    if (allowed && task.methods.length > 1 && !task.testPlan?.some(p => p.sameAs)) {
+      result.testHint = '多方法协同修复须用独立预期逐入口校验零值、边界与关键临界点，避免仅比较两端返回值相等。'
     }
     if (task.stalled) {
       const prior=task.history.findLast(h=>h.edit || h.changes?.charged)
