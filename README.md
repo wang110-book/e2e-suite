@@ -3,7 +3,7 @@
 前后端联动测试的**技能家族 + 测试门禁**，设计为可跨平台迁移的测试能力资产。
 本仓库同时是一个**插件市场**——客户端添加市场后可直接安装（一个整包，全功能）。
 
-开发分支已接入[项目控制台与配置服务](docs/design/configuration.md)。版本 1.2.5 的市场包尚未包含这套控制台。[产品需求](docs/design/product.md)与[实施路线](docs/design/roadmap.md)记录各阶段能力和后期可选扩展。
+**v1.3.0** 已正式合入[项目控制台与配置服务](docs/design/configuration.md)、L3–L5 任务验收与可验证资产闭环（[Phase 5](docs/design/phase-5.md)）、可选独立门禁分析模型以及多运行器证据与宿主兼容矩阵（[Phase 6](docs/design/phase-6.md)）。[产品需求](docs/design/product.md)与[实施路线](docs/design/roadmap.md)记录各阶段能力和后期可选扩展。
 
 ## 项目控制台（开发分支）
 

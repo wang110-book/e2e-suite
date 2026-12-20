@@ -3,6 +3,25 @@
 按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 格式，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 记录本插件**对外行为**的变化；内部重构与测试补充不单列。
 
+## 1.3.0 — 2026-12-20
+
+### 新增
+- **项目控制台与分层持久配置（Phase 1–2）**：接入本机持久存储与 MCP/UI 控制台（`project.html`），支持 L0–L5 等级、个人全局/项目共享/本机当前项目/会话/单次作用域、版本校验、变更撤销与运行历史详情。
+- **修改前保护与复核指标（Phase 3）**：支持干净 Git 提交的 `baseline_prepare`、影响范围选测、缺用例/断言变更保护（`coverage-reduced` / `assertion-review`）、后台严格复验（`project_resume`）及人工复核统计（`run_review`）。
+- **L3 自主补测与 L4 任务内限定修复（Phase 4.0–4.12）**：接入 `task_assets` / `task_start` / `task_backfill` / `task_correct_test` / `task_probe` / `task_verify` / `task_repair`；支持多文件批量 `edits`、计划补测、故障输入级历史保护、diff 驱动高价值输入选择、风险分级预算以及中英文通用分段需求解析。
+- **L5 可验证测试资产闭环（Phase 5）**：解锁 `level: 5` 能力门控（需 `autonomous` + `taskRepair` + 正数预算 + 保护基线，共享配置不可越权提权）；新增 `l5_assets`，打通 `run_review` 缺陷指纹去重归并、隔离 `git clone --local` 重放验证（`bugCommit` 失败 + `fixedCommit` 通过 + 常规入口发现）、L5 授权应用、选测规则并入门禁与审计回退；普通成功任务 `extraSummaryCalls === 0`。
+- **可选独立门禁分析模型（Phase 5）**：新增默认关闭、零外部依赖的 `gate_model`（支持 `openai-compatible` / `anthropic` / `gemini` / `custom-bearer` 与 `api-key` / `env` / `authorized-host`），密钥独立存 `0o600` 文件永不回显，HTTPS 限定（本机除外），支持 `dataScope`、每日预算与断连安全降级（不改变确定性门禁判定）。
+- **多运行器证据与宿主兼容矩阵（Phase 6）**：补齐 `vitest`、`jest`、`gotest`、`dotnet`（含中英文汇总与无 `.sln` 独立测试 `.csproj`）执行证据与 `passedNames`；为 `vitest` 与 `jest` 开放 `expectedTests` 和 `baseline_prepare`；新增只读 `gate-cli.mjs doctor` 与 `host-compat.mjs` 兼容/降级矩阵（严格区分已验证与未验证外部宿主）。
+
+### 变更
+- MCP 项目工具（共 22 个）支持 `compact` / `full` / `repair` 视图与精简 Schema（`< 13.5 KiB`）；`server.mjs` 支持异步工具响应。
+- `assertion-history` 扩展支持 Jest/Vitest `expect(...)` 断言链、`.ts`/`.tsx`/`.jsx` 自动发现与 Vitest `file > case` 标识对齐。
+- `project.html` 集成开发流畅度统计、L5 资产与缺陷闭环、独立门禁模型配置与宿主降级信息。
+
+### 工程
+- `tasks.mjs` 拆分为 `tasks.mjs`、`repair-scope.mjs` 与 `task-backfill.mjs`，降低单文件复杂度。
+- 双平台 CI（Node 20/22 × Ubuntu/Windows）覆盖 233 项 Node 测试与 38 项 pytest 集成测试，并保留五处版本号一致性校验。
+
 ## 1.2.5 — 2026-10-21
 
 ### 修复
