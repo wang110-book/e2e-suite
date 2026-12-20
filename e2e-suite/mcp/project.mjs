@@ -73,7 +73,15 @@ export const projectTools = [
       requestId:{type:'string',minLength:1,maxLength:100} },
     ['binding', 'id', 'revision', 'reason']),
   { ...tool('project_overview', '获取 binding、能力与最近结论。', { binding, ifNoneMatch }, [], true),
-    _meta: { ui: { resourceUri, surface: 'project', visibility: ['model', 'app'] } } },
+    _meta: {
+      ui: { resourceUri, surface: 'project', visibility: ['model', 'app'] },
+      'com.google.antigravity/ui': {
+        entrypoints: [
+          { type: 'aux_pane', title: '项目测试' },
+          { type: 'global', title: '项目测试' },
+        ],
+      },
+    } },
   tool('settings_get', '读取配置、版本与变更。', { binding }, ['binding'], true),
   tool('settings_update', '更新配置（null 恢复继承）。',
     { ...write, patch: object(patchFields) }, ['binding', 'revision', 'operationId', 'patch']),

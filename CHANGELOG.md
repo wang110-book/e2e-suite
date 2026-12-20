@@ -3,6 +3,12 @@
 按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 格式，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 记录本插件**对外行为**的变化；内部重构与测试补充不单列。
 
+## 1.3.1 — 2026-12-20
+
+### 新增
+- **Antigravity 原生控制面板入口**：为 `project_overview` 增加 `com.google.antigravity/ui` 入口声明（右侧边栏 `aux_pane` 与左侧导航栏 `global` 均显示「项目测试」）。
+- **宿主主题自适应**：`project.html` 在握手与 `ui/notifications/host-context-changed` 时自动同步宿主明暗主题与 CSS 变量。
+
 ## 1.3.0 — 2026-12-20
 
 ### 新增
