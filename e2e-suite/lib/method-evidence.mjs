@@ -49,24 +49,38 @@ export function observeMethods(runner, methods, execute, testFiles) {
       let complete = records.length > 0 && records.every(r => r.version === 1 && r.nonce === spec.nonce &&
         r.complete === true && Array.isArray(r.methods))
       if (runner === 'node-test') {
-        const seen = new Set(records.map(r => r.testFile))
-        complete &&= !!result.files?.length && result.files.every(f => seen.has(f)) &&
-          records.every(r => result.files.includes(r.testFile))
-        if (testFiles) complete &&= testFiles.size > 0 && [...testFiles].every(f=>seen.has(f))
+        const canon = p => {
+          let r = p
+          try { r = fs.realpathSync.native(p) } catch {}
+          return process.platform === 'win32' ? r.toLowerCase() : r
+        }
+        const seen = new Set(records.map(r => canon(r.testFile)))
+        const resultFiles = new Set((result.files || []).map(canon))
+        complete &&= resultFiles.size > 0 && [...resultFiles].every(f => seen.has(f)) &&
+          records.every(r => resultFiles.has(canon(r.testFile)))
+        if (testFiles) complete &&= testFiles.size > 0 && [...testFiles].every(f => seen.has(canon(f)))
       } else complete &&= records.length === 1
+      const canonFile = p => process.platform === 'win32' ? String(p).toLowerCase() : p
+      const testFileSet = testFiles && new Set([...testFiles].map(canonFile))
       const observed = methods.map(m => {
         let calls = 0
+        const callers = new Set()
         for (const r of records) {
           const matches = (r.methods || []).filter(e => e.id === m.id && e.file === m.file &&
             e.name === m.name && e.digest === m.digest && e.line === m.line &&
             (runner !== 'node-test' || e.offset === m.offset))
           if (matches.length !== 1 || !Number.isSafeInteger(matches[0].calls) || matches[0].calls < 0) complete = false
-          else if (!testFiles || testFiles.has(r.testFile)) {
+          else if (!testFileSet || testFileSet.has(canonFile(r.testFile))) {
+            if (matches[0].calls > 0 && m.traceCallers) {
+              for (const file of runner === 'node-test' ? [r.testFile] : matches[0].callers || []) {
+                callers.add(path.relative(m.traceCallers, file).replaceAll('\\','/'))
+              }
+            }
             calls += matches[0].calls
             if (!Number.isSafeInteger(calls)) complete = false
           }
         }
-        return { id: m.id, digest: m.digest, definition: { line: m.line, offset: m.offset }, calls }
+        return { id: m.id, digest: m.digest, definition: { line: m.line, offset: m.offset }, calls, ...(m.traceCallers ? {callers:[...callers]} : {}) }
       })
       const issues = [...new Set(records.map(r => r.issue).filter(i => typeof i === 'string'))]
       methodEvidence = { version: evidenceVersion, kind: 'runtime-call', runner, complete, methods: complete ? observed : [],

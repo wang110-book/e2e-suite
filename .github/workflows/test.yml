@@ -20,7 +20,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
-      - name: 版本号五处一致性
+      - name: 插件与面板版本号一致性
         run: node tools/bump.mjs --check
       - name: Node 回归测试
         run: npm test
@@ -31,3 +31,19 @@ jobs:
         run: python -m pip install pytest==8.4.2
       - name: pytest 真实运行器集成测试
         run: npm run test:pytest
+
+  panel:
+    name: MCP Apps panel on Chromium
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 安装面板测试依赖
+        run: |
+          npm install --no-save --no-package-lock --ignore-scripts playwright@1.64.1
+          npx playwright install --with-deps chromium
+      - name: 真实 MCP 服务与浏览器交互
+        run: npm run test:panel

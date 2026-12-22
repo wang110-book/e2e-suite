@@ -1,0 +1,18 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "e2e-suite",
+  "displayName": "测试门禁",
+  "logo": "assets/project-tests.svg",
+  "repository": "https://github.com/wang110-book/e2e-suite",
+  "suggestedPrompts": [
+    "打开当前项目的测试控制台并查看门禁状态",
+    "为当前项目建立修改前保护基线并运行严格检查",
+    "使用 family_skills 查看当前项目可用的测试技能编排计划"
+  ],
+  "description": "修改代码后自动进行收工检查，也可以选择项目手动测试、查看失败用例和运行记录。",
+  "version": "1.4.0",
+  "author": {
+    "name": "e2e-suite contributors"
+  },
+  "license": "MIT"
+}

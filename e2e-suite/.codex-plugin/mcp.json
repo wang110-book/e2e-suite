@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "e2e-suite": {
+      "command": "node",
+      "args": ["./mcp/server.mjs"],
+      "cwd": ".",
+      "env": {
+        "E2E_SUITE_HOST": "codex"
+      }
+    }
+  }
+}

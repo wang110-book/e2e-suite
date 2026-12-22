@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process'
 // 各测试文件使用独立数据目录，子进程继承，避免读写真实用户设置。
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'suite-data-'))
 process.env.E2E_SUITE_HOME = dataDir
+if (process.env.E2E_SUITE_AUTO_BASELINE === undefined) process.env.E2E_SUITE_AUTO_BASELINE = '0'
 delete process.env.E2E_SUITE_SESSION_ID
 after(() => fs.rmSync(dataDir, { recursive: true, force: true }))
 

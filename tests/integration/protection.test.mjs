@@ -127,8 +127,8 @@ test('收工风险选择、重复问题与复核均不改变硬拦截结论', ()
   const root = tmpProject()
   try {
     const call = connect(root)
-    const plan = { runner: 'fake', test: { cmd: process.execPath, args: ['-e', 'process.exit(0)'] },
-      select: () => ({ args: ['-e', 'process.exit(0)'], note: 'selected' }), parse: () => [{ name: 'broken' }] }
+    const plan = { runner: 'fake', test: { cmd: process.execPath, args: ['-e', 'console.log("TAP version 13\\nok 1 - smoke\\n1..1")'] },
+      select: () => ({ args: ['-e', 'console.log("TAP version 13\\nok 1 - smoke\\n1..1")'], note: 'selected' }), parse: () => [{ name: 'broken' }] }
     const clean = { ...plan, parse: () => [] }
     markEdit(root, 'src/cart.py')
     assert.equal(runGate(root, { plan: clean }).scope, 'subset')

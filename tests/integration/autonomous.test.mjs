@@ -203,19 +203,20 @@ test('实现与预期同错时保留通过的断言，但拒绝业务验收并�
 test('跨服务中断后凭摘要接续已生成测试，不重放写入也不重复扣费',t=>{
   const f=fixture(t)
   const start=f.start()
-  const write=fs.writeFileSync
-  fs.writeFileSync=function(target,...args) {
-    const result=write.call(fs,target,...args)
-    // Windows 宿主可能用不同盘符别名访问同一临时目录。限定当前测试文件的独占写入，
-    // 直接从夹具路径回读并核对字节，确认待恢复的确实是已落盘的生成内容。
-    if (typeof target==='string' && path.basename(target)===path.basename(file) && args[1]?.flag==='wx') {
-      assert.equal(f.read(file),args[0])
+  const link=fs.linkSync, write=fs.writeFileSync
+  const interrupt=target=>{
+    if (typeof target==='string' && path.basename(target)===path.basename(file)) {
+      assert.ok(f.read(file).length>0)
       throw Error('模拟进程中断')
     }
-    return result
+  }
+  fs.linkSync=(src,target)=>{link(src,target); interrupt(target)}
+  fs.writeFileSync=(target,...args)=>{
+    write(target,...args)
+    if (args[1]?.flag==='wx') interrupt(target)
   }
   try {assert.throws(()=>f.verify(start),/模拟进程中断/)}
-  finally {fs.writeFileSync=write}
+  finally {fs.linkSync=link; fs.writeFileSync=write}
   const source=f.read(file)
   const service=createProjectService('one',{defaultView:'compact'})
   service.bind([f.root])

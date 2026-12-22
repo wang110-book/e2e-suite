@@ -31,9 +31,10 @@ export function ignoredFiles(root, paths) {
 }
 
 // 所有写入限定在项目真实目录内，不跟随链接，不原地改写硬链接。
+const WIN_RESERVED = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i
 export function localFile(root, file, create = false) {
   if (typeof file !== 'string' || !source.test(file) || /[\\:\0\r\n]/.test(file) ||
-      file.split('/').some(part => !part || part.startsWith('.') || part === 'node_modules' || /[. ]$/.test(part))) {
+      file.split('/').some(part => !part || part.startsWith('.') || part === 'node_modules' || /[. ]$/.test(part) || WIN_RESERVED.test(part))) {
     throw Error('需要项目内的相对源文件路径')
   }
   let target = root
@@ -125,12 +126,12 @@ export function handoffInventory(root, initial, paths) {
 export const taskEntries=['package.json','pytest.ini','pyproject.toml','setup.cfg','tox.ini']
 
 export function inventory(root, graph) {
-  const files = git(root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '.')
-    .split('\0').filter(Boolean)
-  const sources=files.filter(indexed)
-  const assets=indexFiles(root,sources,graph)
+  const files = [...new Set(git(root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '.')
+    .split('\0').filter(Boolean))]
+  const sources = files.filter(indexed)
+  const assets = indexFiles(root, sources, graph)
   // 复用旧证据前，旧运行与本次核对均不得存在未纳入快照的 Git 输入。
-  assets.inputsCovered=files.length===sources.length+files.filter(f=>taskEntries.includes(f)).length
+  assets.inputsCovered = files.length === sources.length + files.filter(f => taskEntries.includes(f)).length
   return assets
 }
 
@@ -277,7 +278,7 @@ export function renderCase(runner, entry, test, { file, args, expected }) {
 
 // 仅解析固定模板里的两个 JSON 字面量，不执行测试文件中的代码。
 export function readExample(content) {
-  const lines = content.split('\n')
+  const lines = content.replace(/\r\n/g, '\n').split('\n')
   const read = (start, end) => {
     const line = lines.find(s => s.startsWith(start) && s.endsWith(end))
     if (!line) throw Error('无法识别生成模板')

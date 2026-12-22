@@ -228,6 +228,10 @@ test('多宿主实测：CLI doctor/run 退出码契约与 MCP stdio 异步 gate_
     GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
     GIT_CONFIG_NOSYSTEM: '1',
   }
+  // 这两条入口模拟无桌面宿主的 CLI 和 stdio，不能继承启动测试的编辑器标识。
+  for (const key of ['E2E_SUITE_HOST','ZCODE_PROJECT_DIR','CLAUDE_PROJECT_DIR','CODEX_CI','CODEX_SANDBOX','VSCODE_PID']) {
+    delete env[key]
+  }
   const doctor = spawnSync(process.execPath, [CLI_PATH, 'doctor', root], { encoding: 'utf8', env })
   assert.equal(doctor.status, 0, doctor.stderr)
   const docJson = JSON.parse(doctor.stdout)

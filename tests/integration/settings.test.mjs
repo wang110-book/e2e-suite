@@ -83,7 +83,7 @@ test('全局、共享、项目和单次作用域按字段继承，跨项目的�
     assert.equal(global.values.profile, 'light')
     assert.equal(other.overview().values.profile, 'strict')
     first.update({ profile: 'balanced' })
-    const plan = { runner: 'fake', test: { cmd: process.execPath, args: ['-e', 'process.exit(0)'] } }
+    const plan = { runner: 'fake', test: { cmd: process.execPath, args: ['-e', 'console.log("TAP version 13\\nok 1 - smoke\\n1..1")'] } }
     const result = runGate(a, { force: true, session: 'a1', plan, once: { profile: 'strict' } })
     assert.equal(result.policy.strict, true)
     assert.equal(first.overview().values.profile, 'balanced')

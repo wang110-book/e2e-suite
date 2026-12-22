@@ -1,0 +1,319 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import { detect, headRevision, runGate, stateFor, status } from './gate-core.mjs'
+import { appendRun, atomicWriteJson, projectDir, protectionFor, publishProtection, safeRmSync, settingsFor } from './project-store.mjs'
+
+export const PROTECTED_RUNNERS = new Set(['node-test', 'pytest', 'vitest', 'jest'])
+const DEFAULT_BG_BUDGET_MS = 600_000
+const RUNNING_STALE_MS = 15 * 60 * 1000
+const COOLDOWN_MS = 10 * 60 * 1000
+const RUNNER_PATH = fileURLToPath(new URL('./auto-baseline-runner.mjs', import.meta.url))
+
+export const autoBaselineStatePath = root => path.join(projectDir(root), 'auto-baseline.json')
+
+function gitEnv() {
+  const env = {
+    ...process.env,
+    GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_TERMINAL_PROMPT: '0',
+    GCM_INTERACTIVE: 'never',
+  }
+  delete env.GIT_DIR
+  delete env.GIT_WORK_TREE
+  delete env.GIT_INDEX_FILE
+  return env
+}
+
+function isProcessAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (e) {
+    return e?.code === 'EPERM'
+  }
+}
+
+export function readAutoBaselineState(root) {
+  let data = null
+  try { data = JSON.parse(fs.readFileSync(autoBaselineStatePath(root), 'utf8')) }
+  catch { return null }
+  if (!data || typeof data !== 'object') return null
+  if (data.state === 'running') {
+    const startedMs = Date.parse(data.startedAt || '')
+    const expired = !Number.isFinite(startedMs) || (Date.now() - startedMs) >= RUNNING_STALE_MS
+    const alive = data.pid === null ? !expired : isProcessAlive(data.pid)
+    if (expired || !alive) {
+      const next = { ...data, state: 'interrupted', finishedAt: new Date().toISOString(), reason: 'worker-exited' }
+      try { atomicWriteJson(autoBaselineStatePath(root), next) } catch {}
+      return next
+    }
+  }
+  return data
+}
+
+export function clearAutoBaselineState(root) {
+  try { fs.unlinkSync(autoBaselineStatePath(root)) }
+  catch (e) { if (e?.code !== 'ENOENT') throw e }
+}
+
+function isWorktreeClean(root) {
+  if (fs.existsSync(stateFor(root).markerPath)) return false
+  const g = spawnSync('git', ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--', '.'], {
+    cwd: root, encoding: 'utf8', windowsHide: true, timeout: 5000,
+  })
+  return g.status === 0 && g.stdout === ''
+}
+
+function linkNodeModules(sourceDir, targetDir, excludeRel, excludeFile, createdLinks) {
+  const src = path.join(sourceDir, 'node_modules')
+  const dst = path.join(targetDir, 'node_modules')
+  if (!fs.existsSync(src) || fs.existsSync(dst)) return
+  try {
+    fs.mkdirSync(path.dirname(excludeFile), { recursive: true })
+    fs.appendFileSync(excludeFile, `\n${excludeRel}\n`)
+    fs.symlinkSync(src, dst, process.platform === 'win32' ? 'junction' : 'dir')
+    createdLinks.push(dst)
+  } catch { /* 符号链接/联接不可用时仍继续在无缓存链接下尝试 */ }
+}
+
+export function prepareBaselineFromHead(root, options = {}) {
+  const { session, requirement, trigger = 'auto-baseline' } = options
+  const rawBudget = Number(options.budgetMs)
+  const budgetMs = Number.isFinite(rawBudget) ? Math.max(5_000, Math.min(1_200_000, Math.round(rawBudget))) : DEFAULT_BG_BUDGET_MS
+
+  const existing = protectionFor(root)
+  if (existing) {
+    return { decision: 'unevaluated', reason: 'already-prepared', protection: existing, messages: ['已有保护基线，未覆盖。'] }
+  }
+
+  status(root)
+  const head = headRevision(root)
+  if (!head) {
+    return { decision: 'unevaluated', reason: 'clean-revision-required', messages: ['需要至少一次 Git 提交才能基于 HEAD 建立保护基线。'] }
+  }
+
+  const plan = detect(root)
+  if (!plan || !PROTECTED_RUNNERS.has(plan.runner)) {
+    return { decision: 'unevaluated', reason: 'unsupported-protection', messages: ['当前支持有用例证据的 Node、pytest、Vitest 与 Jest 修改前基线。'] }
+  }
+
+  if (isWorktreeClean(root)) {
+    return runGate(root, {
+      prepare: true,
+      session,
+      requirement: requirement || '自动基线',
+      once: { foregroundBudgetMs: budgetMs },
+    })
+  }
+
+  const rootReal = fs.realpathSync.native(root)
+  const repoTop = fs.realpathSync.native(execFileSync('git', ['rev-parse', '--show-toplevel'], {
+    cwd: rootReal, encoding: 'utf8', windowsHide: true, timeout: 5000,
+  }).trim())
+  const relPrefix = path.relative(repoTop, rootReal).replaceAll('\\', '/')
+
+  let autocrlf = null
+  try {
+    const res = spawnSync('git', ['config', '--get', 'core.autocrlf'], {
+      cwd: rootReal, encoding: 'utf8', windowsHide: true, timeout: 3000,
+    })
+    if (res.status === 0 && res.stdout.trim()) autocrlf = res.stdout.trim()
+  } catch {}
+
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-auto-baseline-'))
+  const cloneDir = path.join(tmpBase, 'repo')
+  const tmpHome = path.join(tmpBase, 'home')
+  const createdLinks = []
+  const startedAt = Date.now()
+  let safeToRemoveTmp = true
+
+  try {
+    const env = gitEnv()
+    execFileSync('git', ['clone', '--no-hardlinks', '--local', '--no-checkout', '--quiet', repoTop, cloneDir], {
+      env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, timeout: 30_000,
+    })
+    if (autocrlf !== null) {
+      execFileSync('git', ['config', 'core.autocrlf', autocrlf], {
+        cwd: cloneDir, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, timeout: 5000,
+      })
+    }
+    execFileSync('git', ['checkout', '--detach', '--quiet', head], {
+      cwd: cloneDir, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, timeout: 20_000,
+    })
+
+    const cloneModule = relPrefix ? path.join(cloneDir, ...relPrefix.split('/')) : cloneDir
+    const excludeFile = path.join(cloneDir, '.git', 'info', 'exclude')
+    linkNodeModules(repoTop, cloneDir, '/node_modules', excludeFile, createdLinks)
+    if (relPrefix) {
+      linkNodeModules(rootReal, cloneModule, `/${relPrefix}/node_modules`, excludeFile, createdLinks)
+    }
+
+    const cfg = settingsFor(rootReal, session)
+    const child = spawnSync(process.execPath, [RUNNER_PATH, '--isolated-prepare', cloneModule], {
+      cwd: cloneModule,
+      env: {
+        ...process.env,
+        E2E_SUITE_HOME: tmpHome,
+        E2E_SUITE_AUTO_BASELINE: '0',
+        E2E_SUITE_SESSION_ID: session || '',
+      },
+      input: JSON.stringify({
+        requirement: requirement || '自动基线（HEAD 快照）',
+        budgetMs,
+        profile: cfg.values.profile,
+      }),
+      encoding: 'utf8',
+      timeout: budgetMs + 30_000,
+      windowsHide: true,
+      maxBuffer: 8 * 1024 * 1024,
+    })
+
+    let payload = null
+    try { payload = JSON.parse(child.stdout || '') } catch {}
+    const res = payload?.result
+    const iso = payload?.protection
+    if (res?.decision === 'pass' && iso && iso.commit === head && iso.runner === plan.runner && iso.total > 0) {
+      const concurrent = protectionFor(rootReal)
+      if (concurrent) {
+        return { decision: 'unevaluated', reason: 'already-prepared', protection: concurrent, messages: ['已有保护基线，未覆盖。'] }
+      }
+      publishProtection(rootReal, {
+        commit: iso.commit,
+        runner: iso.runner,
+        requirement: iso.requirement,
+        cases: iso.cases,
+        failing: iso.failing,
+        total: iso.total,
+        skipped: iso.skipped,
+        assertions: iso.assertions,
+        origin: 'auto-head',
+      })
+      const published = protectionFor(rootReal)
+      const failingSet = new Set(published.failing)
+      const passed = published.cases.filter(c => !failingSet.has(c))
+      const durationMs = Math.max(0, Date.now() - startedAt)
+      const reason = published.failing.length ? 'prepared-failures' : 'green'
+      const testResult = published.failing.length ? 'failed' : 'passed'
+      const run = appendRun(rootReal, session, {
+        trigger,
+        commit: head,
+        runner: published.runner,
+        decision: 'pass',
+        reason,
+        testResult,
+        scope: 'full',
+        module: '.',
+        isolated: true,
+        protection: { id: published.id, commit: head, failing: published.failing.length },
+        failing: published.failing,
+        passed,
+        evidence: { total: published.total, skipped: published.skipped },
+        durationMs,
+      })
+      return {
+        decision: 'pass',
+        reason,
+        testResult,
+        scope: 'full',
+        runner: published.runner,
+        isolated: true,
+        runId: run.id,
+        protection: published,
+        failing: published.failing,
+        messages: [`已从干净 HEAD 快照建立修改前基线，记录 ${published.cases.length} 项，失败 ${published.failing.length} 项（未改动当前未提交文件）。`],
+      }
+    }
+
+    return {
+      decision: res?.decision || 'unevaluated',
+      reason: res?.reason || 'auto-baseline-failed',
+      testResult: res?.testResult || 'unknown',
+      scope: res?.scope || 'none',
+      runner: plan.runner,
+      isolated: true,
+      failing: res?.failing || [],
+      messages: res?.messages || ['未能从干净 HEAD 快照建立保护基线。'],
+    }
+  } finally {
+    for (const link of createdLinks) {
+      try { fs.unlinkSync(link) }
+      catch {
+        try { fs.rmdirSync(link) } catch { safeToRemoveTmp = false }
+      }
+    }
+    if (safeToRemoveTmp) safeRmSync(tmpBase)
+  }
+}
+
+export function ensureAutoBaseline(root, options = {}) {
+  if (process.env.E2E_SUITE_AUTO_BASELINE === '0' && options.force !== true) {
+    return { triggered: false, status: 'disabled' }
+  }
+  const cfg = settingsFor(root, options.session)
+  if (options.force !== true && (cfg.values.level === 0 || cfg.values.autoBaseline === false)) {
+    return { triggered: false, status: 'disabled' }
+  }
+  if (protectionFor(root)) {
+    return { triggered: false, status: 'ready' }
+  }
+  const head = headRevision(root)
+  const plan = detect(root)
+  if (!head || !plan || !PROTECTED_RUNNERS.has(plan.runner)) {
+    return { triggered: false, status: 'ineligible', reason: !head ? 'no-git-head' : 'unsupported-protection' }
+  }
+
+  const existing = readAutoBaselineState(root)
+  if (existing?.state === 'running') {
+    return { triggered: false, status: 'running', job: existing }
+  }
+  if (options.force !== true && existing && existing.commit === head && ['failed', 'skipped'].includes(existing.state)) {
+    const finishedMs = Date.parse(existing.finishedAt || existing.startedAt || '')
+    if (Number.isFinite(finishedMs) && (Date.now() - finishedMs) < COOLDOWN_MS) {
+      return { triggered: false, status: existing.state, job: existing }
+    }
+  }
+
+  const rootReal = fs.realpathSync.native(root)
+  const isolated = !isWorktreeClean(rootReal)
+  const startedAt = new Date().toISOString()
+  const runningState = {
+    state: 'running',
+    commit: head,
+    runner: plan.runner,
+    isolated,
+    startedAt,
+    pid: null,
+  }
+  atomicWriteJson(autoBaselineStatePath(rootReal), runningState)
+
+  const envBudget = Number(process.env.E2E_SUITE_AUTO_BASELINE_BUDGET_MS)
+  const budgetMs = options.budgetMs || (Number.isFinite(envBudget) && envBudget > 0 ? envBudget : DEFAULT_BG_BUDGET_MS)
+  const spec = {
+    root: rootReal,
+    session: options.session || null,
+    requirement: options.requirement || '',
+    budgetMs,
+  }
+
+  const child = spawn(process.execPath, [RUNNER_PATH, '--background'], {
+    cwd: rootReal,
+    env: {
+      ...process.env,
+      E2E_SUITE_AUTO_BASELINE_SPEC: JSON.stringify(spec),
+    },
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true,
+  })
+  const latest = readAutoBaselineState(rootReal)
+  if (latest?.state === 'running' && latest.startedAt === startedAt) {
+    try { atomicWriteJson(autoBaselineStatePath(rootReal), { ...latest, pid: child.pid ?? null }) } catch {}
+  }
+  child.unref()
+  return { triggered: true, status: 'running', commit: head, runner: plan.runner, isolated, pid: child.pid }
+}

@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { protectionFor, runDetail } from './project-store.mjs'
+import { protectionFor, runDetail, sleepSync, projectDir } from './project-store.mjs'
 import { generateCase, renderGenerated, hash, ignoredFiles, localFile, readExample, renderCase, templateMethod, publicEntry } from './task-assets.mjs'
 import { missingCheck, refuse } from './task-guidance.mjs'
 import { samplingPlan, combinations, historyInputs, mergeHistory, correctedSamples } from './behavior-plan.mjs'
@@ -29,12 +29,49 @@ function methodFaults(task, entry, via) {
 
 export function replaceFile(root, file, before, content) {
   const target = localFile(root, file)
-  const temp = target + '.' + randomUUID() + '.tmp'
+  let temp = target + '.' + randomUUID() + '.tmp'
+  try {
+    const tmpDir = path.join(projectDir(root), 'tmp')
+    if (path.parse(path.resolve(tmpDir)).root.toLowerCase() === path.parse(path.resolve(target)).root.toLowerCase()) {
+      fs.mkdirSync(tmpDir, { recursive: true, mode: 0o700 })
+      temp = path.join(tmpDir, randomUUID() + '.tmp')
+    }
+  } catch { /* 跨盘符或无法创建临时目录时回退到目标同目录 */ }
   try {
     fs.writeFileSync(temp, content, { flag: 'wx', mode: fs.statSync(target).mode })
-    if (hash(fs.readFileSync(localFile(root, file))) !== before) throw Error('写入前源码已变化')
-    fs.renameSync(temp, target)
-  } finally { fs.rmSync(temp, { force: true }) }
+    for (let attempt = 1; ; attempt++) {
+      if (hash(fs.readFileSync(localFile(root, file))) !== before) throw Error('写入前源码已变化')
+      try {
+        fs.renameSync(temp, target)
+        break
+      } catch (e) {
+        if (attempt >= 5 || !['EPERM', 'EBUSY', 'EACCES'].includes(e.code)) throw e
+        sleepSync(20 * attempt)
+      }
+    }
+  } finally {
+    try { fs.rmSync(temp, { force: true }) } catch {}
+  }
+}
+
+function writeNewAtomic(root, file, content) {
+  const target = localFile(root, file, true)
+  fs.mkdirSync(path.dirname(target), { recursive: true })
+  const temp = target + '.' + randomUUID() + '.tmp'
+  try {
+    fs.writeFileSync(temp, content, { flag: 'wx' })
+    try {
+      fs.linkSync(temp, localFile(root, file, true))
+    } catch (e) {
+      if (['EPERM', 'ENOTSUP', 'EXDEV', 'ENOSYS'].includes(e.code)) {
+        fs.writeFileSync(localFile(root, file, true), content, { flag: 'wx' })
+      } else {
+        throw e
+      }
+    }
+  } finally {
+    try { fs.rmSync(temp, { force: true }) } catch {}
+  }
 }
 
 export function createBackfillOps(ctx) {
@@ -76,6 +113,13 @@ export function createBackfillOps(ctx) {
       const entry = assets.methods.find(m => m.id === plan.method)
       if (!entry || assets.methods.filter(m => m.id === plan.method).length !== 1) continue
       const rule = plan.strategy === 'property' ? task.rules[plan.test] : null
+      const anchor=task.anchors?.find(a=>a.test===plan.test && a.method===plan.method)
+      if (plan.strategy==='examples' && anchor) {
+        backfill(root,task,{...rec,method:plan.method,matrix:{examples:anchor.samples.map(s=>[s.args,s.expected])}},assets,config,undefined,true)
+        assets=taskInventory(root,task)
+        inspect(root,task,assets)
+        continue
+      }
       if (entry.inputs.split(',').length !== (rule?.domains.length ?? 1) || !entry.inputs.trim()) continue
       const asynchronous = /\basync\b/.test(fs.readFileSync(localFile(root, entry.file), 'utf8').split('\n')[entry.definition.line - 1])
       let generated = shared.get(plan.test)
@@ -104,15 +148,40 @@ export function createBackfillOps(ctx) {
   }
 
   function backfill(root, task, args, assets, config, generated, integrated = false) {
-    const check = missingCheck(task, assets, args.test)
+    let check = missingCheck(task, assets, args.test)
+    let isBoundarySupplement = false
+    if (!check) {
+      const gap = !integrated && task.assessment?.boundaryGaps?.find(g => g.method === args.method)
+      const trimmedTest = typeof args.test === 'string' ? args.test.trim() : ''
+      const dupTest = !trimmedTest || trimmedTest.length > 500 ||
+        task.protectedCases.includes(trimmedTest) || task.existing.includes(trimmedTest) ||
+        task.added.some(a => a.test === trimmedTest) || assets.tests.some(t => t.names.includes(trimmedTest))
+      const methodEntries = assets.methods.filter(m => m.id === args.method)
+      const validEntry = methodEntries.length === 1 && task.files.includes(methodEntries[0].file) &&
+        templateMethod(task.runner, methodEntries[0])
+      if (gap && !dupTest && validEntry) {
+        const hasIndependent = (args.args !== undefined && args.expected !== undefined) ||
+          (Array.isArray(args.matrix?.examples) && args.matrix.examples.length > 0)
+        if (args.matrix?.auto === true || !hasIndependent) {
+          refuse('independent-expectation-required',
+            '边界补测必须提供独立业务预期（matrix.examples 或 args+expected），不能从当前实现自动推导。',
+            'supply-examples', 'task_backfill')
+        }
+        check = { behavior: '边界补测：' + gap.detail, test: trimmedTest, status: 'pending' }
+        isBoundarySupplement = true
+      }
+    }
     if (!check) {
       const { eligibleChecks } = suggest(root, task, assets, task.level)
       refuse('ineligible-check', '只能补充未覆盖的本任务验收条件。已有同名用例请复用，其他条件请核对 task_get 的 eligibleChecks。',
         'review-checks', 'task_get', { eligibleChecks }, eligibleChecks.length > 0)
     }
     const declared = task.methods.find(m => m.id === args.method)
-    if (!declared || declared.sideEffects !== false ||
-        !assets.methods.some(m => m.id === args.method && templateMethod(task.runner, m))) {
+    const methodEntries = assets.methods.filter(m => m.id === args.method)
+    const validBoundaryMethod = isBoundarySupplement && methodEntries.length === 1 &&
+      task.files.includes(methodEntries[0].file) && templateMethod(task.runner, methodEntries[0])
+    if (!validBoundaryMethod && (!declared || declared.sideEffects !== false ||
+        !assets.methods.some(m => m.id === args.method && templateMethod(task.runner, m)))) {
       const { methodIds } = suggest(root, task, assets, task.level)
       refuse('ineligible-method', '只有明确声明无副作用的方法可使用自动模板。请核对 task_get 的完整方法 ID，复杂用例请单独编写。',
         'review-methods', 'task_get', { methodIds }, methodIds.length > 0)
@@ -130,7 +199,7 @@ export function createBackfillOps(ctx) {
           summary: { count: generated.examples.length, partitions: [], explicit: 0 } }
       } else {
         matrix = planBehavior(args, check, { async: /\basync\b/.test(line), budgetMs: config.budgetMs,
-          risky: task.history.some(h => h.regressions.length) || /金额|折扣|计费|计价|运费|积分|配额|price|charge|quota/i.test(check.behavior + ' ' + declared.purpose) })
+          risky: task.history.some(h => h.regressions.length) || /金额|折扣|计费|计价|运费|积分|配额|price|charge|quota/i.test(check.behavior + ' ' + (declared?.purpose || '')) })
       }
     }
     if (generated) {
@@ -167,18 +236,34 @@ export function createBackfillOps(ctx) {
       task.originals ??= Object.create(null)
       task.originals[args.file] = matrix.samples
     }
-    task.pendingTest = { file: args.file, method: args.method, test: args.test, digest: hash(content),
+    task.pendingTest = { file: args.file, method: args.method, test: check.test, digest: hash(content),
       ...(generated?.primary ? { matrixDigest: hash(JSON.stringify(generated.examples)), sharedRule: generated.primary } : {}),
-      origin: generated || (integrated && !args.manualMatrix) ? 'plan' : integrated ? 'combined' : 'explicit',
+      origin: isBoundarySupplement ? 'boundary-supplement' : generated || (integrated && !args.manualMatrix) ? 'plan' : integrated ? 'combined' : 'explicit',
+      ...(isBoundarySupplement ? { boundarySupplement: true } : {}),
       ...(matrix ? { behavior: matrix.summary, via: args.via, taggedInputs: true } : {}) }
-    save(root, task)
-    fs.mkdirSync(path.dirname(target), { recursive: true })
-    fs.writeFileSync(localFile(root, args.file, true), content, { flag: 'wx' })
-    task.added.push(task.pendingTest)
-    delete task.pendingTest
-    task.frozen[args.file] = hash(content)
-    task.reason = 'awaiting-verification'
-    return save(root, task, integrated ? undefined : assets)
+    const writer = task.writer = { id: randomUUID(), pid: process.pid, startedAt: Date.now() }
+    const marker = ctx.writerPath ? ctx.writerPath(root, task) : null
+    if (marker) {
+      fs.mkdirSync(path.dirname(marker), { recursive: true, mode: 0o700 })
+      fs.writeFileSync(marker, '', { flag: 'wx', mode: 0o600 })
+    }
+    try {
+      save(root, task)
+      writeNewAtomic(root, args.file, content)
+      task.added.push(task.pendingTest)
+      if (isBoundarySupplement) {
+        task.boundaryChecks = [...new Set([...(task.boundaryChecks || []), check.test])]
+      }
+      delete task.pendingTest
+      delete task.writer
+      task.frozen[args.file] = hash(content)
+      task.reason = 'awaiting-verification'
+      return save(root, task, integrated ? undefined : assets)
+    } finally {
+      if (marker && writer) {
+        try { fs.unlinkSync(marker) } catch {}
+      }
+    }
   }
 
   function recheck(root, session, task, current, minLevel) {
@@ -245,21 +330,42 @@ export function createBackfillOps(ctx) {
     task.pendingCorrection = { original, change }
     task.state = 'pending'
     task.reason = 'correction-in-progress'
-    save(root, task)
-    replaceFile(root, change.file, change.before, content)
-    return finishCorrection(root, session, task)
+    task.writer = { id: randomUUID(), pid: process.pid, startedAt: Date.now() }
+    const marker = ctx.writerPath ? ctx.writerPath(root, task) : null
+    if (marker) {
+      fs.mkdirSync(path.dirname(marker), { recursive: true, mode: 0o700 })
+      fs.writeFileSync(marker, '', { flag: 'wx', mode: 0o600 })
+    }
+    try {
+      save(root, task)
+      replaceFile(root, change.file, change.before, content)
+      return finishCorrection(root, session, task)
+    } finally {
+      if (marker) {
+        try { fs.unlinkSync(marker) } catch {}
+      }
+    }
   }
 
   function finishCorrection(root, session, task, requestHash, brief) {
     const { change } = task.pendingCorrection
-    const digest = hash(fs.readFileSync(localFile(root, change.file)))
+    let digest = null
+    try {
+      const target = localFile(root, change.file)
+      if (fs.existsSync(target)) digest = hash(fs.readFileSync(target))
+    } catch { digest = null }
     delete task.pendingCorrection
-    if (digest === change.before) {
+    delete task.writer
+    if (digest === change.before || digest === null) {
       task.reason = 'correction-not-applied'
       const saved = save(root, task)
       return brief ? repairBrief(saved, brief.binding, null, null, { reason: task.reason }) : saved
     }
-    if (digest !== change.after) throw Error('纠错文件与记录不一致，请核对')
+    if (digest !== change.after) {
+      task.reason = 'correction-not-applied'
+      save(root, task)
+      throw Error('纠错文件与记录不一致，已解除锁定，请核对文件：' + change.file)
+    }
     const added = task.added.find(t => t.file === change.file)
     added.digest = task.frozen[change.file] = digest
     if (change.source) {

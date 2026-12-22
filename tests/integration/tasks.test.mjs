@@ -293,11 +293,13 @@ test('共享配置和旧预览偏好不能单独授权写入，关闭任务补�
 })
 
 test('修复前复核源文件和最新配置，次数封顶，跨会话与跨项目不可混用', t => {
-  const { root, write, step, update } = fixture(t, { repairLimit: 1 })
+  const { root, write, step, update, call } = fixture(t, { repairLimit: 1 })
   const task = step('start', spec)
   const other = createProjectService('b')
   other.bind([root])
   const { binding } = other.call('project_overview').project
+  assert.deepEqual(call('project_overview',{view:'tasks'}).items.map(t => t.id),[task.id])
+  assert.deepEqual(other.call('project_overview',{binding,view:'tasks'}).items,[])
   assert.throws(() => other.call('task_get', { binding, id: task.id }), /会话/)
   assert.throws(() => other.call('task_assets', { binding, id: task.id }), /会话/)
   assert.throws(() => fixture(t).call('task_get', { id: task.id }))

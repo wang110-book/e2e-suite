@@ -83,9 +83,12 @@ if (!PLUGIN_SRC) {
   console.log(`（数据源：${PLUGIN_SRC}）`);
   // 插件缓存是整包权威源：家族技能与门禁技能一并从它回灌，不再混用用户级副本
   for (const s of [...FAMILY_SKILLS, ...GATE_SKILLS]) {
-    const src = path.join(PLUGIN_SRC, 'skills', s);
-    if (!fs.existsSync(src)) { console.log(`SKIP  ${s}（插件缓存中不存在）`); continue; }
-    const n = copyTree(src, path.join(PKG_DST, 'skills', s));
+    const srcTop = path.join(PLUGIN_SRC, 'skills', s);
+    const srcCat = path.join(PLUGIN_SRC, 'catalog', 'skills', s);
+    const src = fs.existsSync(srcTop) ? srcTop : fs.existsSync(srcCat) ? srcCat : null;
+    if (!src) { console.log(`SKIP  ${s}（插件缓存中不存在）`); continue; }
+    const dstBase = fs.existsSync(path.join(PKG_DST, 'skills', s)) ? path.join(PKG_DST, 'skills', s) : path.join(PKG_DST, 'catalog', 'skills', s);
+    const n = copyTree(src, dstBase);
     if (n) { console.log(`SYNC  ${s}（${n}）`); changed += n; }
   }
   // 引擎与薄壳：只同步 lib/hooks。

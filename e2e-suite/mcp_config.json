@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "e2e-suite": {
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/mcp/server.mjs"],
+      "env": { "E2E_SUITE_HOST": "antigravity", "E2E_SUITE_FOLDER_PICKER": "1", "E2E_SUITE_RECENT_PROJECTS": "1" },
+      "timeoutSeconds": 1320
+    }
+  }
+}

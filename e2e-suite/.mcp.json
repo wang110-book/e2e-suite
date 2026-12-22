@@ -3,10 +3,10 @@
     "test-gate": {
       "command": "node",
       "cwd": "${ZCODE_PROJECT_DIR}",
-      "env": { "ZCODE_PROJECT_DIR": "${ZCODE_PROJECT_DIR}" },
+      "env": { "ZCODE_PROJECT_DIR": "${ZCODE_PROJECT_DIR}", "E2E_SUITE_HOST": "zcode-desktop" },
       "isolation": "workspace",
       "args": ["${ZCODE_PLUGIN_ROOT}/mcp/server.mjs"],
-      "timeoutMs": 1200000
+      "timeoutMs": 1320000
     }
   }
 }

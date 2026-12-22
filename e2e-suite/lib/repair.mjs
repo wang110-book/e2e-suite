@@ -28,6 +28,7 @@ export function failureKind(task,last) {
   if (last.related.some(test=>task.added.some(a=>a.test===test && !a.passedRun))) return 'check-expectation'
   if (last.related.length) return 'requirement'
   if (last.assessment?.unexpected?.length) return 'unexpected'
+  if (last.assessment?.boundaryGaps?.some(g=>g.severity==='blocking')) return 'boundary-gap'
   if (last.assessment?.historical?.length) return 'history'
 }
 
@@ -38,6 +39,7 @@ export function repairBrief(task, binding, config, assets, guidance) {
   const budget={used:task.used,limit,remaining:config ? Math.max(0,limit-task.used) : null,stalled:task.stalled}
   const result={binding,id:task.id,revision:task.revision,title:task.title,state:task.state,
     reason:task.reason,runId:last?.runId,budget,protectedCount:task.protectedCases.length}
+  if (task.expectationBasis) result.expectationBasis=task.expectationBasis
   if (task.resumedTest) result.resumedTest=task.resumedTest.file
   if (task.pendingTest) result.resume={file:task.pendingTest.file,action:'verify-without-matrix'}
   const changed=guidance?.changedFiles
@@ -66,6 +68,10 @@ export function repairBrief(task, binding, config, assets, guidance) {
       take(result,'testPlan',task.testPlan)
       result.autoBackfill=task.testPlan[0].strategy!=='supply-matrix'
     }
+    if (task.committedRegressions?.length) {
+      take(result,'committedRegressions',task.committedRegressions)
+      result.hint = `当前提交已有 ${task.committedRegressions.length} 项提交前历史失败（已隔离且保留原基线），其余 ${task.protectedCases.length} 项绿灯用例继续受保护；请专注完成本任务，勿盲目修改无关代码。`
+    }
     if (task.autoBackfill===false) result.autoBackfill=false
     if (result.checks?.some(c=>c.behavior===result.title)) delete result.title
     return {...result,next:'task_verify'}
@@ -76,10 +82,12 @@ export function repairBrief(task, binding, config, assets, guidance) {
   const a=task.assessment
   if (a) {
     result.assessment={requirements:a.requirements,protection:a.protection,health:a.health}
-    for (const key of ['regressions','historical','unexpected']) take(result,key,a[key])
+    for (const key of ['regressions','historical','unexpected','committedRegressions','dependencies','boundaryGaps','recovered','recurring']) take(result,key,a[key])
   }
   if (['verified','completed-with-history'].includes(task.state)) {
     if (task.state==='verified') delete result.title
+    else result.hint = '本任务验收通过且无新增回归，但提交前已有未修复历史失败（未掩盖，health=failed）；请停止本任务重试并向用户报告历史失败。'
+    if (a?.boundaryGaps?.length) result.boundaryHint = '存在未覆盖边界（见 boundaryGaps），建议按独立业务预期补充边界测试，勿依据当前实现猜测预期值。'
     result.next=task.state==='verified'?'done':'report-history'
   } else {
     take(result,'files',task.files)
@@ -95,7 +103,16 @@ export function repairBrief(task, binding, config, assets, guidance) {
       result.reason=!budget.remaining?'budget-exhausted':'manual-repair'
     }
     result.next=allowed?'task_repair':last.missing.length?'check-evidence':blocked?'stop-writing':'review'
-    if (task.expectationReview && Math.min(config.level,task.level)>=3) {
+    if (task.reason==='historical-dependency') {
+      result.next='review-dependency'
+      result.hint='当前方法可能依赖仍失败的历史用例。请核对调用关系和失败输入，补充边界用例并完整复验。不要修改未授权文件。'
+    } else if (task.reason==='boundary-review') {
+      result.next='review-boundary'
+      result.hint='已有方法改动涉及未覆盖边界，暂未签发 verified。请确认是否为误改，或按独立业务预期调用 task_backfill / 新增独立测试覆盖后完整复验，不要根据当前实现猜测预期值。'
+    } else if (last.conflicts?.length) {
+      result.next='review-expectation'
+      result.hint='开工预期与实现或测试冲突。请核对输入单位和原始样例，未采纳为已验证历史。'
+    } else if (task.expectationReview && Math.min(config.level,task.level)>=3) {
       result.expectationReview=task.expectationReview
       result.next='task_correct_test'
     } else if (allowed) {
@@ -119,6 +136,8 @@ export function repairBrief(task, binding, config, assets, guidance) {
     if (allowed && task.methods.length > 1 && !task.testPlan?.some(p => p.sameAs)) {
       result.testHint = '多方法协同修复须用独立预期逐入口校验零值、边界与关键临界点，避免仅比较两端返回值相等。'
     }
+    if (last.related.length && last.failureExcerpt?.length) result.failureExcerpt = last.failureExcerpt.slice(0, 4)
+    if (last.related.length && last.changes?.implementation?.length) take(result, 'touchedImpl', last.changes.implementation, 5)
     if (task.stalled) {
       const prior=task.history.findLast(h=>h.edit || h.changes?.charged)
       if (prior) result.lastAttempt={runId:prior.runId,file:prior.edit?.file,

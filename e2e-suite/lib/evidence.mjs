@@ -6,21 +6,41 @@ import { fileURLToPath } from 'node:url'
 const probe = fileURLToPath(new URL('./node-evidence.cjs', import.meta.url)).replaceAll('\\', '/')
 
 // 保留项目自己的包管理器、参数、测试范围。默认 Node 隔离模式下每个文件有独立工作进程。
-export function observeNode(execute) {
+import { safeRmSync } from './project-store.mjs'
+
+function canonicalPath(p) {
+  let resolved = path.resolve(p)
+  try { resolved = fs.realpathSync.native(resolved) } catch {
+    try { resolved = fs.realpathSync(resolved) } catch {}
+  }
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+}
+
+export function observeNode(execute, replay = false) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-node-'))
   const trace = path.join(dir, 'files.jsonl')
   const options = process.env.NODE_OPTIONS || ''
   const start = Date.now()
   try {
+    // L5 needs runner events with source locations. A loaded file and a bare name are insufficient.
+    const reporter = replay ? ' --test-reporter=spec --test-reporter-destination=stdout --test-reporter=' +
+      new URL('./case-reporter.mjs', import.meta.url).href + ' --test-reporter-destination=' + JSON.stringify((trace+'.cases').replaceAll('\\','/')) : ''
     const result = execute({
-      NODE_OPTIONS: (options + ' --require ' + JSON.stringify(probe)).trim(),
+      NODE_OPTIONS: (options + ' --require ' + JSON.stringify(probe) + reporter).trim(),
       E2E_GATE_NODE_OPTIONS: options,
       E2E_GATE_TRACE: trace,
     })
     const end = Date.now()
-    const records = fs.existsSync(trace)
-      ? fs.readFileSync(trace, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line))
-      : []
+    const records = []
+    if (fs.existsSync(trace)) {
+      for (const line of fs.readFileSync(trace, 'utf8').split('\n')) {
+        if (!line.trim()) continue
+        try {
+          const parsed = JSON.parse(line)
+          if (parsed && typeof parsed.file === 'string') records.push(parsed)
+        } catch { /* 跳过进程终止时的截断行 */ }
+      }
+    }
     const files = records.map(r=>r.file)
     const timing = {elapsedMs:Math.max(0,end-start)}
     if (files.length) try {
@@ -31,11 +51,14 @@ export function observeNode(execute) {
         Object.assign(timing,{startupMs:first-start,workersMs:last-first,drainMs:end-last})
       }
     } catch { /* 退出事件未齐时只记录总耗时 */ }
+    if (replay) {
+      try {
+        result.caseEvents = fs.readFileSync(trace+'.cases','utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
+      } catch { result.caseEvents = [] }
+    }
     return { ...result, files, timing }
   } finally {
-    fs.rmSync(trace+'.end',{force:true})
-    fs.rmSync(trace, { force: true })
-    fs.rmdirSync(dir)
+    safeRmSync(dir)
   }
 }
 
@@ -65,7 +88,7 @@ export function passedNames(runner, output) {
     return new Set([...out.matchAll(/^---\s+PASS:\s+(\S+)/gm)].map(m => m[1]))
   }
   if (runner === 'dotnet') {
-    return new Set([...out.matchAll(/^\s*Passed\s+(\S+)/gm)].map(m => m[1]))
+    return new Set([...out.matchAll(/^\s*(?:Passed|已通过)\s+(.+?)(?:\s+\[[\d.,]+\s*(?:ms|s|m|h)\])?\s*$/gm)].map(m => m[1].trim()))
   }
   if (runner === 'vitest') {
     const passed = []
@@ -120,19 +143,17 @@ export function checkEvidence(root, runner, result, output, expected) {
   if (runner === 'node-test') {
     total = sum(out, /^(?:#|ℹ)\s+tests\s+(\d+)\s*$/gm)
     skipped = sum(out, /^(?:#|ℹ)\s+(?:skipped|todo)\s+(\d+)\s*$/gm) || 0
-    const seen = new Set(result.files || [])
+    const seen = new Set((result.files || []).map(canonicalPath))
     missing = expected.filter(file => {
-      try { return !seen.has(fs.realpathSync(path.join(root, file))) }
+      try { return !seen.has(canonicalPath(path.join(root, file))) }
       catch { return true } // 测试运行期间文件发生了变化
     })
   } else if (runner === 'pytest') {
-    if (result.status === 5 || /no tests ran/.test(out)) total = 0
-    else {
-      const line = out.trim().split(/\r?\n/).findLast(l => /\d+ (?:passed|failed|skipped|xfailed|xpassed|errors?)\b.*\bin \d/.test(l))
-      if (line) {
-        total = sum(line, /(\d+) (?:passed|failed|skipped|xfailed|xpassed|errors?)\b/g)
-        skipped = sum(line, /(\d+) skipped\b/g) || 0
-      }
+    const summaryLine = out.trim().split(/\r?\n/).findLast(l => /\d+ (?:passed|failed|skipped|xfailed|xpassed|errors?)\b.*\bin \d/.test(l))
+    if (result.status === 5 || /(?:^|\n)=+.*no tests ran in \d/i.test(out) || (!summaryLine && /^\s*no tests ran\b/im.test(out))) total = 0
+    else if (summaryLine) {
+      total = sum(summaryLine, /(\d+) (?:passed|failed|skipped|xfailed|xpassed|errors?)\b/g)
+      skipped = sum(summaryLine, /(\d+) skipped\b/g) || 0
     }
     const seen = new Set(out.split(/\r?\n/).filter(l => l.includes('::')).map(l => l.split('::')[0].replaceAll('\\', '/')))
     missing = expected.filter(f => !seen.has(f))
@@ -172,26 +193,48 @@ export function checkEvidence(root, runner, result, output, expected) {
       total = passCount + failCount + skipCount
       skipped = skipCount
     } else {
-      const okPkgs = (out.match(/^ok\s+\S+/gm) || []).length
-      const failPkgs = (out.match(/^FAIL\s+\S+/gm) || []).length
-      if (okPkgs + failPkgs > 0) total = okPkgs + failPkgs
-      else if (/\[no test files\]|no packages to test/i.test(out)) total = 0
+      if (/\[no test files\]|no packages to test|no tests to run/i.test(out)) total = 0
     }
+  } else if (runner === 'cargo') {
+    const lines = [...out.matchAll(/^test result: \w+\.\s+(\d+) passed;\s+(\d+) failed;\s+(\d+) ignored/gm)]
+    if (lines.length) {
+      skipped = lines.reduce((n,m)=>n+Number(m[3]),0)
+      total = skipped + lines.reduce((n,m)=>n+Number(m[1])+Number(m[2]),0)
+    }
+  } else if (runner === 'mocha') {
+    const executed = sum(out, /^\s*(\d+) (?:passing|failing)\b/gm)
+    skipped = sum(out, /^\s*(\d+) pending\b/gm) || 0
+    if (executed !== null || skipped) total = (executed || 0) + skipped
+  } else if (runner === 'unit_tests_ex') {
+    total = (out.match(/^\[(?:PASS|FAIL)\]\s+\S/gm) || []).length || null
   } else if (runner === 'dotnet') {
-    const en = out.match(/Failed:\s*(\d+),\s*Passed:\s*(\d+),\s*Skipped:\s*(\d+),\s*Total:\s*(\d+)/i)
-    const zh = out.match(/失败:\s*(\d+)[,，]\s*通过:\s*(\d+)[,，]\s*已跳过:\s*(\d+)[,，]\s*总计:\s*(\d+)/)
-    const m = en || zh
-    if (m) {
-      total = Number(m[4])
-      skipped = Number(m[3])
+    const blocks = [
+      ...[...out.matchAll(/Failed:\s*(\d+),\s*Passed:\s*(\d+),\s*Skipped:\s*(\d+),\s*Total:\s*(\d+)/gi)],
+      ...[...out.matchAll(/失败:\s*(\d+)[,，]\s*通过:\s*(\d+)[,，]\s*已跳过:\s*(\d+)[,，]\s*总计:\s*(\d+)/g)],
+    ]
+    if (blocks.length) {
+      total = blocks.reduce((n, m) => n + Number(m[4]), 0)
+      skipped = blocks.reduce((n, m) => n + Number(m[3]), 0)
     } else if (/no test is available|Total:\s*0\b|总计:\s*0\b/i.test(out)) {
       total = 0
     }
   } else if (/\b(?:no tests (?:found|ran)|0 tests?, 0 assertions)\b/i.test(out)) total = 0
+  // A generic command may expose a real TAP stream. An exit code or package count alone isn't a test.
+  if (total === null && /^TAP version \d+\s*$/m.test(out)) {
+    const plan = out.match(/^1\.\.(\d+)\s*$/m)
+    const rows = out.match(/^(?:not )?ok \d+\b.*$/gm) || []
+    if (plan && Number(plan[1]) === rows.length) {
+      total = rows.length
+      skipped = rows.filter(line => /#\s*(skip|todo)\b/i.test(line)).length
+      if (result.status === 0 && rows.some(line => line.startsWith('not ok') && !/#\s*todo/i.test(line))) {
+        return {evidence:{total,skipped,missing},issue:'inconsistent-result'}
+      }
+    }
+  }
   const evidence = { total, skipped, missing }
   if (total === 0 || (total !== null && total <= skipped)) return { evidence, issue: 'no-tests-executed' }
   if (missing.length) return { evidence, issue: 'tests-not-discovered' }
-  if (total === null && result.status === 0 && ['node-test', 'pytest', 'vitest', 'jest'].includes(runner)) {
+  if (total === null && result.status === 0) {
     return { evidence, issue: 'missing-test-summary' }
   }
   return { evidence }

@@ -4,7 +4,7 @@ import path from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
-import { projectDir } from './project-store.mjs'
+import { projectDir, atomicWriteFile, atomicWriteJson, safeRmSync } from './project-store.mjs'
 
 const GATE_CLI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'gate-cli.mjs')
 const TEST_FILE_RE = /(?:^|\/)(?:test_[^/]+\.py|[^/]+_test\.(?:py|go)|test\.[cm]?[jt]sx?|[^/]+\.(?:test|spec)\.[cm]?[jt]sx?)$/
@@ -26,23 +26,20 @@ function readJson(file, fallback) {
 }
 
 function writeJson(root, name, value) {
-  const dir = l5Dir(root)
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
-  const target = path.join(dir, name)
-  const temp = path.join(dir, name + '.' + randomUUID() + '.tmp')
-  try {
-    fs.writeFileSync(temp, JSON.stringify(value, null, 2), { flag: 'wx', mode: 0o600 })
-    fs.renameSync(temp, target)
-  } finally {
-    fs.rmSync(temp, { force: true })
-  }
+  atomicWriteJson(path.join(l5Dir(root), name), value)
 }
 
 function loadStore(root) {
   const dir = l5Dir(root)
   return {
     defects: readJson(path.join(dir, 'defects.json'), []),
-    candidates: readJson(path.join(dir, 'candidates.json'), []),
+    candidates: readJson(path.join(dir, 'candidates.json'), []).map(candidate => {
+      // Legacy full-suite success is not case evidence. Never alter already-applied files.
+      if (candidate.status === 'verified' && candidate.verification?.proofVersion !== 2) {
+        return { ...candidate, status:'candidate', verification:{ok:false, reason:'case-evidence-required'} }
+      }
+      return candidate
+    }),
     audit: readJson(path.join(dir, 'audit.json'), []),
     rules: readJson(path.join(dir, 'rules.json'), []),
     stats: readJson(path.join(dir, 'stats.json'), { duplicateReportsMerged: 0, extraSummaryCalls: 0 }),
@@ -88,6 +85,54 @@ function assertSafeTarget(root, rel) {
   return { clean, abs: resolved }
 }
 
+const SENSITIVE_ENV_RE = /(?:KEY|TOKEN|SECRET|PASSWORD|PASS|CREDENTIAL|AUTH|COOKIE|PRIVATE|BEARER)/i
+const DANGEROUS_CODE_RE = /\b(?:child_process|execSync|spawnSync|execFileSync|rmSync|unlinkSync|rmdirSync|shutil\.rmtree|os\.system|subprocess\.(?:run|Popen|call)|eval\s*\(|new\s+Function)\b|\bfetch\s*\(/
+const ASSERT_RE = /\b(?:assert|expect|test|it|def\s+test_|pytest\.raises|unittest)\b/
+
+export function sandboxEnv(tmpHome, baseEnv = process.env) {
+  const clean = {}
+  for (const [k, v] of Object.entries(baseEnv)) {
+    if (v === undefined) continue
+    if (SENSITIVE_ENV_RE.test(k) || /^GIT_CONFIG_(COUNT|VALUE_\d+|PARAMETERS)$/i.test(k)) continue
+    clean[k] = v
+  }
+  return {
+    ...clean,
+    GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_TERMINAL_PROMPT: '0',
+    GCM_INTERACTIVE: 'never',
+    E2E_SUITE_HOME: tmpHome,
+    CI: 'true',
+  }
+}
+
+export function staticGateCheck(kind, spec = {}) {
+  if (kind === 'selection-rule') {
+    if (!Array.isArray(spec.targets) || !spec.targets.length) {
+      return { ok: false, reason: 'static-gate-rejected', detail: '选测规则缺少目标文件' }
+    }
+    return { ok: true }
+  }
+  const content = typeof spec.content === 'string' ? spec.content : ''
+  if (!content.trim()) {
+    return { ok: false, reason: 'static-gate-rejected', detail: '候选内容为空' }
+  }
+  if (DANGEROUS_CODE_RE.test(content)) {
+    const match = content.match(DANGEROUS_CODE_RE)?.[0] || ''
+    return { ok: false, reason: 'static-gate-rejected', detail: `静态闸门拦截高危调用：${match}` }
+  }
+  if (kind === 'regression-test') {
+    if (!TEST_FILE_RE.test(String(spec.file || ''))) {
+      return { ok: false, reason: 'static-gate-rejected', detail: '测试文件路径不符合规范命名' }
+    }
+    if (!ASSERT_RE.test(content)) {
+      return { ok: false, reason: 'static-gate-rejected', detail: '回归测试缺少有效断言或测试定义' }
+    }
+  }
+  return { ok: true }
+}
+
 function gitEnv() {
   return {
     ...process.env,
@@ -114,7 +159,7 @@ function resolveCommit(root, ref) {
   }
 }
 
-function runIsolatedGate(srcRoot, commit, candidateFile, candidateContent, tmpHome) {
+function runIsolatedGate(srcRoot, commit, candidateFile, candidateContent, tmpHome, method = null) {
   const cloneDir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-l5-replay-'))
   try {
     execFileSync('git', ['clone', '--no-hardlinks', '--local', '--quiet', srcRoot, cloneDir], {
@@ -133,9 +178,9 @@ function runIsolatedGate(srcRoot, commit, candidateFile, candidateContent, tmpHo
       fs.mkdirSync(path.dirname(target.abs), { recursive: true })
       fs.writeFileSync(target.abs, candidateContent, 'utf8')
     }
-    const res = spawnSync(process.execPath, [GATE_CLI, 'run', cloneDir, '--ci'], {
+    const res = spawnSync(process.execPath, [GATE_CLI, 'run', cloneDir, '--ci', ...(method ? ['--replay-method',method] : ['--replay-file',candidateFile])], {
       cwd: cloneDir,
-      env: { ...gitEnv(), E2E_SUITE_HOME: tmpHome, CI: 'true' },
+      env: sandboxEnv(tmpHome),
       encoding: 'utf8',
       timeout: 90000,
       maxBuffer: 8 * 1024 * 1024,
@@ -146,7 +191,7 @@ function runIsolatedGate(srcRoot, commit, candidateFile, candidateContent, tmpHo
     } catch { /* 保留原始输出摘要供诊断 */ }
     return { status: res.status, parsed, stderr: (res.stderr || '').slice(-1000), stdout: (res.stdout || '').slice(-2000) }
   } finally {
-    fs.rmSync(cloneDir, { recursive: true, force: true })
+    safeRmSync(cloneDir)
   }
 }
 
@@ -154,38 +199,24 @@ function normalizeToken(value) {
   return String(value ?? '').trim().toLowerCase().replace(/\s+/g, ' ')
 }
 
-function failureMentions(parsed, testName, file) {
-  if (!parsed) return false
-  const needle = normalizeToken(testName)
-  const failing = Array.isArray(parsed.failing) ? parsed.failing : []
-  if (failing.some(name => {
-    const norm = normalizeToken(name)
-    return norm === needle || norm.includes(needle) || (file && norm.startsWith(normalizeToken(file) + '::'))
-  })) return true
-  const tail = normalizeToken(parsed.tail || '')
-  return !!(needle && tail.includes(needle))
+// The file being loaded or a name appearing in a failure log is insufficient.
+// Accept exact case IDs only, including the file-qualified forms produced by the runners.
+function replayCase(parsed, key, file, testName) {
+  if (parsed?.scope !== 'full' || !Array.isArray(parsed[key])) return false
+  if (['node-test','jest'].includes(parsed.runner)) {
+    const matches = parsed.replayCases?.filter(c=>c.name === testName) || []
+    return matches.length === 1 && matches[0].outcome === key && parsed[key].includes(testName)
+  }
+  const id = parsed.runner === 'pytest' ? file+'::'+testName : file+' > '+testName
+  return parsed[key].includes(id)
 }
 
-function discoveredRegular(parsed, file, testName) {
-  if (!parsed) return false
-  const attempts = Array.isArray(parsed.attempts) ? parsed.attempts : []
-  const last = attempts.at(-1)
-  const ev = parsed.evidence || last?.evidence
-  if (!ev || !(ev.total > 0)) return false
-  const missing = Array.isArray(ev.missing) ? ev.missing : []
-  const normFile = file.replace(/\\/g, '/')
-  if (missing.some(m => m.replace(/\\/g, '/') === normFile)) return false
-  if (Array.isArray(ev.executed) && ev.executed.length) {
-    if (ev.executed.some(f => f.replace(/\\/g, '/') === normFile)) return true
-  }
-  const executedFiles = Array.isArray(ev.files) ? ev.files : []
-  if (executedFiles.length && executedFiles.some(f => f.replace(/\\/g, '/') === normFile)) return true
-  if (Array.isArray(ev.cases) && testName && ev.cases.some(c => normalizeToken(c).includes(normalizeToken(testName)))) {
-    return true
-  }
-  const scope = parsed.scope || last?.scope
-  const problem = last?.problem
-  return scope === 'full' && !problem && ev.total > 0 && missing.length === 0
+function targetSnapshot(root, spec) {
+  const files = spec.file ? [spec.file,...(spec.callers || [])] : spec.targets
+  return {head:resolveCommit(root,'HEAD'), files:files.map(file=>{
+    const {abs} = assertSafeTarget(root,file)
+    return [file,fs.existsSync(abs) ? hash(fs.readFileSync(abs)) : null]
+  })}
 }
 
 export function activeSelectionRules(root) {
@@ -286,7 +317,7 @@ export function proposeCandidate(root, input = {}) {
     const purpose = String(input.purpose || '').trim().slice(0, 300)
     const callers = Array.isArray(input.callers) ? [...new Set(input.callers.map(c => cleanRelPath(c, 'caller')))] : []
     spec = { file, symbol, content, purpose, callers }
-    targetKey = hash(JSON.stringify([kind, file, symbol, hash(content)]))
+    targetKey = hash(JSON.stringify([kind, file, symbol, hash(content), callers]))
   }
 
   const duplicate = store.candidates.find(c => c.targetKey === targetKey && c.defectId === (defect?.id || null))
@@ -334,7 +365,6 @@ export function evaluateSelectionRule(root, candidateRule, existingRules, histor
       return { ok: false, reason: 'invalid-target', detail: e.message }
     }
   }
-  const allRules = [...existingRules, candidateRule]
   const details = []
   for (const sample of historyCases) {
     const dirty = sample.dirtyFiles || []
@@ -342,24 +372,25 @@ export function evaluateSelectionRule(root, candidateRule, existingRules, histor
     if (!dirty.length || !expected.length) {
       return { ok: false, reason: 'missing-samples', detail: '历史样本需包含 dirtyFiles 与 expectedTargets' }
     }
+    if (!matchesRule(candidateRule,dirty)) {
+      // Unrelated history may be satisfied by an older rule, but must not be the only evidence.
+      if (!existingRules.some(r=>matchesRule(r,dirty))) return {ok:false,reason:'unrelated-sample'}
+    }
     const baseSet = new Set()
     for (const r of existingRules) {
       if (matchesRule(r, dirty)) for (const t of r.targets) baseSet.add(t)
     }
-    const nextSet = new Set()
-    for (const r of allRules) {
-      if (matchesRule(r, dirty)) for (const t of r.targets) nextSet.add(t)
-    }
-    const dropped = [...baseSet].filter(t => !nextSet.has(t))
-    if (dropped.length) {
-      return { ok: false, reason: 'coverage-reduced', detail: '新规则漏掉了已有选测目标：' + dropped.join(', ') }
-    }
+    // The serving path always takes a union. Replay validates that positive history actually matches.
+    const nextSet = new Set(baseSet)
+    if (matchesRule(candidateRule,dirty)) for (const t of candidateRule.targets) nextSet.add(t)
     const missed = expected.filter(t => !nextSet.has(t))
     if (missed.length) {
       return { ok: false, reason: 'coverage-reduced', detail: '新规则未能选中历史漏跑用例：' + missed.join(', ') }
     }
-    details.push({ dirtyFiles: dirty, selected: [...nextSet].sort(), expected })
+    details.push({ dirtyFiles: dirty, selected: [...nextSet].sort(), expected,
+      matched:matchesRule(candidateRule,dirty) && expected.some(t=>candidateRule.targets.includes(t)) })
   }
+  if (!details.some(row=>row.matched)) return {ok:false,reason:'unrelated-sample'}
   return { ok: true, reason: 'verified', casesPassed: details.length, details }
 }
 
@@ -367,11 +398,23 @@ export function verifyCandidate(root, candidateId) {
   const store = loadStore(root)
   const candidate = store.candidates.find(c => c.id === candidateId)
   if (!candidate) throw Error('找不到候选资产：' + candidateId)
+  if (candidate.status === 'applied') return { candidate, verification:candidate.verification }
+  const snapshot = targetSnapshot(root, candidate.spec)
   const start = Date.now()
   const defect = candidate.defectId ? store.defects.find(d => d.id === candidate.defectId) : null
   let verification
 
-  if (candidate.kind === 'regression-test') {
+  const gate = staticGateCheck(candidate.kind, candidate.spec)
+  if (!gate.ok) {
+    verification = {
+      ok: false,
+      reason: gate.reason,
+      detail: gate.detail,
+      durationMs: Date.now() - start,
+      at: nowIso(),
+    }
+    candidate.status = 'rejected'
+  } else if (candidate.kind === 'regression-test') {
     const { file, testName, content, bugCommit, fixedCommit } = candidate.spec
     const bugSha = resolveCommit(root, bugCommit)
     const fixSha = resolveCommit(root, fixedCommit)
@@ -397,10 +440,10 @@ export function verifyCandidate(root, candidateId) {
       try {
         const bugRun = runIsolatedGate(root, bugSha, file, content, tmpHome)
         const bugFailed = (bugRun.parsed?.decision === 'block' || bugRun.parsed?.testResult === 'failed' || bugRun.status === 1) &&
-          failureMentions(bugRun.parsed, testName, file)
+          replayCase(bugRun.parsed, 'failing', file, testName)
         const fixRun = runIsolatedGate(root, fixSha, file, content, tmpHome)
         const fixedPassed = fixRun.status === 0 && fixRun.parsed?.decision === 'pass'
-        const regularDiscovered = discoveredRegular(fixRun.parsed, file, testName)
+        const regularDiscovered = fixedPassed && replayCase(fixRun.parsed, 'passed', file, testName)
         const ok = bugFailed && fixedPassed && regularDiscovered
         const reason = ok ? 'verified'
           : !bugFailed ? 'bug-not-reproduced'
@@ -409,6 +452,7 @@ export function verifyCandidate(root, candidateId) {
         verification = {
           ok,
           reason,
+          caseMatched: ok,
           bugCommit: bugSha,
           fixedCommit: fixSha,
           bugFailed,
@@ -427,7 +471,7 @@ export function verifyCandidate(root, candidateId) {
           writeJson(root, 'defects.json', store.defects)
         }
       } finally {
-        fs.rmSync(tmpHome, { recursive: true, force: true })
+        safeRmSync(tmpHome)
       }
     }
   } else if (candidate.kind === 'selection-rule') {
@@ -449,11 +493,17 @@ export function verifyCandidate(root, candidateId) {
     } else {
       const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-l5-home-'))
       try {
-        const run = runIsolatedGate(root, head, file, content, tmpHome)
-        const ok = run.status === 0 && run.parsed?.decision === 'pass'
+        const id = file + '#' + symbol
+        const run = runIsolatedGate(root, head, file, content, tmpHome, id)
+        const evidence = run.parsed?.methodEvidence
+        const observed = evidence?.methods?.find(m=>m.id===id)
+        const passed = run.status === 0 && run.parsed?.decision === 'pass'
+        const ok = Boolean(passed && evidence?.complete && observed?.calls > 0 && observed.callers?.length &&
+          candidate.spec.callers.every(c=>observed.callers.includes(c)))
         verification = {
           ok,
-          reason: ok ? 'verified' : 'regression-detected',
+          reason: ok ? 'verified' : passed ? 'missing-call-evidence' : 'regression-detected',
+          callers: observed?.callers || [], issues: evidence?.issues, reasonDetail:run.parsed?.reason,
           head,
           decision: run.parsed?.decision || null,
           failing: run.parsed?.failing || [],
@@ -462,15 +512,25 @@ export function verifyCandidate(root, candidateId) {
         }
         candidate.status = ok ? 'verified' : 'rejected'
       } finally {
-        fs.rmSync(tmpHome, { recursive: true, force: true })
+        safeRmSync(tmpHome)
       }
     }
   }
 
+  if (verification.ok) {
+    verification.proofVersion = 2
+    verification.snapshot = snapshot
+  }
   candidate.verification = verification
   candidate.updatedAt = verification.at
   writeJson(root, 'candidates.json', store.candidates)
   return { candidate, verification }
+}
+
+export function proposeAndVerifyCandidate(root, input = {}) {
+  const proposed = proposeCandidate(root, input)
+  const verified = verifyCandidate(root, proposed.candidate.id)
+  return { ...verified, duplicate: proposed.duplicate }
 }
 
 export function applyCandidate(root, _session, candidateId, { capLevel = 0 } = {}) {
@@ -479,10 +539,15 @@ export function applyCandidate(root, _session, candidateId, { capLevel = 0 } = {
   const candidate = store.candidates.find(c => c.id === candidateId)
   if (!candidate) throw Error('找不到候选资产：' + candidateId)
   if (candidate.status !== 'verified') {
-    throw Error('仅允许应用已重放验证通过的候选资产（当前状态：' + candidate.status + '）')
+    throw Error('仅允许应用已重放验证通过的候选资产（verified），当前状态为 ' + candidate.status)
   }
   const at = nowIso()
-  let entry
+  const proof = candidate.verification
+  if (!proof?.ok || proof.proofVersion !== 2 ||
+      JSON.stringify(proof.snapshot) !== JSON.stringify(targetSnapshot(root,candidate.spec))) {
+    throw Error('验证后的提交或目标文件已变化，请重新验证后再应用')
+  }
+  let entry, rollbackFile = null
   if (candidate.kind === 'selection-rule') {
     const rule = {
       id: 'rule-' + randomUUID().slice(0, 12),
@@ -509,8 +574,14 @@ export function applyCandidate(root, _session, candidateId, { capLevel = 0 } = {
   } else {
     const { clean, abs } = assertSafeTarget(root, candidate.spec.file)
     const beforeContent = fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : null
-    fs.mkdirSync(path.dirname(abs), { recursive: true })
-    fs.writeFileSync(abs, candidate.spec.content, 'utf8')
+    if (beforeContent === null) {
+      fs.mkdirSync(path.dirname(abs), {recursive:true})
+      fs.writeFileSync(abs, candidate.spec.content, {flag:'wx',mode:0o600})
+    } else {
+      if (hash(beforeContent) !== proof.snapshot.files[0][1]) throw Error('目标文件已变化，请重新验证')
+      atomicWriteFile(abs, candidate.spec.content, {mode:fs.statSync(abs).mode})
+    }
+    rollbackFile = { abs, beforeContent }
     entry = {
       id: 'aud-' + randomUUID().slice(0, 12),
       at,
@@ -526,18 +597,29 @@ export function applyCandidate(root, _session, candidateId, { capLevel = 0 } = {
     }
   }
 
-  candidate.status = 'applied'
-  candidate.appliedAt = at
-  candidate.updatedAt = at
-  const defect = candidate.defectId ? store.defects.find(d => d.id === candidate.defectId) : null
-  if (defect) {
-    defect.status = 'applied'
-    defect.updatedAt = at
-    writeJson(root, 'defects.json', store.defects)
+  try {
+    candidate.status = 'applied'
+    candidate.appliedAt = at
+    candidate.updatedAt = at
+    const defect = candidate.defectId ? store.defects.find(d => d.id === candidate.defectId) : null
+    if (defect) {
+      defect.status = 'applied'
+      defect.updatedAt = at
+      writeJson(root, 'defects.json', store.defects)
+    }
+    store.audit.push(entry)
+    writeJson(root, 'candidates.json', store.candidates)
+    writeJson(root, 'audit.json', store.audit)
+  } catch (err) {
+    if (rollbackFile) {
+      try {
+        if (hash(fs.readFileSync(rollbackFile.abs)) !== entry.afterHash) throw Error('目标已变化，保留现场')
+        if (rollbackFile.beforeContent === null) fs.rmSync(rollbackFile.abs, { force: true })
+        else atomicWriteFile(rollbackFile.abs, rollbackFile.beforeContent)
+      } catch {}
+    }
+    throw err
   }
-  store.audit.push(entry)
-  writeJson(root, 'candidates.json', store.candidates)
-  writeJson(root, 'audit.json', store.audit)
   return { candidate, audit: entry }
 }
 
@@ -553,15 +635,22 @@ export function revertAsset(root, targetId) {
     writeJson(root, 'rules.json', store.rules)
   } else {
     const { abs } = assertSafeTarget(root, applyEntry.file)
+    if (!fs.existsSync(abs) && applyEntry.beforeContent !== null) throw Error('应用后文件已被删除，请手动核对')
+    if (fs.existsSync(abs) && applyEntry.afterHash) {
+      const currentHash = hash(fs.readFileSync(abs, 'utf8'))
+      if (currentHash !== applyEntry.afterHash) {
+        throw Error('目标文件在应用后已被修改，为防覆盖请先手动核对：' + applyEntry.file)
+      }
+    }
     if (applyEntry.beforeContent === null) {
       fs.rmSync(abs, { force: true })
     } else {
-      fs.mkdirSync(path.dirname(abs), { recursive: true })
-      fs.writeFileSync(abs, applyEntry.beforeContent, 'utf8')
+      atomicWriteFile(abs, applyEntry.beforeContent)
     }
   }
   applyEntry.reverted = true
   applyEntry.revertedAt = at
+  delete applyEntry.beforeContent
   const candidate = store.candidates.find(c => c.id === applyEntry.candidateId)
   if (candidate) {
     candidate.status = 'reverted'
@@ -585,15 +674,24 @@ export function revertAsset(root, targetId) {
     ruleId: applyEntry.ruleId || null,
   }
   store.audit.push(revertEntry)
+  const activeApplies = store.audit.filter(e => e.action === 'apply' && !e.reverted)
+  const archived = store.audit.filter(e => !(e.action === 'apply' && !e.reverted)).slice(-200)
+  const keepSet = new Set([...activeApplies, ...archived])
+  store.audit = store.audit.filter(e => keepSet.has(e))
   writeJson(root, 'audit.json', store.audit)
   return { reverted: applyEntry, audit: revertEntry, candidate }
 }
 
-export function l5Summary(root) {
+export function l5Summary(root, candidateId) {
   const store = loadStore(root)
+  if (candidateId !== undefined) {
+    const candidate = store.candidates.find(c => c.id === candidateId)
+    if (!candidate) throw Error('找不到当前项目中的候选资产')
+    return { candidate }
+  }
   const regressionCandidates = store.candidates.filter(c => c.kind === 'regression-test' && c.verification)
-  const captured = regressionCandidates.filter(c => c.verification.bugFailed && c.verification.fixedPassed).length
-  const discovered = regressionCandidates.filter(c => c.verification.regularDiscovered).length
+  const captured = regressionCandidates.filter(c => c.verification.caseMatched).length
+  const discovered = regressionCandidates.filter(c => c.verification.regularDiscovered && c.verification.caseMatched !== undefined).length
   const durations = store.candidates.map(c => c.verification?.durationMs).filter(Number.isFinite)
   const avgVerifyDurationMs = durations.length ? Math.round(durations.reduce((a, b) => a + b, 0) / durations.length) : null
   const countStatus = s => store.candidates.filter(c => c.status === s).length

@@ -2,11 +2,12 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
+import {redactDiagnostic} from './diagnostics.mjs'
 
 export const defaults = {
   level: 3, mode: 'automatic', profile: 'balanced', foregroundBudgetMs: 30000,
   namespaceWarnings: true, autoRepair: false, testScope: 'affected',
-  taskRepair: false, repairLimit: 3, deliveryMode:'standard',
+  taskRepair: false, repairLimit: 3, deliveryMode:'standard', autoBaseline: true,
 }
 
 export const fields = {
@@ -17,6 +18,7 @@ export const fields = {
   testScope: { enum: ['affected', 'full'] },
   foregroundBudgetMs: { type: 'integer', minimum: 1, maximum: 1200000 },
   namespaceWarnings: { type: 'boolean' },
+  autoBaseline: { type: 'boolean' },
   autoRepair: { type: 'boolean' },
   taskRepair: { type: 'boolean' },
   repairLimit: { type: 'integer', minimum: 0, maximum: 10 },
@@ -66,17 +68,60 @@ function list(dir, pattern) {
   catch (e) { if (e.code === 'ENOENT') return []; throw e }
 }
 
+export function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(0, ms))
+}
+
+export function safeRmSync(target, opts = {}) {
+  try { fs.rmSync(target, { recursive: true, force: true, maxRetries: 5, retryDelay: 100, ...opts }) } catch {}
+}
+
+export function atomicWriteFile(file, content, { mode = 0o600 } = {}) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+  const temp = file + '.' + randomUUID() + '.tmp'
+  try {
+    fs.writeFileSync(temp, content, { flag: 'wx', mode })
+    for (let attempt = 1; ; attempt++) {
+      try {
+        fs.renameSync(temp, file)
+        break
+      } catch (e) {
+        if (attempt >= 5 || !['EPERM', 'EBUSY', 'EACCES'].includes(e.code)) throw e
+        sleepSync(20 * attempt)
+      }
+    }
+  } finally {
+    try { fs.rmSync(temp, { force: true }) } catch {}
+  }
+}
+
+export function atomicWriteJson(file, value, opts = {}) {
+  atomicWriteFile(file, JSON.stringify(value, null, 2), opts)
+}
+
 // 在同一目录发布完整版本。并发进程竞争同一版本时只有一个硬链接能成功。
 export function publish(dir, name, value) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const dest = path.join(dir, name)
+  const payload = JSON.stringify(value)
   const temp = path.join(dir, randomUUID() + '.tmp')
   try {
-    fs.writeFileSync(temp, JSON.stringify(value), { flag: 'wx', mode: 0o600 })
-    fs.linkSync(temp, path.join(dir, name))
+    fs.writeFileSync(temp, payload, { flag: 'wx', mode: 0o600 })
+    try {
+      fs.linkSync(temp, dest)
+    } catch (e) {
+      if (['EPERM', 'ENOTSUP', 'EXDEV', 'ENOSYS'].includes(e.code)) {
+        fs.writeFileSync(dest, payload, { flag: 'wx', mode: 0o600 })
+      } else {
+        throw e
+      }
+    }
   } catch (e) {
     if (e.code === 'EEXIST') throw Error('设置已变化，请刷新后重试')
     throw e
-  } finally { fs.rmSync(temp, { force: true }) }
+  } finally {
+    try { fs.rmSync(temp, { force: true }) } catch {}
+  }
 }
 
 function sharedSettings(root) {
@@ -111,9 +156,17 @@ function locations(root, session) {
 function readLayer(dir, history) {
   const names = list(dir, /^\d{12}\.json$/)
   if (!names.length) return { revision: 0, values: {}, changes: [] }
-  const changes = names.slice(0, history ? 20 : 1).map(name => read(path.join(dir, name)))
-  const latest = changes[0]
+  const latest = read(path.join(dir, names[0]))
   if (latest?.schemaVersion !== 1 || latest.revision !== Number.parseInt(names[0], 10)) throw Error('设置版本损坏')
+  const changes = [latest]
+  if (history) {
+    for (const name of names.slice(1, 20)) {
+      try {
+        const entry = read(path.join(dir, name))
+        if (entry?.schemaVersion === 1) changes.push(entry)
+      } catch { /* 旧历史损坏不影响当前有效配置读取 */ }
+    }
+  }
   return { revision: latest.revision, values: validateSettings(latest.after), changes }
 }
 
@@ -201,7 +254,28 @@ export function changeSettings(root, session, request) {
 export function appendRun(root, session, run) {
   const id = Date.now() + '-' + randomUUID()
   const record = { ...run, id, session: sessionKey(session), at: new Date().toISOString() }
-  publish(path.join(projectDir(root), 'runs'), id + '.json', record)
+  if (record.tail) record.tail = redactDiagnostic(record.tail)
+  const runsDir = path.join(projectDir(root), 'runs')
+  publish(runsDir, id + '.json', record)
+  try {
+    const parsedMax = Number(process.env.E2E_SUITE_MAX_RUNS)
+    const maxRuns = Number.isInteger(parsedMax) && parsedMax >= 50 ? parsedMax : 500
+    const files = list(runsDir, /^\d{13}-[0-9a-f-]{36}\.json$/)
+    if (files.length > maxRuns) {
+      const reviewsDir = path.join(projectDir(root), 'reviews')
+      for (let i = maxRuns; i < files.length; i++) {
+        const name = files[i]
+        const reviewFile = path.join(reviewsDir, name)
+        const hasReview = fs.existsSync(reviewFile)
+        if (!hasReview || i >= maxRuns * 2) {
+          try { fs.rmSync(path.join(runsDir, name), { force: true }) } catch {}
+          if (hasReview && i >= maxRuns * 2) {
+            try { fs.rmSync(reviewFile, { force: true }) } catch {}
+          }
+        }
+      }
+    }
+  } catch { /* 清理失败不影响已保存的运行记录 */ }
   return record
 }
 
@@ -239,14 +313,16 @@ export function runDetail(root, id) {
   if (typeof id !== 'string' || !/^\d{13}-[0-9a-f-]{36}$/.test(id)) throw Error('运行 ID 无效')
   const record = read(path.join(projectDir(root), 'runs', id + '.json'))
   if (!record || record.id !== id) throw Error('当前项目中找不到这次运行')
+  if (record.tail) record.tail = redactDiagnostic(record.tail)
   const review = read(path.join(projectDir(root), 'reviews', id + '.json'), null)
   return review ? { ...record, review } : record
 }
 
-export function listRuns(root, { session, offset = 0, limit = 10, decision, module, from, until } = {}) {
+export function listRuns(root, { session, offset = 0, limit = 10, decision, module, from, until, unreviewed = false } = {}, observe) {
   if (!Number.isInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1 || limit > 50) {
     throw Error('分页参数无效')
   }
+  if (typeof unreviewed !== 'boolean') throw Error('unreviewed 必须是布尔值')
   if (module !== undefined && typeof module !== 'string') throw Error('模块路径无效')
   for (const boundary of [from, until]) {
     if (boundary !== undefined && !Number.isSafeInteger(boundary)) throw Error('时间范围应为毫秒时间戳')
@@ -261,11 +337,14 @@ export function listRuns(root, { session, offset = 0, limit = 10, decision, modu
     try { record = runDetail(root, files[index++].slice(0, -5)) }
     catch { unreadable++; continue }
     if (session && record.session !== sessionKey(session)) continue
+    if (unreviewed && (record.decision !== 'block' || record.review)) continue
     if (decision && record.decision !== decision) continue
     if (module && record.module !== module) continue
     const atMs = Date.parse(record.at)
+    if ((from !== undefined || until !== undefined) && !Number.isFinite(atMs)) continue
     if (atMs < from || atMs >= until) continue
     const { id, at, runner, reason, testResult, scope, durationMs } = record
+    observe?.(record)
     items.push({ id, at, runner, reason, testResult, scope, durationMs, decision: record.decision, module: record.module,
       pending: record.pending, trigger: record.trigger, issue: record.issue, review: record.review })
   }
