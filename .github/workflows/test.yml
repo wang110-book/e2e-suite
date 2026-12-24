@@ -22,6 +22,14 @@ jobs:
           node-version: ${{ matrix.node }}
       - name: 插件与面板版本号一致性
         run: node tools/bump.mjs --check
+      - name: 准备干净的测试临时目录（避开 runner 预置跨用户 junction 临时目录）
+        shell: bash
+        run: |
+          TMP_DIR="$RUNNER_TEMP/e2e-test-tmp"
+          mkdir -p "$TMP_DIR"
+          REAL_TMP="$(cd "$TMP_DIR" && pwd -P)"
+          echo "TEMP=$REAL_TMP" >> "$GITHUB_ENV"
+          echo "TMP=$REAL_TMP" >> "$GITHUB_ENV"
       - name: Node 回归测试
         run: npm test
       - uses: actions/setup-python@v5

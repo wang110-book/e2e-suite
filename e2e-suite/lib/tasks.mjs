@@ -459,7 +459,7 @@ function extractFailureExcerpt(output, root, targets = []) {
   if (typeof output !== 'string' || !output) return []
   const cleaned = output.replace(/\x1b\[[0-9;]*m/g, '').replaceAll(root, '.').replaceAll(root.replaceAll('\\', '/'), '.')
   const allLines = cleaned.split(/\r?\n/)
-  const pattern = /AssertionError|TypeError|ReferenceError|RangeError|SyntaxError|Expected|Actual|Error:|actual:|expected:|operator:|!==|^\s*[+-]\s|^E\s+/
+  const pattern = /AssertionError|TypeError|ReferenceError|RangeError|SyntaxError|Expected|Actual|Error:|error:|\berror\b|\[redacted\]|actual:|expected:|operator:|!==|^\s*[+-]\s|^E\s+/i
   const collect = slice => {
     const lines = []
     let total = 0

@@ -242,11 +242,10 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
   const byPath = new Map(), byBinding = new Map()
   const realRoots = new Map()
   function register(root, workspaceBound = false) {
-    const absRoot = path.resolve(root)
-    let key = absRoot
+    let absRoot = path.resolve(root)
     let realKey = absRoot
-    try { realKey = fs.realpathSync.native(absRoot) } catch {}
-    key = process.platform === 'win32' ? realKey.toLowerCase() : realKey
+    try { realKey = fs.realpathSync.native(absRoot); absRoot = realKey } catch {}
+    const key = process.platform === 'win32' ? realKey.toLowerCase() : realKey
     if (byPath.has(key)) {
       const existing = byPath.get(key)
       if (workspaceBound) existing.workspaceBound = true
@@ -270,7 +269,7 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
     for (const p of paths) {
       if (!p || !path.isAbsolute(p)) continue
       try {
-        if (fs.statSync(p).isDirectory()) roots.add(path.resolve(p))
+        if (fs.statSync(p).isDirectory()) { try { roots.add(fs.realpathSync.native(p)) } catch { roots.add(path.resolve(p)) } }
       } catch { /* 仅绑定可用的本地根 */ }
     }
     projects = [...roots].map(root => register(root, workspaceBound))
