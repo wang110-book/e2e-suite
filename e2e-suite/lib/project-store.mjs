@@ -304,9 +304,14 @@ function archiveCurrentProtection(root, reason) {
     try { fs.rmSync(path.join(histDir, name), { force: true }) } catch {}
   }
 }
-export function publishProtection(root, data) {
-  archiveCurrentProtection(root, 'replaced')
-  atomicWriteJson(protectionPath(root), { ...data, schemaVersion: 1, id: randomUUID(), at: new Date().toISOString() })
+// 默认不可变保护（已有基线时抛错，防止任务特征或并发基线静默覆盖）。显式 overwrite:true 才会归档旧基线并替换。
+export function publishProtection(root, data, opts = {}) {
+  if (opts.overwrite === true) {
+    archiveCurrentProtection(root, 'replaced')
+    atomicWriteJson(protectionPath(root), { ...data, schemaVersion: 1, id: randomUUID(), at: new Date().toISOString() })
+    return
+  }
+  publish(projectDir(root), 'protection.json', { ...data, schemaVersion: 1, id: randomUUID(), at: new Date().toISOString() })
 }
 export function recordRecoveries(root, protection, passed) {
   const dir = path.join(projectDir(root), 'recovered', protection.id)

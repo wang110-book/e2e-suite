@@ -1628,7 +1628,7 @@
   }
 
   function renderActivity(data) {
-    const runs = (data.timeline || data.runs.items).slice(0, 25)
+    const runs = [...(data.timeline || data.runs.items)].sort((a, b) => Date.parse(a.at || 0) - Date.parse(b.at || 0)).slice(-25)
     const count = runs.length
     $('activity').hidden = !count
     if (!count) return
@@ -2500,7 +2500,7 @@
     })
     const protCount = tcCache.filter(x => x.protected).length
     const l5Count = tcCache.filter(x => x.l5).length
-    box.append(el('p', `共 ${tcCache.length} 个用例 · 保护基线 ${protCount} 个 · L5 回归 ${l5Count} 个`, 'muted'))
+    box.append((() => { const p = el('p', `共 ${tcCache.length} 个用例 · 保护基线 ${protCount} 个 · L5 回归 ${l5Count} 个`); p.className = 'muted'; return p })())
 
     const PAGE = 10
     const pages = Math.max(1, Math.ceil(filtered.length / PAGE))
@@ -2514,7 +2514,7 @@
       row.onclick = () => openTestCaseDetail(item)
       rows.append(row)
     }
-    if (!rows.children.length) rows.append(el('p', '没有匹配的用例', 'muted'))
+    if (!rows.children.length) rows.append((() => { const p = el('p', '没有匹配的用例'); p.className = 'muted'; return p })())
     box.append(rows)
     const pager = el('div'); pager.className = 'pager-bar'
     const prev = el('button', '上一页'); prev.type = 'button'; prev.className = 'sm'; prev.disabled = tcPage <= 1
@@ -2528,7 +2528,7 @@
 
   async function openTestCaseDetail(item) {
     const body = $('testCaseBody')
-    body.replaceChildren(el('p', '正在加载用例源码…', 'muted'))
+    body.replaceChildren((() => { const p = el('p', '正在加载用例源码…'); p.className = 'muted'; return p })())
     $('testCaseTitle').textContent = item.name.slice(0, 60)
     $('testCaseDialog').showModal?.() || ($('testCaseDialog').open = true)
     try {
@@ -2550,7 +2550,7 @@
 
   async function openBaselineDetailModal() {
     const body = $('baselineBody')
-    body.replaceChildren(el('p', '正在加载基线信息…', 'muted'))
+    body.replaceChildren((() => { const p = el('p', '正在加载基线信息…'); p.className = 'muted'; return p })())
     $('baselineDialog').showModal?.() || ($('baselineDialog').open = true)
     try {
       const [{ detail: cur }, { history }] = await Promise.all([
@@ -2570,7 +2570,7 @@
       }
       const hFold = el('details'); hFold.className = 'fold-sub'
       hFold.append(el('summary', `历史保护基线（${history.length}）`))
-      if (!history.length) hFold.append(el('small', '暂无历史基线记录', 'muted'))
+      if (!history.length) hFold.append((() => { const p = el('small', '暂无历史基线记录'); p.className = 'muted'; return p })())
       for (const h of history) {
         const hb = el('button', `${when(h.archivedAt || h.at).slice(0, 16)} · ${String(h.commit || '').slice(0, 8)} · ${h.total} 项 / ${h.failing} 失败 · ${h.reason === 'reset' ? '已重置' : '已替换'}`)
         hb.type = 'button'; hb.className = 'sm plain link'; hb.style.display = 'block'; hb.style.textAlign = 'left'; hb.style.marginTop = '4px'
@@ -4812,7 +4812,11 @@
     }
   }
 
-  function openRunDetail(runId) {
+  async function openRunDetail(runId) {
+    if (busy) {
+      const start = Date.now()
+      while (busy && Date.now() - start < 5000) await new Promise(r => setTimeout(r, 80))
+    }
     return perform(async () => {
       const run = await bound('run_detail', { id: runId })
       renderRunDetail(run)
@@ -4869,7 +4873,7 @@
       $('records').append(item)
     }
     if (!$('records').children.length) $('records').append(el('p', '没有匹配的运行记录'))
-    if (!append && selectedRunId && $('detail').querySelector('h2')) mountDetailUnderRecord(selectedRunId)
+    if (!append && selectedRunId && $('detail').querySelector('.detail-title')) mountDetailUnderRecord(selectedRunId)
     next = page.next
   }
 
@@ -5052,6 +5056,8 @@
         }
       }
       const page = await bound('runs_list', { ...args, limit: HISTORY_PAGE_SIZE })
+      selectedRunId = null
+      for (const b of $('records').querySelectorAll('.record')) b.removeAttribute('aria-current')
       renderHistoryPage(page, historyOffset)
       syncHistoryPager()
       notify(page.unreadable ? '部分历史记录无法读取。' : '')

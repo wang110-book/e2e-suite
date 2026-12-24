@@ -109,7 +109,7 @@ test('基线历史：替换/重置保护基线会归档旧版本，baseline_hist
   const root = tmpProject({ 'package.json': '{"scripts":{"test":"node --test"}}' })
   t.after(() => cleanup(root))
   PS.publishProtection(root, { commit: 'a'.repeat(40), runner: 'node-test', cases: ['c1', 'c2'], failing: ['c1'], total: 2, skipped: 0 })
-  PS.publishProtection(root, { commit: 'b'.repeat(40), runner: 'node-test', cases: ['c2', 'c3'], failing: [], total: 2, skipped: 0 })
+  PS.publishProtection(root, { commit: 'b'.repeat(40), runner: 'node-test', cases: ['c2', 'c3'], failing: [], total: 2, skipped: 0 }, { overwrite: true })
   const hist = PS.listProtectionHistory(root)
   assert.equal(hist.length, 1, '替换一次后历史归档中应有 1 份旧基线')
   assert.equal(hist[0].cases.length, 2)
@@ -199,4 +199,13 @@ test('面板 UI 契约：25 根柱图自适应、真分页、L0-L5 点击切换�
   assert.ok(html.includes('id="baselineDialog"'), '应有基线信息弹窗 #baselineDialog')
   assert.ok(html.includes('运行环境与连接状态'), '应有「运行环境与连接状态」折叠卡')
   assert.ok(html.includes('fold-main') && html.includes('fold-sub'), '应有统一的 .fold-main / .fold-sub 折叠样式类')
+})
+
+test('基线防覆盖契约：未显式指定 overwrite 时重复 publishProtection 不得覆盖现有保护基线', t => {
+  const root = tmpProject({ 'package.json': '{"scripts":{"test":"node --test"}}' })
+  t.after(() => cleanup(root))
+  PS.publishProtection(root, { commit: 'a'.repeat(40), runner: 'node-test', cases: ['c1'], failing: [], total: 1, skipped: 0 })
+  assert.throws(() => PS.publishProtection(root, { commit: 'b'.repeat(40), runner: 'node-test', cases: ['c2'], failing: [], total: 1, skipped: 0 }), /已变化/)
+  assert.deepEqual(PS.protectionFor(root).cases, ['c1'])
+  assert.equal(PS.listProtectionHistory(root).length, 0, '未发生替换时不应产生替换归档')
 })

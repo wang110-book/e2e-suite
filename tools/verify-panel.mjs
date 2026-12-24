@@ -428,6 +428,8 @@ async function check(ag) {
     if (ag) {
       // Test in-place review preserving active filter & detail panel
       await loc('#filter').selectOption('pass')
+      await loc('#refresh:enabled').waitFor()
+      await loc('#records .record').first().waitFor({ state: 'visible' })
       await loc('#records .record').first().click()
       await loc('#detail .detail-title').first().waitFor()
       const reviewDetails = loc('#detail details').filter({hasText:'复核本次运行'})
