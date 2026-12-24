@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import vm from 'node:vm'
 import { spawn, spawnSync } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { pathToFileURL } from 'node:url'
@@ -315,4 +316,82 @@ test('testGateModelConnection 允许在未启用状态下测试已保存连接�
   })
   assert.equal(ok.ok, true)
   assert.equal(ok.status, 200)
+})
+
+test('testGateModelConnection 支持未保存草稿与全局作用域独立测试，且 copySecretFrom 可安全复制密钥', async t => {
+  const root = tmpProject({ 'package.json': '{"scripts":{"test":"node --test"}}' })
+  t.after(() => {
+    fs.rmSync(path.join(process.env.E2E_SUITE_HOME, 'global'), { recursive: true, force: true })
+    cleanup(root)
+  })
+
+  // 1) 项目尚未保存配置时，直接用未保存草稿即可测试连接且不落盘
+  let seenAuth = ''
+  let seenUrl = ''
+  const draftOk = await testGateModelConnection(root, {
+    draft: {
+      scope: 'project',
+      provider: 'openai-compatible',
+      authMode: 'api-key',
+      baseUrl: 'https://draft.example.com/v1',
+      model: 'draft-model',
+      apiKey: 'sk-draft-123456',
+    },
+    fetchImpl: async (url, init) => {
+      seenUrl = url
+      seenAuth = init?.headers?.authorization || ''
+      return { ok: true, status: 200, text: async () => JSON.stringify({ choices: [{ message: { content: 'OK' } }] }) }
+    },
+  })
+  assert.equal(draftOk.ok, true)
+  assert.equal(seenUrl, 'https://draft.example.com/v1/chat/completions')
+  assert.equal(seenAuth, 'Bearer sk-draft-123456')
+  assert.equal(gateModelConfig(root).baseUrl, '')
+
+  // 2) 非法草稿 URL 应返回结构化错误而非抛异常
+  const badUrl = await testGateModelConnection(root, {
+    draft: { scope: 'project', baseUrl: 'http://remote.example.com/v1', model: 'm', apiKey: 'sk-1' },
+  })
+  assert.equal(badUrl.ok, false)
+  assert.match(badUrl.error, /https:\/\//)
+
+  // 3) 保存项目配置与密钥后，全局作用域草稿测试不借用项目覆盖；copySecretFrom 复制项目密钥到全局
+  configureGateModel(root, {
+    enabled: true, provider: 'openai-compatible', authMode: 'api-key',
+    baseUrl: 'https://proj.example.com/v1', model: 'proj-model', apiKey: 'sk-proj-999999',
+  })
+  const globalWithoutKey = await testGateModelConnection(root, {
+    draft: { scope: 'global', baseUrl: 'https://global.example.com/v1', model: 'global-model' },
+  })
+  assert.equal(globalWithoutKey.ok, false)
+  assert.match(globalWithoutKey.error, /缺少 API 密钥/)
+
+  const globalWithCopy = await testGateModelConnection(root, {
+    draft: { scope: 'global', baseUrl: 'https://global.example.com/v1', model: 'global-model', copySecretFrom: 'project' },
+    fetchImpl: async (url, init) => {
+      seenUrl = url
+      seenAuth = init?.headers?.authorization || ''
+      return { ok: true, status: 200, text: async () => JSON.stringify({ choices: [{ message: { content: 'OK' } }] }) }
+    },
+  })
+  assert.equal(globalWithCopy.ok, true)
+  assert.equal(seenUrl, 'https://global.example.com/v1/chat/completions')
+  assert.equal(seenAuth, 'Bearer sk-proj-999999')
+
+  assert.throws(() => configureGateModel(root, { scope: 'global', copySecretFrom: 'project', apiKey: 'sk-x' }), /不能与 apiKey/)
+  assert.throws(() => configureGateModel(root, { scope: 'project', copySecretFrom: 'project' }), /不能与当前作用域相同/)
+
+  const copiedCfg = configureGateModel(root, {
+    scope: 'global', enabled: true, provider: 'openai-compatible', authMode: 'api-key',
+    baseUrl: 'https://global.example.com/v1', model: 'global-model', copySecretFrom: 'project',
+  })
+  assert.equal(copiedCfg.secrets.global.hasApiKey, true)
+  assert.equal(copiedCfg.secrets.global.apiKeyPreview, 'sk-***9999')
+})
+
+test('project.html 内联脚本语法有效', () => {
+  const html = fs.readFileSync(path.join(REPO, 'e2e-suite/mcp/project.html'), 'utf8')
+  const match = /<script>([\s\S]*?)<\/script>/.exec(html)
+  assert.ok(match && match[1], 'project.html 应包含内联 script')
+  assert.doesNotThrow(() => new vm.Script(match[1]))
 })

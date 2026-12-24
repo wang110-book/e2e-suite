@@ -11,7 +11,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { projectDir, runDetail, atomicWriteJson, listRuns } from './project-store.mjs'
+import { projectDir, runDetail, reviewRun, atomicWriteJson, listRuns } from './project-store.mjs'
 import { redactDiagnostic } from './diagnostics.mjs'
 import { modulesConfig, updateModulesConfig } from './modules-store.mjs'
 import { gateModelConfig, invokeStructuredModel } from './gate-model.mjs'
@@ -669,6 +669,132 @@ export async function reviewSkillImport(root, { name, content, scope = 'project'
   }
 }
 
+const REASON_LABELS = {
+  'test-timeout': '等待测试超时',
+  'missing-test-summary': '缺少测试汇总输出',
+  'no-tests-executed': '没有实际执行用例',
+  'tests-not-discovered': '测试文件未被发现执行',
+  'runner-changed': '测试入口发生变化',
+  'task-entry-changed': '任务测试入口变动',
+  'frozen-test': '受保护测试文件被修改',
+  'assertion-review': '旧断言或预期有变化',
+  'coverage-reduced': '受保护用例缺失或被跳过',
+  'new-failures': '重跑后仍有新增失败',
+  'strict-failures': '严格模式存在失败用例',
+  'ci-failures': '严格入口存在失败用例',
+  'regression-after-green': '全绿后出现回归失败',
+  'unparsable': '测试输出无法解析',
+  'build-failed': '构建失败',
+  'build-tool-missing': '构建工具缺失',
+  'test-tool-missing': '测试命令不存在',
+  'test-spawn-error': '测试进程启动失败',
+  'runner-error': '测试器异常退出',
+  'baseline-unknown': '缺少修改前失败基线',
+  'baseline-verification-failed': '开工基线校验未通过',
+  'ambiguous-task': '存在多个未完成任务',
+  'boundary-review': '未覆盖边界待核对',
+  'retry-pending': '新增失败待复验',
+}
+
+export function reasonLabel(code) {
+  return REASON_LABELS[code] || String(code || '其他原因').replaceAll('-', ' ')
+}
+
+// Human-verifiable prefill: model suggests a verdict for manual confirmation, never writes automatically.
+export async function suggestRunReview(root, runId, { fetchImpl, preferModel = true } = {}) {
+  const run = runDetail(root, runId)
+  const fallbackVerdict = run.decision === 'block' ? 'confirmed' : (run.testResult === 'passed' ? 'missed' : 'missed')
+  const deterministic = {
+    ok: false, source: 'deterministic', verdict: fallbackVerdict,
+    note: run.reason === 'test-timeout' ? '运行超时未完成验证，建议延长单次时限后重测。'
+      : run.reason === 'flaky' || run.reason === 'flaky-rerun-clear' ? '复验翻绿，疑似抖动。'
+      : `请结合失败摘要（${reasonLabel(run.reason)}）核对是否为代码真实问题。`,
+    reason: 'model-unavailable',
+  }
+  const gm = gateModelConfig(root)
+  if (!preferModel || !gm.enabled || gm.autoTriggers?.failureDiagnosis === false) {
+    return { ...deterministic, reason: gm.enabled ? 'disabled-trigger' : 'disabled' }
+  }
+  const contextLines = [
+    `判定：${run.decision}，原因：${reasonLabel(run.reason)} (${run.reason || ''})，测试状态：${run.testResult}`,
+    `范围：${run.scope}，失败用例：${(run.failing || []).slice(0, 8).join('、') || '无'}`,
+    run.tail ? `错误尾部节选：\n${String(run.tail).slice(-1800)}` : '',
+    `可选结论：${run.decision === 'block' ? 'confirmed（确认真拦截） 或 false-block（误拦）' : run.testResult === 'passed' ? 'missed（漏测） 或 false-green（假绿）' : 'missed'}`,
+  ].filter(Boolean).join('\n')
+  const res = await invokeStructuredModel(root, {
+    prompt: '请为这次门禁运行建议复核结论，只输出 JSON：{"verdict":"结论key","note":"50字以内的中文判断理由，给普通用户看"}\n\n' + contextLines,
+    purpose: 'review-suggestion',
+    systemText: '你是测试复核助手。仅在证据明确支持误拦时建议 false-block；证据不足或看起来是真失败时建议 confirmed。绝不建议跳过真实失败。只输出 JSON。',
+    schemaSpec: {
+      fields: {
+        verdict: { type: 'string', enum: ['confirmed', 'false-block', 'missed', 'false-green'], required: true },
+        note: { type: 'string', required: true },
+      },
+    },
+    inputs: run,
+    fetchImpl,
+  })
+  const value = res.ok ? res.value : res.partial
+  const allowed = run.decision === 'block' ? ['confirmed', 'false-block'] : run.testResult === 'passed' ? ['missed', 'false-green'] : ['missed']
+  if (value?.verdict && allowed.includes(value.verdict) && typeof value.note === 'string' && value.note.trim()) {
+    return { ok: true, source: 'model', verdict: value.verdict, note: value.note.trim().slice(0, 480) }
+  }
+  return { ...deterministic, reason: res.reason || 'schema-mismatch' }
+}
+
+// Optional auto review: only ever applies non-defect-generating verdicts (confirmed / false-block).
+// Never auto-files missed / false-green, so defect store cannot be polluted by model guesses.
+export async function maybeAutoReviewRun(root, runId, { fetchImpl, force = false } = {}) {
+  const run = runDetail(root, runId)
+  if (run.review) return { applied: false, reason: 'already-reviewed' }
+  const gm = gateModelConfig(root)
+  if (!gm.enabled || gm.autoTriggers?.autoReview !== true) {
+    if (!force) return { applied: false, reason: 'disabled' }
+  } else if (!force && gm.autoTriggers?.autoReview !== true) {
+    return { applied: false, reason: 'disabled' }
+  }
+  const suggestion = await suggestRunReview(root, runId, { fetchImpl, preferModel: true })
+  if (suggestion.source !== 'model' || !suggestion.ok) {
+    return { applied: false, reason: suggestion.reason || 'model-suggestion-unavailable' }
+  }
+  if (run.decision !== 'block' || !['confirmed', 'false-block'].includes(suggestion.verdict)) {
+    return { applied: false, reason: 'unsafe-verdict-for-auto', verdict: suggestion.verdict }
+  }
+  const review = reviewRun(root, runId, suggestion.verdict, suggestion.note, { source: 'gate-model' })
+  return { applied: true, review }
+}
+
+export async function summarizeRunReasons(root, { fetchImpl } = {}) {
+  const window = listRuns(root, { limit: 50 })
+  const counts = new Map()
+  for (const item of window.items) {
+    if (!item.reason || item.reason === 'green' || item.reason === 'subset-green' || item.decision === 'pass' && item.testResult === 'passed') continue
+    if (!counts.has(item.reason)) counts.set(item.reason, { reason: item.reason, label: reasonLabel(item.reason), count: 0, sampleRunIds: [] })
+    const entry = counts.get(item.reason)
+    entry.count++
+    if (entry.sampleRunIds.length < 3) entry.sampleRunIds.push(item.id)
+  }
+  const groups = [...counts.values()].sort((a, b) => b.count - a.count)
+  const localSummary = groups.length
+    ? '近期运行中有结果未全绿的记录共 ' + groups.reduce((n, g) => n + g.count, 0) + ' 次，主要是：' + groups.slice(0, 4).map(g => `${g.label} ${g.count} 次`).join('、') + '。点击对应分类可直接筛选查看。'
+    : '最近 50 次运行均已正常通过，无需归纳异常原因。'
+  const gm = gateModelConfig(root)
+  if (groups.length && gm.enabled && gm.remainingCallsToday > 0) {
+    const prompt = '根据以下测试门禁近期未全绿原因分布，输出 JSON：{"summary":"2到3句话的大白话分析与下一步处理建议"}。\n' +
+      groups.map(g => `${g.label}(${g.reason}): ${g.count}次`).join('\n')
+    const res = await invokeStructuredModel(root, {
+      prompt, purpose: 'summary-runs',
+      systemText: '你是测试门禁运维助手。用简短、通俗的中文概括主要原因与排查建议，不夸大风险，不虚构结果。只输出 JSON。',
+      schemaSpec: { fields: { summary: { type: 'string', required: true } } },
+      fetchImpl,
+    })
+    if (res.ok && res.value?.summary) {
+      return { groups, summary: res.value.summary, source: 'model' }
+    }
+  }
+  return { groups, summary: localSummary, source: 'deterministic' }
+}
+
 export function getQaStatus(root) {
   const diagnoses = readQa(root, 'diagnoses.json', [])
   const drift = readQa(root, 'drift-alerts.json', { alerts: [] })
@@ -724,6 +850,7 @@ export function afterGate(root, run) {
   const highRisk = run.qaFacts.blindSpots.some(item=>item.severity==='high')
   const actions = []
   if (failed && t.failureDiagnosis) actions.push('diagnose')
+  if (failed && t.autoReview) actions.push('review')
   if (canDraft) actions.push('draft')
   if (cfg.dataScope === 'diff-and-errors') {
     if (highRisk && t.blindSpotScan) actions.push('blind')
@@ -751,6 +878,7 @@ export async function processQaEvent(root, id) {
         return
       }
       if (action === 'diagnose') results.diagnose = (await diagnoseFailure(root,id)).source
+      if (action === 'review') { const r = await maybeAutoReviewRun(root,id); results.review = r.applied ? 'applied' : r.reason }
       if (action === 'draft') results.draft = (await autoDraftL5(root,{runId:id,automatic:true})).reason
       if (action === 'blind') results.blind = (await updateBlindSpots(root,run,{preferModel:true,automatic:true})).items.length
       if (action === 'drift') results.drift = (await evaluateGoalDrift(root,run,{preferModel:true,automatic:true})).alerted

@@ -8,7 +8,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { tmpProject, commitFixture, cleanup } from '../harness/project.mjs'
 import { markEdit, reset, runGate, stateFor, status } from '../../e2e-suite/lib/gate-core.mjs'
 import { ensureAutoBaseline, prepareBaselineFromHead, readAutoBaselineState } from '../../e2e-suite/lib/auto-baseline.mjs'
-import { protectionFor } from '../../e2e-suite/lib/project-store.mjs'
+import { changeSettings, protectionFor, settingsFor } from '../../e2e-suite/lib/project-store.mjs'
 import { createProjectService } from '../../e2e-suite/mcp/project.mjs'
 
 const pkg = JSON.stringify({ type: 'module', scripts: { test: 'node --test' } })
@@ -236,4 +236,15 @@ test('零测试项目冷却不重复启动，关闭 autoBaseline 禁用自动触
   assert.equal(disabled.triggered, false)
   assert.equal(disabled.status, 'disabled')
   assert.equal(protectionFor(optOutRoot), null)
+
+  // 高于默认 600s 的项目预算应传递给自动基线并持久化 budgetMs
+  const bigBudgetRoot = tmpProject({ 'package.json': pkg, 'index.mjs': 'export const a = 1\n' })
+  t.after(() => cleanup(bigBudgetRoot))
+  commitFixture(bigBudgetRoot)
+  const bigCfg = settingsFor(bigBudgetRoot, 'big-budget')
+  changeSettings(bigBudgetRoot, 'big-budget', { revision: bigCfg.revision, operationId: randomUUID(), patch: { foregroundBudgetMs: 1_200_000 } })
+  const bigLaunch = ensureAutoBaseline(bigBudgetRoot, { session: 'big-budget' })
+  assert.equal(bigLaunch.triggered, true)
+  assert.equal(bigLaunch.budgetMs, 1_200_000)
+  for (let i = 0; i < 150 && readAutoBaselineState(bigBudgetRoot)?.state === 'running'; i++) await wait(100)
 })

@@ -45,7 +45,8 @@ export function readAutoBaselineState(root) {
   if (!data || typeof data !== 'object') return null
   if (data.state === 'running') {
     const startedMs = Date.parse(data.startedAt || '')
-    const expired = !Number.isFinite(startedMs) || (Date.now() - startedMs) >= RUNNING_STALE_MS
+    const staleMs = Math.max(RUNNING_STALE_MS, (Number(data.budgetMs) || DEFAULT_BG_BUDGET_MS) + 120_000)
+    const expired = !Number.isFinite(startedMs) || (Date.now() - startedMs) >= staleMs
     const alive = data.pid === null ? !expired : isProcessAlive(data.pid)
     if (expired || !alive) {
       const next = { ...data, state: 'interrupted', finishedAt: new Date().toISOString(), reason: 'worker-exited' }
@@ -278,6 +279,8 @@ export function ensureAutoBaseline(root, options = {}) {
     }
   }
 
+  const envBudget = Number(process.env.E2E_SUITE_AUTO_BASELINE_BUDGET_MS)
+  const budgetMs = options.budgetMs || (Number.isFinite(envBudget) && envBudget > 0 ? envBudget : Math.max(DEFAULT_BG_BUDGET_MS, cfg.values.foregroundBudgetMs || 0))
   const rootReal = fs.realpathSync.native(root)
   const isolated = !isWorktreeClean(rootReal)
   const startedAt = new Date().toISOString()
@@ -287,12 +290,11 @@ export function ensureAutoBaseline(root, options = {}) {
     runner: plan.runner,
     isolated,
     startedAt,
+    budgetMs,
     pid: null,
   }
   atomicWriteJson(autoBaselineStatePath(rootReal), runningState)
 
-  const envBudget = Number(process.env.E2E_SUITE_AUTO_BASELINE_BUDGET_MS)
-  const budgetMs = options.budgetMs || (Number.isFinite(envBudget) && envBudget > 0 ? envBudget : DEFAULT_BG_BUDGET_MS)
   const spec = {
     root: rootReal,
     session: options.session || null,
@@ -315,5 +317,5 @@ export function ensureAutoBaseline(root, options = {}) {
     try { atomicWriteJson(autoBaselineStatePath(rootReal), { ...latest, pid: child.pid ?? null }) } catch {}
   }
   child.unref()
-  return { triggered: true, status: 'running', commit: head, runner: plan.runner, isolated, pid: child.pid }
+  return { triggered: true, status: 'running', commit: head, runner: plan.runner, isolated, budgetMs, pid: child.pid }
 }

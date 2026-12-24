@@ -328,6 +328,40 @@ test('多宿主实测：CLI doctor/run 退出码契约与 MCP stdio 异步 gate_
   assert.equal(connMsg.result.isError, false, JSON.stringify(connMsg))
   assert.equal(connMsg.result.structuredContent.ok, true)
 
+  const draftConnMsg = await rpc('tools/call', {
+    name: 'gate_model',
+    arguments: {
+      binding,
+      action: 'test_connection',
+      scope: 'global',
+      provider: 'openai-compatible',
+      authMode: 'api-key',
+      baseUrl: `http://127.0.0.1:${port}/v1`,
+      model: 'stdio-draft',
+      apiKey: 'sk-draft-654321',
+    },
+  })
+  assert.equal(draftConnMsg.result.isError, false, JSON.stringify(draftConnMsg))
+  assert.equal(draftConnMsg.result.structuredContent.ok, true)
+  assert.equal(draftConnMsg.result.structuredContent.model, 'stdio-draft')
+
+  const copyGlobalMsg = await rpc('tools/call', {
+    name: 'gate_model',
+    arguments: {
+      binding,
+      action: 'configure',
+      scope: 'global',
+      enabled: true,
+      provider: 'openai-compatible',
+      authMode: 'api-key',
+      baseUrl: `http://127.0.0.1:${port}/v1`,
+      model: 'stdio-global',
+      copySecretFrom: 'project',
+    },
+  })
+  assert.equal(copyGlobalMsg.result.isError, false, JSON.stringify(copyGlobalMsg))
+  assert.equal(copyGlobalMsg.result.structuredContent.secrets.global.hasApiKey, true)
+
   const anaMsg = await rpc('tools/call', { name: 'gate_model', arguments: { binding, action: 'analyze', prompt: 'stdio test' } })
   assert.equal(anaMsg.result.isError, false, JSON.stringify(anaMsg))
   assert.equal(anaMsg.result.structuredContent.ok, true)

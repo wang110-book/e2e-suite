@@ -890,12 +890,15 @@ function evaluateGate(projectRoot, context) {
   function executeStep(step, env) {
     const remaining = deadline - Date.now()
     if (remaining <= 0) return { error: { code: 'ETIMEDOUT' }, status: null }
-    // An explicit one-off budget can extend a manual full run beyond the default
-    // five-minute step limit. Preserve runner limits and automatic checks.
-    const manualBudget = context.force && context.full && !context.prepare && !context.taskId &&
-      !context.ci && !context.delivery && context.once?.foregroundBudgetMs
+    // Honor configured/once budgets up to 1200s and allow background/CI runs at least 600s.
+    // Preserve explicit runner step.timeout and the overall deadline (remaining).
+    const stepCap = step.timeout || (
+      policy.budgetMs != null
+        ? Math.max(300000, policy.budgetMs)
+        : Math.max(600000, policy.values?.foregroundBudgetMs || 0)
+    )
     return measure('runnerMs', () => runStep(projectRoot, { ...step, env: guardEnvironment(projectRoot,plan.runner,{ ...step.env, ...env }),
-      timeout: Math.min(step.timeout || manualBudget || 300000, remaining) }))
+      timeout: Math.min(stepCap, remaining) }))
   }
   let nsWarnings = [], selection = null, evidence = null
   const R = (decision, reason, extra = {}) => {

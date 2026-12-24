@@ -302,7 +302,7 @@ export function createMcpRuntime(options = {}) {
     if (pack) {
       const checkRoot = projects.resolveProject(args)?.root || activeRootForPacks()
       if (!isToolEnabled(checkRoot, name)) {
-        throw Error(`「${TOOL_PACK_LABELS[pack] || pack}」能力包已在当前项目关闭，请在测试门禁面板的「设置 → 工具能力包」开启。`)
+        throw Error(`「${TOOL_PACK_LABELS[pack] || pack}」能力包已在当前项目关闭，请在测试门禁面板的「设置 → 功能模块」开启。`)
       }
     }
     if (name === 'project_recent' && canListRecent() && !Object.keys(args || {}).length) {

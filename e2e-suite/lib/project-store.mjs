@@ -318,12 +318,13 @@ export function runDetail(root, id) {
   return review ? { ...record, review } : record
 }
 
-export function listRuns(root, { session, offset = 0, limit = 10, decision, module, from, until, unreviewed = false } = {}, observe) {
+export function listRuns(root, { session, offset = 0, limit = 10, decision, module, from, until, unreviewed = false, reason: reasonFilter } = {}, observe) {
   if (!Number.isInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1 || limit > 50) {
     throw Error('分页参数无效')
   }
   if (typeof unreviewed !== 'boolean') throw Error('unreviewed 必须是布尔值')
   if (module !== undefined && typeof module !== 'string') throw Error('模块路径无效')
+  if (reasonFilter !== undefined && (typeof reasonFilter !== 'string' || reasonFilter.length > 80)) throw Error('原因参数无效')
   for (const boundary of [from, until]) {
     if (boundary !== undefined && !Number.isSafeInteger(boundary)) throw Error('时间范围应为毫秒时间戳')
   }
@@ -339,6 +340,7 @@ export function listRuns(root, { session, offset = 0, limit = 10, decision, modu
     if (session && record.session !== sessionKey(session)) continue
     if (unreviewed && (record.decision !== 'block' || record.review)) continue
     if (decision && record.decision !== decision) continue
+    if (reasonFilter && record.reason !== reasonFilter) continue
     if (module && record.module !== module) continue
     const atMs = Date.parse(record.at)
     if ((from !== undefined || until !== undefined) && !Number.isFinite(atMs)) continue
@@ -351,16 +353,28 @@ export function listRuns(root, { session, offset = 0, limit = 10, decision, modu
   return { items, next: index < files.length ? index : null, unreadable }
 }
 
-export function reviewRun(root, id, verdict, note = '') {
+export function reviewRun(root, id, verdict, note = '', options = {}) {
   const run = runDetail(root, id)
   const allowed = run.decision === 'block' ? ['confirmed', 'false-block']
     : run.testResult === 'passed' ? ['missed', 'false-green'] : ['missed']
   if (!allowed.includes(verdict) || typeof note !== 'string' || note.length > 500) throw Error('复核结论或备注无效')
-  if (run.review) {
-    if (run.review.verdict === verdict && run.review.note === note) return run.review
-    throw Error('该次运行已有复核结论')
+  const fromModel = options?.source === 'gate-model'
+  const reviewFile = path.join(projectDir(root), 'reviews', id + '.json')
+  const prior = run.review
+  if (prior) {
+    if (prior.verdict === verdict && prior.note === note) return prior
+    // Only model-written reviews can be corrected by a human. Human verdicts remain immutable.
+    if (prior.source !== 'gate-model' || fromModel) {
+      throw Error('该次运行已有复核结论')
+    }
+    const next = {
+      verdict, note, at: new Date().toISOString(),
+      overridden: { verdict: prior.verdict, note: prior.note, at: prior.at, source: prior.source },
+    }
+    atomicWriteJson(reviewFile, next)
+    return next
   }
-  const review = { verdict, note, at: new Date().toISOString() }
+  const review = { verdict, note, at: new Date().toISOString(), ...(fromModel ? { source: 'gate-model' } : {}) }
   publish(path.join(projectDir(root), 'reviews'), id + '.json', review)
   return review
 }

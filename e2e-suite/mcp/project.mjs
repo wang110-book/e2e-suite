@@ -10,7 +10,7 @@ import { runGate, stateFor, detect, isProjectAnchor, status, reset } from '../li
 import { ensureAutoBaseline, prepareBaselineFromHead, readAutoBaselineState } from '../lib/auto-baseline.mjs'
 import { discoverFamily, buildPlan, importSkill, enableSkill, disableSkill, uninstallSkill, applySkillPreset } from '../lib/family.mjs'
 import { modulesConfig, updateModulesConfig } from '../lib/modules-store.mjs'
-import { diagnoseFailure, updateBlindSpots, shouldAutoDeliverBrief, consumeBlindSpotBrief, autoDraftL5, evaluateGoalDrift, resolveGoalDrift, reviewSkillImport, getQaStatus } from '../lib/qa-assistant.mjs'
+import { diagnoseFailure, updateBlindSpots, shouldAutoDeliverBrief, consumeBlindSpotBrief, autoDraftL5, evaluateGoalDrift, resolveGoalDrift, reviewSkillImport, getQaStatus, suggestRunReview, summarizeRunReasons } from '../lib/qa-assistant.mjs'
 import { refuse } from '../lib/task-guidance.mjs'
 import { trackTask, taskFlow } from '../lib/task-flow.mjs'
 import { clearDeliveryCache } from '../lib/delivery.mjs'
@@ -96,7 +96,7 @@ export const projectTools = [
       edits:{type:'array',minItems:1,maxItems:8,items:object({file:text,before:text,after:text},['file','before','after'])},
       requestId:{type:'string',minLength:1,maxLength:100} },
     ['binding', 'id', 'revision', 'reason']),
-  { ...tool('project_overview', '取 binding 与总览/projects/folders/tasks', { binding, ifNoneMatch, refresh:{type:'boolean'} }, [], true),
+  { ...tool('project_overview', '取绑定与总览/项目/子目录/任务', { binding, ifNoneMatch, refresh:{type:'boolean'} }, [], true),
     _meta: {
       ui: { resourceUri, surface: 'project', visibility: ['model', 'app'] },
       'com.google.antigravity/ui': {
@@ -111,9 +111,9 @@ export const projectTools = [
     { ...write, patch: object(patchFields) }, ['binding', 'revision', 'operationId', 'patch']),
   tool('settings_revert', '撤销上次变更', { ...write, changeId: { type: 'string' } },
     ['binding', 'revision', 'operationId', 'changeId']),
-  tool('runs_list', '筛选运行。', { binding, offset: { type: 'integer' }, limit: { type: 'integer' },
+  tool('runs_list', '查运行', { binding, offset: { type: 'integer' }, limit: { type: 'integer' },
     module: { type: 'string' }, from: { type: 'integer' }, until: { type: 'integer' },
-    decision: { enum: ['pass', 'block', 'unevaluated'] }, sessionOnly: { type: 'boolean' }, unreviewed: {type:'boolean'} }, ['binding'], true),
+    decision: { enum: ['pass', 'block', 'unevaluated'] }, reason: { type: 'string' }, sessionOnly: { type: 'boolean' }, unreviewed: {type:'boolean'} }, ['binding'], true),
   tool('run_detail', '查策略、失败和证据', { binding, id: { type: 'string' } }, ['binding', 'id'], true),
   tool('project_run', '运行（delivery 交付，feedbackOnly 局部）',
     { binding, once: object(onceFields), feedbackOnly:{type:'boolean'}, delivery:{type:'boolean'} }, ['binding']),
@@ -135,12 +135,13 @@ export const projectTools = [
     bugCommit: text, fixedCommit: text, file: text, testName: text, content: text,
     symbol: text, callers: strings, targets: strings, historyCases: { type: 'array', items: { type: 'object' } }, note: text,
   }, ['binding', 'action']),
-  tool('gate_model', '配置和调用分析模型', {
+  tool('gate_model', '分析模型', {
     binding, action: { enum: ['get', 'configure', 'test_connection', 'analyze', 'reset_health'] },
     scope: { enum: ['project', 'global'] }, inherit: strings, enabled: { type: 'boolean' },
     provider: { enum: ['openai-compatible', 'anthropic', 'gemini', 'custom-bearer'] },
     authMode: { enum: ['api-key', 'env', 'authorized-host'] },
-    baseUrl: text, model: text, apiKey: text, apiKeyEnv: text, clearApiKey: { type: 'boolean' },
+    baseUrl: text, model: text, apiKey: text, apiKeyEnv: text, clearApiKey: { type: 'boolean' }, copySecretFrom: { enum: ['project', 'global'] },
+    reasoningEffort: { enum: ['', 'low', 'medium', 'high'] },
     allowSkillContent: {type:'boolean'}, dataScope: { enum: ['summary-only', 'diff-and-errors'] },
     maxCallsPerDay: { type: 'integer' }, timeoutMs: { type: 'integer' }, maxOutputTokens: { type: 'integer' },
     autoTriggers: { type: 'object' },
@@ -164,7 +165,7 @@ export const projectAppTools = [
     _meta: { ui: { visibility: ['app'] } } },
   { ...tool('qa_assist', '执行失败归因、盲区策略包、L5 自动起草与设计目标偏离提醒（均含本地确定性兜底）。', {
     binding,
-    action: { enum: ['status', 'diagnose', 'refresh_blind_spots', 'consume_brief', 'dismiss_brief', 'auto_draft_l5', 'evaluate_drift', 'resolve_drift'] },
+    action: { enum: ['status', 'diagnose', 'refresh_blind_spots', 'consume_brief', 'dismiss_brief', 'auto_draft_l5', 'evaluate_drift', 'resolve_drift', 'suggest_review', 'summarize_runs'] },
     runId: text, defectId: text, alertId: text,
     resolution: { enum: ['send_to_main', 'update_goal', 'ignore'] },
     newGoalText: text,
@@ -190,7 +191,8 @@ function resume(root, session, id) {
   if (!last || last.id !== id || last.module !== '.' || !last.pending || last.trigger === 'background' ||
       !/(?:-timeout|^retry-pending)$/.test(last.reason)) throw Error('只能复验最近超时或待复验的项目根目录运行')
   if (background.get(root)?.active) return background.get(root)
-  const job = { active: true, parentRunId: id }
+  const bgBudgetMs = Math.max(600_000, settingsFor(root, session).values.foregroundBudgetMs || 0)
+  const job = { active: true, kind: 'background', parentRunId: id, startedAt: new Date().toISOString(), budgetMs: bgBudgetMs }
   const worker = new Worker(new URL('../lib/background.mjs', import.meta.url), {
     workerData: { root, session, id }, execArgv: [] })
   bgWorkers.add(worker)
@@ -412,6 +414,8 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
         return evaluateGoalDrift(root, detail, { preferModel: true })
       }
       if (args.action === 'resolve_drift') return resolveGoalDrift(root, args.alertId, { action: args.resolution, newGoalText: args.newGoalText })
+      if (args.action === 'suggest_review') return suggestRunReview(root, args.runId)
+      if (args.action === 'summarize_runs') return summarizeRunReasons(root)
       throw Error('未知 qa_assist action：' + args.action)
     }
     if (name === 'gate_model') {
@@ -421,7 +425,13 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
         const { binding: _b, action: _a, ...patch } = args
         return configureGateModel(root, patch)
       }
-      if (args.action === 'test_connection') return testGateModelConnection(root)
+      if (args.action === 'test_connection') {
+        const draft = {}
+        for (const key of ['scope', 'inherit', 'provider', 'authMode', 'baseUrl', 'model', 'apiKey', 'apiKeyEnv', 'timeoutMs', 'maxOutputTokens', 'maxInputChars', 'reasoningEffort', 'copySecretFrom']) {
+          if (args[key] !== undefined) draft[key] = args[key]
+        }
+        return testGateModelConnection(root, Object.keys(draft).length ? { draft } : {})
+      }
       if (args.action === 'analyze') return analyzeWithGateModel(root, { runId: args.runId, defectId: args.defectId, prompt: args.prompt })
       throw Error('未知 gate_model action：' + args.action)
     }
@@ -513,7 +523,7 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
     let autoBaseline = null
     try { autoBaseline = readAutoBaselineState(root) } catch {}
     const activeBackground = background.get(root) || (autoBaseline?.state === 'running'
-      ? { active: true, kind: 'auto-baseline', commit: autoBaseline.commit, isolated: autoBaseline.isolated, startedAt: autoBaseline.startedAt }
+      ? { active: true, kind: 'auto-baseline', commit: autoBaseline.commit, isolated: autoBaseline.isolated, startedAt: autoBaseline.startedAt, budgetMs: autoBaseline.budgetMs || null }
       : null)
     if (brief) {
       const value = compactOverview({project,...config,protection,task,
@@ -558,7 +568,14 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
     try { gateModel = gateModelConfig(root) }
     catch (e) { warnings.push('门禁模型配置读取失败：' + e.message) }
     if (runs.unreadable) warnings.push('部分历史记录无法读取。')
+    const reasonCounts = new Map()
+    for (const r of window.items) {
+      if (!r.reason || r.reason === 'green' || r.reason === 'subset-green') continue
+      reasonCounts.set(r.reason, (reasonCounts.get(r.reason) || 0) + 1)
+    }
+    const reasonBreakdown = [...reasonCounts.entries()].map(([reason, count]) => ({ reason, count })).sort((a, b) => b.count - a.count)
     return { project, ...config, change, runs, sessionAvailable: !!session, quality: qualitySummary(window),
+      reasonBreakdown,
       timeline: window.items.map(({id,at,decision,testResult,pending,durationMs}) => ({id,at,decision,testResult,pending,durationMs})), taskFlow: taskFlow(root),
       l5, gateModel, gateStatus, family, modules, qa,
       host: hostInfo(), buildId:runtimeBuild(), recentFailures:recentFailures(observed,baseline?.id),

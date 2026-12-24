@@ -1,12 +1,79 @@
 """Prevent accidental writes to Git metadata in Python test processes."""
 import os
+import re
 import sys
+
+_ROOT = os.environ.get('E2E_GUARD_ROOT')
+_ROOTS = set()
+_GIT_DIRS = set()
+
+def _norm(p):
+    return os.path.normcase(os.path.normpath(os.path.abspath(p)))
+
+def _within(child, parent):
+    if child == parent:
+        return True
+    prefix = parent if parent.endswith(os.sep) else parent + os.sep
+    return child.startswith(prefix)
+
+def _add_git_dir(p):
+    _GIT_DIRS.add(_norm(p))
+    try:
+        _GIT_DIRS.add(_norm(os.path.realpath(p)))
+    except OSError:
+        pass
+
+if _ROOT:
+    _ROOTS.add(_norm(_ROOT))
+    try:
+        _ROOTS.add(_norm(os.path.realpath(_ROOT)))
+    except OSError:
+        pass
+    for _r in list(_ROOTS):
+        _GIT_DIRS.add(_norm(os.path.join(_r, '.git')))
+        _cur = _r
+        while True:
+            _dot = os.path.join(_cur, '.git')
+            if os.path.lexists(_dot):
+                _add_git_dir(_dot)
+                if os.path.isfile(_dot):
+                    try:
+                        with open(_dot, 'r', encoding='utf-8', errors='replace') as _fh:
+                            _m = re.search(r'^gitdir:\s*(.+)$', _fh.read(), re.M | re.I)
+                        if _m:
+                            _gitdir = os.path.normpath(os.path.join(_cur, _m.group(1).strip()))
+                            _add_git_dir(_gitdir)
+                            _common = os.path.join(_gitdir, 'commondir')
+                            if os.path.isfile(_common):
+                                with open(_common, 'r', encoding='utf-8', errors='replace') as _cf:
+                                    _crel = _cf.read().strip()
+                                if _crel:
+                                    _add_git_dir(os.path.join(_gitdir, _crel))
+                    except OSError:
+                        pass
+                break
+            _parent = os.path.dirname(_cur)
+            if _parent == _cur:
+                break
+            _cur = _parent
+
+def _is_guarded(candidate):
+    np = _norm(candidate)
+    for gd in _GIT_DIRS:
+        if _within(np, gd):
+            return True
+    for r in _ROOTS:
+        if _within(np, r):
+            rel = os.path.relpath(np, r).replace('\\', '/').lower()
+            if '.git' in rel.split('/'):
+                return True
+    return False
 
 def _check(value):
     if isinstance(value, (bytes, str)):
         name = os.fsdecode(value)
         for candidate in (os.path.abspath(name), os.path.realpath(name)):
-            if '.git' in candidate.replace('\\', '/').lower().split('/'):
+            if _is_guarded(candidate):
                 raise PermissionError("e2e-suite: Git metadata is read-only during tests")
 
 def _audit(event, args):
@@ -19,6 +86,6 @@ def _audit(event, args):
     elif event in ('os.remove', 'os.rmdir', 'os.mkdir', 'os.chmod', 'os.utime', 'os.truncate', 'os.chown'):
         _check(args[0])
 
-if os.environ.get('E2E_GUARD_ROOT'):
+if _ROOT:
     sys.addaudithook(_audit)
 

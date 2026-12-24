@@ -5,7 +5,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { createProjectService } from '../../e2e-suite/mcp/project.mjs'
-import { diagnose, guardEnvironment } from '../../e2e-suite/lib/test-safety.mjs'
+import { diagnose, guardEnvironment, inspectTests } from '../../e2e-suite/lib/test-safety.mjs'
 import { reviewExpectation } from '../../e2e-suite/lib/expectations.mjs'
 import { runGate } from '../../e2e-suite/lib/gate-core.mjs'
 import { tmpProject, commitFixture, cleanup } from '../harness/project.mjs'
@@ -117,4 +117,75 @@ test('旧预期纠错只核准精确差异，不能删断言或退回旧错误',
   write(file,origin)
   write('price.mjs',impl)
   assert.equal(verify().reason,'assertion-review')
+})
+
+test('test-safety 细化静态分析不误报本仓夹具且运行时守卫仅锁定目标仓库 .git', t => {
+  assert.deepEqual(inspectTests(process.cwd()), [])
+
+  // 1) 仍应拦截的危险写法（git-internal + temporary-probe）
+  const badCases = [
+    ['tests/direct.test.mjs', "import fs from 'node:fs'; fs.writeFileSync('.git/objects/oops', 'x')"],
+    ['tests/var.test.mjs', "import fs from 'node:fs'; import path from 'node:path'; const p = path.join(process.cwd(), '.git', 'HEAD'); fs.readFileSync(p, 'utf8')"],
+    ['tests/tpl.test.mjs', "import fs from 'node:fs'; const dir = '.'; fs.appendFileSync(`${dir}/.git/config`, 'x')"],
+    ['tests/test_py_open.py', "open('.git/HEAD').read()"],
+    ['tests/test_py_path.py', "from pathlib import Path\np = Path('.git') / 'HEAD'\np.read_text()"],
+    ['tests/test_py_rmtree.py', "import shutil\nshutil.rmtree('.git')"],
+  ]
+  for (const [rel, code] of badCases) {
+    const dir = tmpProject({ [rel]: code })
+    t.after(() => cleanup(dir))
+    assert.deepEqual(inspectTests(dir), [{ file: rel, kind: 'git-internal' }], rel)
+  }
+  {
+    const dir = tmpProject({ 'tests/_tmp_probe.test.mjs': "export const ok = true\n" })
+    t.after(() => cleanup(dir))
+    assert.deepEqual(inspectTests(dir), [{ file: 'tests/_tmp_probe.test.mjs', kind: 'temporary-probe' }])
+  }
+
+  // 2) 不应误报的合法写法
+  const safeCases = {
+    'tests/exists.test.mjs': "import fs from 'node:fs'; import path from 'node:path'; const dir = '.'; fs.existsSync(path.join(dir, '.git'))",
+    'tests/fixture.test.mjs': "import fs from 'node:fs'; const dir = tmpProject({ 'a/.git/config': '' }); fs.writeFileSync(path.join(dir, 'ok.txt'), '1')",
+    'tests/gitignore.test.mjs': "import fs from 'node:fs'; fs.writeFileSync('.gitignore', 'node_modules/\\n')",
+    'tests/embedded.test.mjs': "import fs from 'node:fs'; write('tests/x.test.mjs', \"import fs from 'node:fs';fs.writeFileSync('.git/HEAD','x')\")",
+  }
+  {
+    const dir = tmpProject(safeCases)
+    t.after(() => cleanup(dir))
+    assert.deepEqual(inspectTests(dir), [])
+  }
+
+  // 3) 运行时守卫作用域：锁住目标仓库 .git、子目录访问父仓 .git、以及符号链接指向 .git；放行无关临时目录
+  const repo = tmpProject({ 'sub/app.mjs': 'export const x = 1\n' })
+  const other = tmpProject({ 'marker.txt': 'ok' })
+  t.after(() => cleanup(repo))
+  t.after(() => cleanup(other))
+  commitFixture(repo)
+  const sub = path.join(repo, 'sub')
+  const parentGitFile = path.join(repo, '.git', 'objects', 'oops')
+  const otherGitFile = path.join(other, '.git', 'config')
+  const linkDir = path.join(other, 'git-link')
+  // Create the junction and verify I/O in child processes so the test file itself only touches temp fixtures.
+  execFileSync(process.execPath, ['-e', "require('node:fs').symlinkSync(require('node:path').join(process.argv[1],'.git'),process.argv[2],process.argv[3])", repo, linkDir, process.platform === 'win32' ? 'junction' : 'dir'], { stdio: 'pipe' })
+  t.after(() => { try { fs.unlinkSync(linkDir) } catch {} })
+
+  const nodeEnv = guardEnvironment(sub, 'node-test', process.env)
+  assert.throws(
+    () => execFileSync(process.execPath, ['-e', "require('node:fs').writeFileSync(process.argv[1],'x')", parentGitFile], { cwd: sub, env: nodeEnv, stdio: 'pipe' }),
+    /Git/
+  )
+  assert.throws(
+    () => execFileSync(process.execPath, ['-e', "require('node:fs').writeFileSync(process.argv[1],'x')", path.join(linkDir, 'objects', 'oops')], { cwd: sub, env: nodeEnv, stdio: 'pipe' }),
+    /Git/
+  )
+  const nodeOut = execFileSync(process.execPath, ['-e', "const fs=require('node:fs'),p=require('node:path');fs.mkdirSync(p.dirname(process.argv[1]),{recursive:true});fs.writeFileSync(process.argv[1],'ok');process.stdout.write(fs.readFileSync(process.argv[1],'utf8'))", otherGitFile], { cwd: sub, env: nodeEnv, encoding: 'utf8' })
+  assert.equal(nodeOut, 'ok')
+
+  const pyEnv = guardEnvironment(sub, 'pytest', process.env)
+  assert.throws(
+    () => execFileSync('python', ['-c', "import sys;open(sys.argv[1],'w')", parentGitFile], { cwd: sub, env: pyEnv, stdio: 'pipe' }),
+    /Git/
+  )
+  const pyOut = execFileSync('python', ['-c', "import sys,os;os.makedirs(os.path.dirname(sys.argv[1]),exist_ok=True);open(sys.argv[1],'w').write('pyok');sys.stdout.write(open(sys.argv[1]).read())", otherGitFile], { cwd: sub, env: pyEnv, encoding: 'utf8' })
+  assert.equal(pyOut, 'pyok')
 })
