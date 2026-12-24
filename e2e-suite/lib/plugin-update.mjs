@@ -13,6 +13,11 @@ const TAGS_PER_PAGE = 30
 let applying = false
 
 const sha256 = buf => crypto.createHash('sha256').update(buf).digest('hex')
+const BINARY_EXT = /\.(?:png|jpe?g|gif|ico|dll|exe|zip|gz|woff2?|ttf|eot|pdf|docx|xlsx|pptx)$/i
+function normalizedContent(buf, rel) {
+  if (BINARY_EXT.test(rel)) return buf
+  return Buffer.from(buf.toString('utf8').replace(/\r\n/g, '\n'), 'utf8')
+}
 const semverParts = v => { const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(String(v || '')); return m ? m.slice(1).map(Number) : null }
 function compareSemver(a, b) {
   const pa = semverParts(a), pb = semverParts(b)
@@ -109,6 +114,17 @@ async function fetchText(fetchImpl, url) {
   return await res.text()
 }
 
+async function fetchBytes(fetchImpl, url) {
+  const res = await fetchImpl(url, { headers: { 'User-Agent': 'e2e-suite-updater', Accept: '*/*' } })
+  if (!res || !res.ok) {
+    const err = Error('http-' + (res?.status || 'error'))
+    err.status = res?.status || 0
+    throw err
+  }
+  if (typeof res.arrayBuffer === 'function') return Buffer.from(await res.arrayBuffer())
+  return Buffer.from(await res.text(), 'utf8')
+}
+
 function buildTargets(layout, manifest) {
   const targets = new Map()
   for (const [source, meta] of Object.entries(manifest.files)) {
@@ -134,8 +150,9 @@ export function planUpdate(pluginRoot, layout, manifest) {
     const abs = safeJoin(pluginRoot, target)
     if (!fs.existsSync(abs)) { added.push({ path: target, source, sha256: meta.sha256, size: meta.size }); continue }
     const buf = fs.readFileSync(abs)
-    const hash = sha256(buf)
-    if (hash === meta.sha256 && buf.length === meta.size) { unchanged++; continue }
+    const norm = normalizedContent(buf, target)
+    const hash = sha256(norm)
+    if (hash === meta.sha256 && norm.length === meta.size) { unchanged++; continue }
     updated.push({ path: target, source, sha256: meta.sha256, size: meta.size })
   }
   const old = readInstalledManifest(pluginRoot)
@@ -145,7 +162,7 @@ export function planUpdate(pluginRoot, layout, manifest) {
       if (!rel || targetPaths.has(rel)) continue
       const abs = safeJoin(pluginRoot, rel)
       if (!fs.existsSync(abs)) continue
-      const current = sha256(fs.readFileSync(abs))
+      const current = sha256(normalizedContent(fs.readFileSync(abs), rel))
       if (current === String(oldMeta?.sha256 || '').toLowerCase()) deleted.push({ path: rel, sha256: current })
       else keptLocal.push({ path: rel, reason: 'modified-locally' })
     }
@@ -244,15 +261,14 @@ export async function applyPluginUpdate({ pluginRoot = DEFAULT_PLUGIN_ROOT, tag,
     try {
       for (const item of [...diff.added, ...diff.updated]) {
         const rawUrl = `https://raw.githubusercontent.com/${repo}/${tag}/${item.source.split('/').map(encodeURIComponent).join('/')}`
-        const text = await fetchText(fetchImpl, rawUrl)
-        const buf = Buffer.from(text, 'utf8')
+        const buf = normalizedContent(await fetchBytes(fetchImpl, rawUrl), item.path)
         if (sha256(buf) !== item.sha256) throw Error('checksum-mismatch: ' + item.path)
         if (!existed.has(item.path)) created.push(item.path)
         atomicWrite(safeJoin(pluginRoot, item.path), buf)
       }
       for (const item of diff.deleted) {
         const abs = safeJoin(pluginRoot, item.path)
-        if (fs.existsSync(abs) && sha256(fs.readFileSync(abs)) === item.sha256) fs.unlinkSync(abs)
+        if (fs.existsSync(abs) && sha256(normalizedContent(fs.readFileSync(abs), item.path)) === item.sha256) fs.unlinkSync(abs)
       }
       const files = {}
       for (const [source, { target, meta }] of buildTargets(layout, manifest)) {

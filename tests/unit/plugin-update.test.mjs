@@ -44,6 +44,33 @@ test('更新清单：update-manifest.json 与当前插件文件一致', () => {
   assert.equal(r.status, 0, `清单校验失败：\n${r.stdout}\n${r.stderr}`)
 })
 
+test('换行兼容：本地 CRLF 文本文件与 LF 清单哈希视为一致，不误报更新', async t => {
+  const root = tmpDir('e2e-upd-crlf-')
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  write(root, '.zcode-plugin/plugin.json', jsonText({ version: '1.4.0' }))
+  write(root, 'lib/crlf.mjs', 'line1\r\nline2\r\n')
+  const manifest = {
+    schemaVersion: 1, version: '1.5.0', tag: 'v1.5.0',
+    files: {
+      'lib/crlf.mjs': entry('line1\nline2\n'),
+      'lib/new.mjs': entry('new file'),
+    },
+  }
+  const fetchImpl = makeFetch({
+    tags: [{ name: 'v1.5.0' }], manifests: { 'v1.5.0': manifest },
+    files: { 'v1.5.0/lib/crlf.mjs': 'line1\nline2\n', 'v1.5.0/lib/new.mjs': 'new file' },
+  })
+  const res = await UPD.checkForPluginUpdate({ pluginRoot: root, fetchImpl })
+  assert.equal(res.ok, true, JSON.stringify(res))
+  assert.equal(res.diff.updated.length, 0, '仅换行差异不应判为需要更新')
+  assert.deepEqual(res.diff.added.map(x => x.path), ['lib/new.mjs'])
+  const apply = await UPD.applyPluginUpdate({ pluginRoot: root, tag: 'v1.5.0', fetchImpl })
+  assert.equal(apply.ok, true, JSON.stringify(apply))
+  assert.equal(apply.updated, 0)
+  assert.equal(apply.added, 1)
+  assert.equal(fs.readFileSync(path.join(root, 'lib/crlf.mjs'), 'utf8'), 'line1\r\nline2\r\n', '未被更新的本地文件保持原样')
+})
+
 test('检查更新：基于最新 tag + 清单计算增量差异（新增/更新/删除）', async t => {
   const root = tmpDir('e2e-upd-zcode-')
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))

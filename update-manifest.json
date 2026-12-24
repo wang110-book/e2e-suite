@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "version": "1.4.0",
   "tag": "v1.4.0",
-  "generatedAt": "2026-12-24T12:26:23.401Z",
+  "generatedAt": "2026-12-24T12:30:21.410Z",
   "notes": "- 严格或 L5 自主收工时拦截零执行、缺少执行汇总和测试入口变更，包含托管任务。默认模式显式告警。Node 和 pytest 测试运行增加 Git 写入防护。\n- 修改前健康基线之后的提交若已有失败，可保留原基线并隔离符合条件的失败。任务结果分别报告需求、原有功能保护和项目健康。仅完整通过签发 `verified`。\n- 旧测试断言变化与新增失败同时出现时，保留失败清单并要求复核。新增历史依赖风险提示、恢复与复发记录、运行代码构建摘要。\n- 新增静态未覆盖边界分析与已有方法边界改动保护（`boundary-review`）：已有方法出现未覆盖的符号/归零或组合条件改动时暂不签发 `verified`，并在 `assessment.boundaryGaps` 提示参数级边界缺口；`task_backfill` 支持按独立业务预期补充边界测试并拒绝自动推导预期值。\n- 新增无感自动基线（`autoBaseline`，默认开启）与 `HEAD` 快照建基线（`fromHead` / `background`）：无基线项目在编辑或打开面板时自动在后台基于隔离的干净 `HEAD` 副本建立保护基线，支持已有未提交改动的中途接入项目且不触碰工作区；并自动清理 Git 提交后的过期 `dirty` 标记。\n- 补齐计划方法后可重试尚未生成文件的自动补测。修复提示提供关联失败摘要和实现文件。过滤错误输出中的常见凭据格式，旧任务读取时也过滤失败摘要。\n- 本地升级工具仅清理已迁移的内置技能目录，保留其他自定义技能；`lib/`、`mcp/` 托管代码目录同步时清理孤儿旧文件。预览安装不再创建目标目录。\n- **判绿可信度与安全边界收尾**：pytest 全部 `xfailed` 不再被当作通过；根级配置文件（如 `tsconfig.json`）改动不再被 `clean-turn` 放行；`describe`/`it` 嵌套测试可正常建立保护基线；工作树恢复干净后自动清理幽灵脏标记；`.git` 写入守卫对测试孙进程保持生效并拦截测试内写类 `git` 子命令，只读 `statSync`/`existsSync` 不再误报；自动基线采集期间执行重置后旧结果不再复活；同一项目并发 Worker 工具调用串行互斥；`E2E_SUITE_TOOLSET=daily` 精简目录同时拦截列表外 `tools/call`；HTTP 无 token 时拒绝本机网页跨域来源；`npm test` 仅收集 `tests/` 下用例。\n\n### 宿主、面板与技能编排\n\n### 新增\n- **测试控制面板**：最近 50 次判定与耗时图、待复核队列、任务创建与最近任务切换、缺陷关联的候选登记与内容预览。窄屏适配 320 px 起，加入浏览器交互回归测试。\n- **Antigravity 原生自动收工检查**：接入 `PostToolUse` 与 `Stop` 钩子，仅对宿主会话挂载的工作区目录执行自动收工检查；面板单独选择的目录和浏览到的子目录明确标记为手动运行，避免误报自动保护。\n- **首用项目发现与目录浏览**：Antigravity 无 `roots` 时可列出本机已保存项目或调用系统文件夹选择器，支持子目录面包屑逐层定位、`Esc` 清空搜索与回车直达。\n- **控制面板交互升级**：新增交付检查/局部反馈入口、工作区与门禁诊断折叠区（联动提醒、待检文件、抖动隔离、日志尾部）、主从分栏运行记录与原位复核、资产与技能编排页（L5 候选资产确认式应用/撤销、缺陷登记与技能阶段筛选）、原生 `<dialog>` 确认弹窗及支持键盘切换的无障碍标签栏。\n- **独立全局设置与引导跳转**：顶栏新增「全局设置」入口（项目选择页与详情页均可打开），集中配置全局检查策略、功能模块、目标守卫与分析模型；项目设置只改当前项目，并提供带高亮定位的「去全局设置 →」跳转。\n- **L5 解锁清单与一键补齐**：总览 L0–L5 等级条下展示解锁条件清单（保护基线、运行模式、任务内修复、修复上限），支持一键在当前项目补齐条件启用 L5；未运行/未知/拦截记录支持按原因聚合筛选。\n- **分析模型辅助复核与运行原因汇总**：复核框支持「让分析模型建议结论」预填（人工确认后提交）；可选开启「自动复核未复核拦截」（默认关闭，仅写确认拦截/误拦，标注模型来源且允许人工改判，人工结论仍锁定不可改）。\n- **分析模型参数扩展**：每日请求上限支持「不限次数」（`maxCallsPerDay: 0`）；新增单次上下文长度设置（`maxInputChars` 最高 128000）与推理强度选项（`reasoningEffort`：默认/low/medium/high，按提供商映射，默认不传参）",
   "files": {
     ".antigravity-plugin/plugin.json": {
@@ -30,16 +30,16 @@
       "size": 380
     },
     "catalog/skills/api-contract-diff/agents/openai.yaml": {
-      "sha256": "0f9fb7ad1908ae9e32fb46448fd8a513ab50335fa81d3f062d108afa30fadecc",
-      "size": 295
+      "sha256": "2cb15740a11486ea67862cd6a775d44e32dcabff6ec21a25a3691dd35eff6ad5",
+      "size": 291
     },
     "catalog/skills/api-contract-diff/SKILL.md": {
       "sha256": "b77feb0db5e6ea57efcfd04caef7ae44edc9657a6d18898d2d14ced38ecf8ee4",
       "size": 3507
     },
     "catalog/skills/blackbox-e2e-test/agents/openai.yaml": {
-      "sha256": "814240a1c45809e6c161f8c77646c6531023039a111266dc736bf66b988728e7",
-      "size": 336
+      "sha256": "11128a54739ec681867b098ad919660f0608066d4dfac8c09cc0ebb6e733ee18",
+      "size": 332
     },
     "catalog/skills/blackbox-e2e-test/SKILL.md": {
       "sha256": "1bdca7a0e259d2b288449d43774b0bc54ec45e8927d3fe818876400f5a9dcee5",
@@ -74,8 +74,8 @@
       "size": 7513
     },
     "catalog/skills/negative-path-test/agents/openai.yaml": {
-      "sha256": "91adc7f31b596e769ab7cf2e97723d06a933054e3a9df31bb5fb48e735858af3",
-      "size": 325
+      "sha256": "9d1c20b3aec99a8e184d482f77aa80b278948c10494728ca05501eb381dd6f99",
+      "size": 321
     },
     "catalog/skills/negative-path-test/SKILL.md": {
       "sha256": "12d026c0368f6932e0ed1c21d31d55297e4f0ea83b9bd8652d5b0af771f9b042",
@@ -86,16 +86,16 @@
       "size": 4533
     },
     "catalog/skills/persistence-boundary-test/agents/openai.yaml": {
-      "sha256": "2b9204dfdc8f5a0598e4e670d8f48d1275d960ae90ec10219a340069d15c1007",
-      "size": 276
+      "sha256": "f918cf48b66d94c2b5c60e74b8215094a79b0eb5807e76da139566d1e6621fbd",
+      "size": 272
     },
     "catalog/skills/persistence-boundary-test/SKILL.md": {
       "sha256": "d4c57e907857b40fef8d3300c1411cd39479ac55a8065f9b29f57f4e71880605",
       "size": 3422
     },
     "catalog/skills/report-render/agents/openai.yaml": {
-      "sha256": "f83b25487d38be8ff977af37c43dc690fa3edd853aa1f0206ae795bf2b0f54df",
-      "size": 249
+      "sha256": "ca44490a0e1a56de743667e1105bbdd35e24062348f3114b0a0d2aa2f0135e48",
+      "size": 245
     },
     "catalog/skills/report-render/SKILL.md": {
       "sha256": "aa67584093173d7d2d7895a10c785cc56fbb5cb18e416116a32465366c56b7e4",
@@ -118,32 +118,32 @@
       "size": 12696
     },
     "catalog/skills/ux-acceptance-test/agents/openai.yaml": {
-      "sha256": "ce8502b2f8479f879020191c0a7016f1c5765498b0e76a080c9eae676cdaf2d7",
-      "size": 327
+      "sha256": "2839c94f742815f5e55b06cb1021613579520bb9463ce19b4c55b652aa075907",
+      "size": 323
     },
     "catalog/skills/ux-acceptance-test/SKILL.md": {
       "sha256": "bc1d964fcf96c167b44ee05c630bb42edbbff0742a21d726380194281c02540a",
       "size": 4352
     },
     "catalog/skills/visual-design-review/agents/openai.yaml": {
-      "sha256": "9aa80870ff2178dc63c6c185f24e55ec015ec01cfd95de59d8ee3ba215d66770",
-      "size": 332
+      "sha256": "2cf546167f8b404f3e100c14dadcb15eef0b9f70e4be5a7ad15717eb452d5240",
+      "size": 328
     },
     "catalog/skills/visual-design-review/SKILL.md": {
       "sha256": "265853096d726b6ae270931f3ed81b06e17f14f0655cb63e2147418af1a3399f",
       "size": 4741
     },
     "catalog/skills/visual-regression/agents/openai.yaml": {
-      "sha256": "42026b087663d011c2a864ee9fe3656b3744f4e0d3923e7b291950eed9628559",
-      "size": 284
+      "sha256": "423c2498f7bc93af070a12619b037997e603319bcc3e0a5d0e9d0ea643e81d25",
+      "size": 280
     },
     "catalog/skills/visual-regression/SKILL.md": {
       "sha256": "41d3442fe62b838ab98b1ba52228de3f768b19414df0775c360c8f672ca43f3f",
       "size": 3470
     },
     "catalog/skills/whitebox-suite/agents/openai.yaml": {
-      "sha256": "5fedc7f5c3d6dbb5848cc9249043e86720e354c9e42c666f0983371436c53932",
-      "size": 278
+      "sha256": "1fea449391f7d5903a7c13815e77a2db195113af5c517dbb1b7f3d28f11627a3",
+      "size": 274
     },
     "catalog/skills/whitebox-suite/SKILL.md": {
       "sha256": "297346ac44139f6c0b6a7d4c70a66c8bf925105c2ac04c045ccfe26c91ab39cd",
@@ -310,8 +310,8 @@
       "size": 10068
     },
     "lib/plugin-update.mjs": {
-      "sha256": "61256bf9a1958e184f8c522c0695dd82d79c679cf030b2e95f67716e77b9941a",
-      "size": 13798
+      "sha256": "002a5c3fecbb7b65957ab12c29b1f0a7c6a41d1495d090b2feddee5918642235",
+      "size": 14556
     },
     "lib/project-store.mjs": {
       "sha256": "2ab835137d15e584223b47ca05c377c37a4ce675db795323dc3e963221564a44",
@@ -398,8 +398,8 @@
       "size": 809
     },
     "skills/frontend-backend-e2e/agents/openai.yaml": {
-      "sha256": "6f1c1ac198f9ab60560bab92eed9fc6fb7e13ef95e4c5c66f33d171c5c1cf5ce",
-      "size": 334
+      "sha256": "9ab4ead962c2a66c6265006cf346f5d55d32f5a052d0d70b8bfb593288265b1a",
+      "size": 330
     },
     "skills/frontend-backend-e2e/references/suite-contract.md": {
       "sha256": "3bb3f2275c6fc65e38ea6b8cb9a87aa1e6f6e0082296ad398666b61987e43451",

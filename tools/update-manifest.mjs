@@ -21,6 +21,14 @@ function sha256(buf) {
   return crypto.createHash('sha256').update(buf).digest('hex')
 }
 
+const BINARY_EXT = /\.(?:png|jpe?g|gif|ico|dll|exe|zip|gz|woff2?|ttf|eot|pdf|docx|xlsx|pptx)$/i
+// 与 .gitattributes (`* text=auto eol=lf`) 对齐：文本文件统一按 LF 计算哈希/大小，
+// 避免 Windows 工作区 CRLF 与 CI 检出 LF 产生清单漂移。
+function normalizedContent(buf, rel) {
+  if (BINARY_EXT.test(rel)) return buf
+  return Buffer.from(buf.toString('utf8').replace(/\r\n/g, '\n'), 'utf8')
+}
+
 function walk(dir, base, acc) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
     if (e.name === 'node_modules' || e.name === '.git') continue
@@ -28,7 +36,7 @@ function walk(dir, base, acc) {
     if (e.isDirectory()) walk(full, base, acc)
     else if (e.isFile()) {
       const rel = path.relative(base, full).replaceAll('\\', '/')
-      const data = fs.readFileSync(full)
+      const data = normalizedContent(fs.readFileSync(full), rel)
       acc[rel] = { sha256: sha256(data), size: data.length }
     }
   }
