@@ -74,7 +74,8 @@ function mapTarget(layout, sourceRel) {
   if (layout === 'antigravity') {
     if (sourceRel === '.antigravity-plugin/plugin.json') return 'plugin.json'
     if (sourceRel.startsWith('.antigravity-plugin/') || sourceRel.startsWith('.zcode-plugin/') ||
-        sourceRel.startsWith('.codex-plugin/') || sourceRel === '.mcp.json') return null
+        sourceRel.startsWith('.codex-plugin/') || sourceRel === '.mcp.json' ||
+        sourceRel === 'hooks/hooks.json') return null
     return sourceRel
   }
   if (layout === 'zcode') {
@@ -98,7 +99,8 @@ function validateManifest(raw) {
     files[norm] = { sha256: meta.sha256.toLowerCase(), size: meta.size }
   }
   return {
-    schemaVersion: 1, version: raw.version, tag: typeof raw.tag === 'string' ? raw.tag : 'v' + raw.version,
+    schemaVersion: 1, root: typeof raw.root === 'string' && safeRel(raw.root) ? raw.root : 'e2e-suite',
+    version: raw.version, tag: typeof raw.tag === 'string' ? raw.tag : 'v' + raw.version,
     generatedAt: typeof raw.generatedAt === 'string' ? raw.generatedAt : '',
     notes: typeof raw.notes === 'string' ? raw.notes : '', files,
   }
@@ -260,7 +262,7 @@ export async function applyPluginUpdate({ pluginRoot = DEFAULT_PLUGIN_ROOT, tag,
     for (const item of diff.deleted) backup(item.path)
     try {
       for (const item of [...diff.added, ...diff.updated]) {
-        const rawUrl = `https://raw.githubusercontent.com/${repo}/${tag}/${item.source.split('/').map(encodeURIComponent).join('/')}`
+        const rawUrl = `https://raw.githubusercontent.com/${repo}/${tag}/${manifest.root}/${item.source.split('/').map(encodeURIComponent).join('/')}`
         const buf = normalizedContent(await fetchBytes(fetchImpl, rawUrl), item.path)
         if (sha256(buf) !== item.sha256) throw Error('checksum-mismatch: ' + item.path)
         if (!existed.has(item.path)) created.push(item.path)

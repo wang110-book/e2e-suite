@@ -1,6 +1,6 @@
 {
   "name": "e2e-suite",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "description": "Contract-based e2e testing skill family and automated test gate with MCP console for Codex, ChatGPT Apps, Antigravity, and ZCode.",
   "author": {
     "name": "e2e-suite contributors"

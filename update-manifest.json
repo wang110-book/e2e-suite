@@ -1,12 +1,13 @@
 {
   "schemaVersion": 1,
-  "version": "1.4.1",
-  "tag": "v1.4.1",
-  "generatedAt": "2026-12-24T12:46:35.291Z",
-  "notes": "- **面板内增量更新**：顶栏新增「检查更新」，从最新发布 tag 的 `update-manifest.json` 校验并展示版本、更新说明与增量差异（新增/更新/删除文件清单）；确认后仅写入变化的托管文件、只删除旧版本托管文件中本地未改动的部分，自动备份并在校验失败时回滚；完成后提示重启宿主生效。新增 `tools/update-manifest.mjs` 生成/校验清单，`bump.mjs` 发版时自动刷新，CI 校验清单一致性。\n- **一键批量复核待复核拦截**：运行概况与运行记录页新增「一键交给分析模型复核」，一次处理全部尚未复核的 `block` 运行；仅写入 `confirmed` / `false-block`（标注 `source: gate-model`，可人工改判），跳过已复核与非拦截记录，受每日模型额度约束并在额度耗尽时停止报告剩余条数；模型不可用或未启用时友好提示且不写库。",
+  "root": "e2e-suite",
+  "version": "1.4.2",
+  "tag": "v1.4.2",
+  "generatedAt": "2026-12-24T13:01:21.899Z",
+  "notes": "- 修复面板增量更新在真实发布上因 GitHub raw 文件地址缺少仓库内 `e2e-suite/` 目录前缀导致下载 404（自动回滚、未损坏本地文件）的问题；同时排除 Antigravity 布局中不属于它的 `hooks/hooks.json`。",
   "files": {
     ".antigravity-plugin/plugin.json": {
-      "sha256": "4e7dd965ad2623adea973365dbb5300bb771435d447ed99d7f36f15e56e06a0f",
+      "sha256": "dbc2ca662f212f83e8008d70ef9dd227f908e1db0352d3888ca33fb101a49007",
       "size": 701
     },
     ".codex-plugin/mcp.json": {
@@ -14,7 +15,7 @@
       "size": 187
     },
     ".codex-plugin/plugin.json": {
-      "sha256": "6afe9ef8b7f6be9a4ccd38a08196e1103b71ca7f3ab7d2e9ab66d92bcd724da1",
+      "sha256": "ebfe65f22e87681a00255ad59f6dcb491a439da82e0527eaed58d2c4c5c661a7",
       "size": 1346
     },
     ".mcp.json": {
@@ -22,7 +23,7 @@
       "size": 324
     },
     ".zcode-plugin/plugin.json": {
-      "sha256": "88e88a839785e3112425a5ba0a5ce8cec73f5fc370d94c81543820654ff88472",
+      "sha256": "f08dd5e78a22247716d01a397c9839a32fcb95d79010db9257900a048396330e",
       "size": 2366
     },
     "assets/project-tests.svg": {
@@ -310,8 +311,8 @@
       "size": 10068
     },
     "lib/plugin-update.mjs": {
-      "sha256": "002a5c3fecbb7b65957ab12c29b1f0a7c6a41d1495d090b2feddee5918642235",
-      "size": 14556
+      "sha256": "68eb1cc182fc6e13c4265266063e64578ac7532361609d0fb2ad555539db88df",
+      "size": 14703
     },
     "lib/project-store.mjs": {
       "sha256": "2ab835137d15e584223b47ca05c377c37a4ce675db795323dc3e963221564a44",
@@ -378,7 +379,7 @@
       "size": 16471
     },
     "mcp/project.html": {
-      "sha256": "23a84c8f6144a6b550754d9b40d51dbc21b98d2bf3f9fc8bad143ac0f7c9ff01",
+      "sha256": "665db296c92ac0d051795fe218099daf69bb15efde0eae6b92006cb314ba03df",
       "size": 298418
     },
     "mcp/project.mjs": {
@@ -386,7 +387,7 @@
       "size": 37511
     },
     "mcp/runtime.mjs": {
-      "sha256": "d7e9c93a5a0ec29f77e7d2607c1e381edf252b3a242132fcade0fe4a0897a6ea",
+      "sha256": "cf376d6cf46e2962e18a0e45c4fe408dc7de1da9b2620da8594f4e83092875a0",
       "size": 21345
     },
     "mcp/server.mjs": {

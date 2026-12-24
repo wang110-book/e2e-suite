@@ -65,6 +65,7 @@ function buildManifest() {
   const sorted = Object.fromEntries(Object.entries(files).sort(([a], [b]) => a.localeCompare(b)))
   return {
     schemaVersion: 1,
+    root: 'e2e-suite',
     version,
     tag: `v${version}`,
     generatedAt: new Date().toISOString(),
