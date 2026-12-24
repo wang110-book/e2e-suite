@@ -76,6 +76,41 @@ def _check(value):
             if _is_guarded(candidate):
                 raise PermissionError("e2e-suite: Git metadata is read-only during tests")
 
+_GIT_READ_ONLY = {
+    'status', 'log', 'show', 'diff', 'rev-parse', 'rev-list', 'ls-files', 'ls-tree',
+    'cat-file', 'merge-base', 'describe', 'shortlog', 'show-ref', 'for-each-ref',
+    'count-objects', 'check-ignore', 'name-rev', 'ls-remote', 'archive', 'blame', 'grep',
+}
+_GIT_MUTATING = {
+    'init', 'tag', 'add', 'commit', 'reset', 'checkout', 'switch', 'restore', 'clean', 'rm',
+    'merge', 'rebase', 'cherry-pick', 'revert', 'push', 'pull', 'fetch', 'clone', 'gc', 'prune',
+    'update-ref', 'write-tree', 'read-tree', 'commit-tree', 'hash-object', 'apply', 'am', 'stash',
+}
+
+def _git_args_blocked(argv):
+    if not isinstance(argv, (list, tuple)):
+        return False
+    i = 0
+    while i < len(argv):
+        a = str(argv[i] or '')
+        if a == '--':
+            return False
+        if a in ('-C', '-c'):
+            i += 2
+            continue
+        if a.startswith('-'):
+            i += 1
+            continue
+        cmd = a.lower()
+        if cmd in _GIT_READ_ONLY:
+            if cmd == 'branch':
+                rest = [str(x) for x in argv[i + 1:] if not str(x).startswith('-')]
+                flags = [str(x) for x in argv[i + 1:] if str(x).startswith('-')]
+                return bool(rest) or any(f in ('-d', '-D', '-m', '-M', '-c', '-C') for f in flags)
+            return False
+        return cmd in _GIT_MUTATING
+    return False
+
 def _audit(event, args):
     if event == 'open':
         if args[2] & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC):
@@ -85,6 +120,12 @@ def _audit(event, args):
         _check(args[1])
     elif event in ('os.remove', 'os.rmdir', 'os.mkdir', 'os.chmod', 'os.utime', 'os.truncate', 'os.chown'):
         _check(args[0])
+    elif event == 'subprocess.Popen':
+        argv = args[1]
+        if isinstance(argv, (list, tuple)) and argv:
+            bin_name = os.path.basename(str(argv[0])).lower()
+            if bin_name in ('git', 'git.exe') and _git_args_blocked(list(argv[1:])):
+                raise PermissionError("e2e-suite: mutating git commands are forbidden during tests")
 
 if _ROOT:
     sys.addaudithook(_audit)

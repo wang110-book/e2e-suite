@@ -106,5 +106,78 @@ if (root) {
       }
     }
   }
+  // Block mutating git subcommands issued from tests against the guarded repository (native git bypasses fs hooks).
+  const GIT_READ_ONLY = new Set([
+    'status','log','show','diff','rev-parse','rev-list','ls-files','ls-tree','cat-file',
+    'merge-base','branch','describe','shortlog','show-ref','for-each-ref','count-objects',
+    'check-ignore','name-rev','ls-remote','archive','blame','grep',
+  ])
+  function gitArgsBlocked(argv) {
+    if (!Array.isArray(argv)) return false
+    for (let i = 0; i < argv.length; i++) {
+      const a = String(argv[i] || '')
+      if (a === '--') break
+      if (a === '-C' || a === '-c') { i++; continue }
+      if (a.startsWith('-')) continue
+      // Found subcommand
+      const cmd = a.toLowerCase()
+      if (GIT_READ_ONLY.has(cmd)) {
+        if (cmd === 'branch') {
+          const rest = argv.slice(i + 1).map(String).filter(x => !x.startsWith('-'))
+          if (rest.length) return true
+          if (argv.slice(i + 1).some(x => /^-(?:d|D|m|M|c|C)$/.test(String(x)))) return true
+        }
+        return false
+      }
+      return ['init','tag','add','commit','reset','checkout','switch','restore','clean','rm',
+        'merge','rebase','cherry-pick','revert','push','pull','fetch','clone','gc','prune',
+        'update-ref','write-tree','read-tree','commit-tree','hash-object','apply','am','stash'].includes(cmd)
+    }
+    return false
+  }
+
+  const cp = require('node:child_process')
+  const origSpawnSync = cp.spawnSync
+  const origExecFileSync = cp.execFileSync
+  const origExecSync = cp.execSync
+  const origSpawn = cp.spawn
+  const origExecFile = cp.execFile
+
+  function deny(message) {
+    const err = new Error(message)
+    err.code = 'E2E_GIT_WRITE_GUARD'
+    return err
+  }
+  const isGitBin = bin => /(?:^|[\\/])git(?:\.exe)?$/i.test(String(bin || '')) || String(bin) === 'git'
+
+  cp.spawnSync = function(file, args, opts) {
+    if (isGitBin(file) && gitArgsBlocked(args)) throw deny('e2e-suite: 测试禁止执行修改 Git 仓库的命令')
+    return origSpawnSync.apply(this, arguments)
+  }
+  cp.execFileSync = function(file, args, opts) {
+    if (isGitBin(file) && gitArgsBlocked(args)) throw deny('e2e-suite: 测试禁止执行修改 Git 仓库的命令')
+    return origExecFileSync.apply(this, arguments)
+  }
+  cp.execSync = function(cmd, opts) {
+    const s = String(cmd || '').trim()
+    if (/^git(?:\.exe)?\s+/i.test(s)) {
+      const tokens = s.split(/\s+/).slice(1)
+      if (gitArgsBlocked(tokens)) throw deny('e2e-suite: 测试禁止执行修改 Git 仓库的命令')
+    }
+    return origExecSync.apply(this, arguments)
+  }
+  cp.spawn = function(file, args, opts) {
+    if (isGitBin(file) && gitArgsBlocked(args)) throw deny('e2e-suite: 测试禁止执行修改 Git 仓库的命令')
+    return origSpawn.apply(this, arguments)
+  }
+  cp.execFile = function(file, args, opts, cb) {
+    if (isGitBin(file) && gitArgsBlocked(args)) {
+      const err = deny('e2e-suite: 测试禁止执行修改 Git 仓库的命令')
+      const callback = typeof opts === 'function' ? opts : cb
+      if (callback) process.nextTick(() => callback(err))
+      return null
+    }
+    return origExecFile.apply(this, arguments)
+  }
   require('node:module').syncBuiltinESMExports()
 }

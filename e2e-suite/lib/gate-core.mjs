@@ -21,7 +21,7 @@
 import { reviewedAssertions, unresolved } from './expectations.mjs'
 import { inspectTests, guardEnvironment } from './test-safety.mjs'
 import { captureQaFacts, afterGate } from './qa-assistant.mjs'
-import { observeNode, nodeFailures, nodeFailCount, checkEvidence, passedNames } from './evidence.mjs'
+import { observeNode, nodeFailures, nodeFailCount, checkEvidence, passedNames, observedPassedNames, observedFailureNames } from './evidence.mjs'
 import { observeMethods } from './method-evidence.mjs'
 import { nodeTargets } from './feedback.mjs'
 import { inspectDelivery, deliveryResult } from './delivery.mjs'
@@ -729,6 +729,18 @@ function pruneStaleMarker(root, st) {
   if (!fs.existsSync(st.markerPath) || process.env.TEST_GATE_GIT_CHECK === '0') return
   const head = headRevision(root)
   if (!head) return
+  // Fast path: worktree is completely clean (e.g. user ran git checkout / git restore), so any marker is stale.
+  try {
+    const cleanChk = spawnSync('git', ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--', '.'], {
+      cwd: root, encoding: 'utf8', windowsHide: true, timeout: 5000,
+    })
+    if (cleanChk.status === 0 && cleanChk.stdout === '') {
+      try { fs.unlinkSync(st.markerPath) } catch {}
+      try { fs.unlinkSync(st.markerHeadPath) } catch {}
+      log(st, '工作区已恢复干净，清理脏标记')
+      return
+    }
+  } catch {}
   let stale = false
   try {
     if (fs.existsSync(st.markerHeadPath)) {
@@ -754,11 +766,32 @@ function pruneStaleMarker(root, st) {
   }
 }
 
+function isNonTriggerDoc(file) {
+  return /^(?:README(?:\.[\w-]+)?|CHANGELOG(?:\.[\w-]+)?|LICENSE(?:\.\w+)?|docs\/)/i.test(file)
+}
+
 function dirtyPaths(root, st, context) {
   pruneStaleMarker(root, st)
   let marked = []
   try { marked = fs.readFileSync(st.markerPath, 'utf8').split('\n').filter(Boolean) } catch {}
-  return [...new Set([...marked, ...gitChanges(root, context)])]
+  const merged = [...new Set([...marked, ...gitChanges(root, context)])]
+  // Also catch non-CODE_EXT config edits (tsconfig.json, root *.yaml, .env etc.) that are not pure docs.
+  if (process.env.TEST_GATE_GIT_CHECK !== '0' && fs.existsSync(path.join(root, '.git'))) {
+    try {
+      const r = spawnSync('git', ['status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all', '--', '.'],
+        { cwd: root, encoding: 'utf8', timeout: 5000, windowsHide: true })
+      if (r.status === 0 && r.stdout) {
+        const prefRes = spawnSync('git', ['rev-parse', '--show-prefix'], { cwd: root, encoding: 'utf8', timeout: 3000, windowsHide: true })
+        const prefix = prefRes.status === 0 ? (prefRes.stdout || '').replace(/\r?\n$/, '') : ''
+        for (const row of r.stdout.split('\0').filter(Boolean)) {
+          const f = row.slice(3)
+          const rel = (prefix && f.toLowerCase().startsWith(prefix.toLowerCase())) ? f.slice(prefix.length) : f
+          if (rel && !isNonTriggerDoc(rel)) merged.push(rel)
+        }
+      }
+    } catch {}
+  }
+  return [...new Set(merged)]
 }
 
 function expectedTests(root, files, runner) {
@@ -1087,7 +1120,10 @@ function evaluateGate(projectRoot, context) {
     const targets = context.check?.files ? [...new Set([...expected,...context.check.files])] : expected
     const { evidence: observed, issue } = checkEvidence(projectRoot, plan.runner, result, out, selection?.targets || targets)
     evidence = observed
-    const names = [...new Set((plan.parse?.(out) || []).map(x => x.name))]
+    const caseEvents = plan.runner === 'node-test' ? result.caseEvents : undefined
+    const names = (caseEvents && caseEvents.length)
+      ? observedFailureNames(plan.runner, out, caseEvents, result.status)
+      : [...new Set((plan.parse?.(out) || []).map(x => x.name))]
     const failedCount = plan.failCount?.(out) ?? null
     const parseIncomplete = failedCount !== null && failedCount > names.length
     const toolError = failure || result.signal || result.status === null ||
@@ -1106,7 +1142,7 @@ function evaluateGate(projectRoot, context) {
       problem, evidence: observed, failing: names,
       targets: selection && ['pytest', 'gotest', 'node-test'].includes(plan.runner)
         ? (selection.targets || selection.args.slice(plan.runner === 'gotest' ? 1 : plan.test.args.length)) : undefined })
-    return { result, out, names, failedCount, parseIncomplete, problem, message: failure?.message }
+    return { result, out, names, passed: [...observedPassedNames(plan.runner, out, caseEvents)], failedCount, parseIncomplete, problem, message: failure?.message }
   }
   const unknown = (run, reason = run.problem) => {
     const missing = evidence.missing || []
@@ -1194,7 +1230,7 @@ function evaluateGate(projectRoot, context) {
   if (context.prepare) {
     if (t.status !== 0 && (!names.length || parseIncomplete)) return unknown(run, 'unparsable')
     if (cleanRevision(projectRoot, st) !== context.commit) return unknown(run, 'workspace-changed')
-    const cases = [...new Set([...passedNames(plan.runner, out), ...names])]
+    const cases = [...new Set([...run.passed, ...names])]
     if (!evidence.total || cases.length !== evidence.total - evidence.skipped) return unknown(run, 'incomplete-case-evidence')
     const prior = loadBaseline(st)
     if (names.length && (strict || fs.existsSync(st.everGreenPath) || (prior && names.some(n => !prior.failing?.includes(n))))) {
@@ -1203,7 +1239,7 @@ function evaluateGate(projectRoot, context) {
     try {
       publishProtection(projectRoot, { commit: context.commit, runner: plan.runner, requirement: context.requirement || '',
         cases, failing: names, total: evidence.total, skipped: evidence.skipped,
-        assertions:baselineAssertions(projectRoot,passedNames(plan.runner,out)) })
+        assertions:baselineAssertions(projectRoot,run.passed) })
       context.protection = protectionFor(projectRoot)
     } catch (error) { return R('unevaluated', 'prepare-conflict', { messages: [error.message] }) }
     return R('pass', names.length ? 'prepared-failures' : 'green', { runner: plan.runner, failing: names,
@@ -1211,7 +1247,7 @@ function evaluateGate(projectRoot, context) {
   }
   if (protection && t.status===0 && !selection) {
     try {
-      const conflicts=unresolved(projectRoot,protection,new Set(passedNames(plan.runner,out)),context.deadline)
+      const conflicts=unresolved(projectRoot,protection,new Set(run.passed),context.deadline)
       if (conflicts.length) return R('block','expectation-conflict',{runner:plan.runner,testResult:'passed',
         messages:['已知业务样例仍有冲突，未认可当前测试预期。'],nextAction:{action:'review-expectation',tests:conflicts}})
     } catch {return R('unevaluated','expectation-unavailable',{messages:['无法核对历史预期冲突。']})}
@@ -1224,7 +1260,7 @@ function evaluateGate(projectRoot, context) {
   }
   function coverageProblem(attempted) {
     if (!protection && !bootstrap) return null
-    const passed = passedNames(plan.runner, attempted.out)
+    const passed = new Set(attempted.passed || [...passedNames(plan.runner, attempted.out)])
     const seen = new Set([...passed, ...attempted.names])
     const selectedFiles = selection && new Set(selection.targets || selection.args.slice(plan.test.args.length))
     const all = bootstrap ? [] : [...new Set([...protection.cases, ...inherited])]
@@ -1274,7 +1310,7 @@ function evaluateGate(projectRoot, context) {
   }
   if (context.delivery && !context.adaptiveFallback && t.status === 0) {
     const check = context.check
-    const issue = deliveryResult(projectRoot, check, passedNames(plan.runner,out), evidence,t.methodEvidence)
+    const issue = deliveryResult(projectRoot, check, new Set(run.passed || [...passedNames(plan.runner,out)]), evidence,t.methodEvidence)
     const info = context.schedule.delivery
     if (issue) {
       Object.assign(info,{status:'escalated',reason:issue})
@@ -1288,10 +1324,10 @@ function evaluateGate(projectRoot, context) {
     info.called = t.methodEvidence.methods.filter(m=>m.calls>0).map(m=>m.id)
   }
   if (protection && !selection && !ci && !context.taskId && !parseIncomplete && (t.status === 0 || names.length)) {
-    recordRecoveries(projectRoot, protection, passedNames(plan.runner, out))
+    recordRecoveries(projectRoot, protection, new Set(run.passed || [...passedNames(plan.runner, out)]))
   }
   if (strict) {
-    const taskEvidence = context.taskId || context.delivery || (ci && (context.replayFile || context.methods?.length)) ? { passed: [...passedNames(plan.runner, out)], methodEvidence: t.methodEvidence } : {}
+    const taskEvidence = context.taskId || context.delivery || (ci && (context.replayFile || context.methods?.length)) ? { passed: run.passed || [...passedNames(plan.runner, out)], methodEvidence: t.methodEvidence } : {}
     if (ci && context.replayFile && plan.runner === 'node-test') {
       const file = path.resolve(projectRoot, context.replayFile)
       taskEvidence.replayCases = (t.caseEvents || []).filter(e => e.file && path.resolve(projectRoot, e.file) === file && e.nesting === 0)
@@ -1410,7 +1446,7 @@ function evaluateGate(projectRoot, context) {
     // 重跑仍红时不能从失败名消失推断恢复，更不能遗漏第二轮新出现的失败。
     if (realFresh.length) return R('block', 'new-failures', { runner: plan.runner, failing: still,
       fresh: realFresh, tail: redactDiagnostic(second.out).slice(-3000), messages: ['重跑出现基线外失败：' + realFresh.join(', ')] })
-    const passed = passedNames(plan.runner, second.out)
+    const passed = new Set(second.passed || [...passedNames(plan.runner, second.out)])
     if (!fresh.every(name => passed.has(name))) return unknown(second, 'rerun-inconclusive')
     const freshQ = loadQuarantine(st)
     const recovered = fresh
@@ -1472,6 +1508,12 @@ export function status(projectRoot) {
 export function reset(projectRoot) {
   const st = stateFor(projectRoot)
   const removed = []
+  // Bump generation epoch so an in-flight auto-baseline started before reset cannot publish its old result.
+  try {
+    const epochFile = path.join(projectDir(projectRoot), 'baseline-epoch')
+    fs.mkdirSync(path.dirname(epochFile), { recursive: true, mode: 0o700 })
+    fs.writeFileSync(epochFile, String(Date.now()) + '-' + crypto.randomUUID().slice(0, 8), { mode: 0o600 })
+  } catch {}
   if (resetProtection(projectRoot)) removed.push('protection')
   for (const [f, name] of [[st.baselinePath, 'baseline'], [st.everGreenPath, 'ever-green'], [st.markerPath, 'marker'], [st.markerHeadPath, 'marker-head'], [st.quarantinePath, 'quarantine'], [st.lastRunPath, 'last-run'], [path.join(projectDir(projectRoot), 'auto-baseline.json'), 'auto-baseline']]) {
     try { fs.unlinkSync(f); removed.push(name) } catch {}

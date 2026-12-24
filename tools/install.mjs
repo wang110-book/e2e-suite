@@ -47,17 +47,33 @@ const FAMILY_SKILLS = [
 // 门禁自带技能（住在插件缓存里，不在 ~/.zcode/skills）
 const GATE_SKILLS = ['gate-guide', 'gate-preflight', 'tdd-loop'];
 
-function copyTree(src, dst) {
+function pruneOrphans(src, dst) {
+  if (!fs.existsSync(dst)) return 0;
+  let n = 0;
+  for (const e of fs.readdirSync(dst, { withFileTypes: true })) {
+    const s = path.join(src, e.name), d = path.join(dst, e.name);
+    if (!fs.existsSync(s)) {
+      if (!DRY) fs.rmSync(d, { recursive: true, force: true });
+      n++;
+    } else if (e.isDirectory() && fs.statSync(s).isDirectory()) {
+      n += pruneOrphans(s, d);
+    }
+  }
+  return n;
+}
+
+function copyTree(src, dst, opts = {}) {
   let n = 0;
   if (!DRY) fs.mkdirSync(dst, { recursive: true });
   for (const e of fs.readdirSync(src, { withFileTypes: true })) {
     const s = path.join(src, e.name), d = path.join(dst, e.name);
-    if (e.isDirectory()) n += copyTree(s, d);
+    if (e.isDirectory()) n += copyTree(s, d, opts);
     else {
       const need = !fs.existsSync(d) || fs.readFileSync(s).compare(fs.readFileSync(d)) !== 0;
       if (need) { if (!DRY) fs.copyFileSync(s, d); n++; }
     }
   }
+  if (opts.prune) n += pruneOrphans(src, dst);
   return n;
 }
 
@@ -126,7 +142,7 @@ if (DEPLOY_ZCODE) {
     for (const sub of ['assets', 'lib', 'hooks', 'mcp', 'skills', 'catalog', '.codex-plugin']) {
       const src = path.join(PKG, sub);
       if (!fs.existsSync(src)) continue;
-      const n = copyTree(src, path.join(inst.dir, sub));
+      const n = copyTree(src, path.join(inst.dir, sub), { prune: sub === 'lib' || sub === 'mcp' });
       if (n) { console.log(`INSTALL  ${path.relative(ZCODE, path.join(inst.dir, sub))}（${n}）`); changed += n; }
     }
     const prunedZcode = pruneObsoleteDirs(path.join(PKG, 'skills'), path.join(inst.dir, 'skills'));
@@ -152,7 +168,7 @@ if (DEPLOY_AG) {
     for (const sub of ['assets', 'lib', 'mcp', 'skills', 'catalog']) {
       const src = path.join(PKG, sub);
       if (!fs.existsSync(src)) continue;
-      const n = copyTree(src, path.join(AG_DIR, sub));
+      const n = copyTree(src, path.join(AG_DIR, sub), { prune: sub === 'lib' || sub === 'mcp' });
       if (n) { console.log(`INSTALL  antigravity:${sub}（${n}）`); agChanged += n; }
     }
     const pruned = pruneObsoleteDirs(path.join(PKG, 'skills'), path.join(AG_DIR, 'skills'));

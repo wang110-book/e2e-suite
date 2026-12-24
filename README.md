@@ -173,7 +173,7 @@ zcode plugins update e2e-suite@e2e-suite   # 先刷新市场再拉新版本
 | `test_gate_reset` | 清除修改前保护基线、观察基线、绿史、隔离区和脏标记，保留运行历史 | 仅在用户明确要求重置时 |
 | `family_skills` | **家族测试入口**：扫描契约块发现全部在册成员，返回清单（phase/inputs/outputs）+ 按 `before`/`after` 拓扑排出的执行计划（env→design→exec→assert→report，custom 按约束插入；成环会显式报告 conflicts） | 想知道"这个项目装了哪些家族成员、联动该按什么顺序跑"；拿到计划后用宿主 Skill 工具逐个加载执行 |
 
-拦截本身在 hooks（Stop 收工把关）——MCP 工具只能被模型主动调用，无强制力；两者配合：hook 管"别忘了跑"，MCP 管"随时可查可触发"。`family_skills` 只发现与排程，不加载技能——加载与计划确认是宿主/用户的职责（编排红线不变）。
+拦截本身在 hooks（Stop 收工把关）——MCP 工具只能被模型主动调用，无强制力；两者配合：hook 管"别忘了跑"，MCP 管"随时可查可触发"。`family_skills` 默认只发现与排程，不自动加载技能；传入 `skill` 参数可按需读取单个已开启技能的正文（供主模型核对契约与步骤），实际加载与计划确认仍是宿主/用户的职责（编排红线不变）。
 
 ### 三种判定结果
 

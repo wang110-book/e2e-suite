@@ -13,6 +13,22 @@ const COOLDOWN_MS = 10 * 60 * 1000
 const RUNNER_PATH = fileURLToPath(new URL('./auto-baseline-runner.mjs', import.meta.url))
 
 export const autoBaselineStatePath = root => path.join(projectDir(root), 'auto-baseline.json')
+const epochPath = root => path.join(projectDir(root), 'baseline-epoch')
+
+export function readBaselineEpoch(root) {
+  try { return fs.readFileSync(epochPath(root), 'utf8').trim() } catch { return '0' }
+}
+
+export function bumpBaselineEpoch(root) {
+  const next = String(Date.now()) + '-' + Math.random().toString(36).slice(2, 8)
+  try { fs.mkdirSync(projectDir(root), { recursive: true, mode: 0o700 }) } catch {}
+  try { fs.writeFileSync(epochPath(root), next, { encoding: 'utf8', mode: 0o600 }) } catch {}
+  return next
+}
+
+export function canPublishPreparedBaseline(root, startEpoch) {
+  return readBaselineEpoch(root) === startEpoch
+}
 
 function gitEnv() {
   const env = {
@@ -93,6 +109,7 @@ export function prepareBaselineFromHead(root, options = {}) {
   }
 
   status(root)
+  const startEpoch = readBaselineEpoch(root)
   const head = headRevision(root)
   if (!head) {
     return { decision: 'unevaluated', reason: 'clean-revision-required', messages: ['需要至少一次 Git 提交才能基于 HEAD 建立保护基线。'] }
@@ -179,6 +196,9 @@ export function prepareBaselineFromHead(root, options = {}) {
     const res = payload?.result
     const iso = payload?.protection
     if (res?.decision === 'pass' && iso && iso.commit === head && iso.runner === plan.runner && iso.total > 0) {
+      if (!canPublishPreparedBaseline(rootReal, startEpoch)) {
+        return { decision: 'unevaluated', reason: 'baseline-reset-during-prepare', messages: ['基线在采集期间已被重置，放弃写入旧基线。'] }
+      }
       const concurrent = protectionFor(rootReal)
       if (concurrent) {
         return { decision: 'unevaluated', reason: 'already-prepared', protection: concurrent, messages: ['已有保护基线，未覆盖。'] }

@@ -17,10 +17,9 @@ const UNSAFE_IO = new Set([
   'rmdir','rmdirSync','mkdir','mkdirSync','rename','renameSync','copyFile','copyFileSync',
   'cp','cpSync','truncate','truncateSync','link','linkSync','symlink','symlinkSync',
   'createReadStream','createWriteStream','chmod','chmodSync','chown','chownSync',
-  'utimes','utimesSync','stat','statSync','lstat','lstatSync',
+  'utimes','utimesSync',
   'read_text','read_bytes','write_text','write_bytes','replace','iterdir','glob','rglob',
   'rmtree','copy','copy2','copyfile','copytree','move','remove','removedirs','makedirs',
-  'listdir','scandir','walk',
 ])
 const JS_IO_SIGNALS = new Set([
   'fs','readFile','readFileSync','writeFile','writeFileSync','appendFile','appendFileSync',

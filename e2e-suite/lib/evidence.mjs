@@ -23,10 +23,14 @@ export function observeNode(execute, replay = false) {
   const start = Date.now()
   try {
     // L5 needs runner events with source locations. A loaded file and a bare name are insufficient.
-    const reporter = replay ? ' --test-reporter=spec --test-reporter-destination=stdout --test-reporter=' +
-      new URL('./case-reporter.mjs', import.meta.url).href + ' --test-reporter-destination=' + JSON.stringify((trace+'.cases').replaceAll('\\','/')) : ''
+    const stdoutReporter = replay ? 'spec' : 'tap'
+    const reporter = ` --test-reporter=${stdoutReporter} --test-reporter-destination=stdout` +
+      ' --test-reporter=' +
+      new URL('./case-reporter.mjs', import.meta.url).href + ' --test-reporter-destination=' + JSON.stringify((trace+'.cases').replaceAll('\\','/'))
     const result = execute({
       NODE_OPTIONS: (options + ' --require ' + JSON.stringify(probe) + reporter).trim(),
+      // Keep the inherited NODE_OPTIONS (which already includes git-write-guard via guardEnvironment) for
+      // grandchild processes, while node-evidence strips only its own probe/trace before spawning further work.
       E2E_GATE_NODE_OPTIONS: options,
       E2E_GATE_TRACE: trace,
     })
@@ -51,11 +55,9 @@ export function observeNode(execute, replay = false) {
         Object.assign(timing,{startupMs:first-start,workersMs:last-first,drainMs:end-last})
       }
     } catch { /* 退出事件未齐时只记录总耗时 */ }
-    if (replay) {
-      try {
-        result.caseEvents = fs.readFileSync(trace+'.cases','utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
-      } catch { result.caseEvents = [] }
-    }
+    try {
+      result.caseEvents = fs.readFileSync(trace+'.cases','utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
+    } catch { result.caseEvents = [] }
     return { ...result, files, timing }
   } finally {
     safeRmSync(dir)
@@ -77,6 +79,22 @@ export function nodeFailures(output) {
     names.push(m[1].replace(/\s+# (?:TODO|SKIP).*$/i, '').replace(/\s*\([\d.]+\s*(?:ms|s|m|h)\)$/i, '').trim())
   }
   return [...new Set(names)].map(name => ({ name }))
+}
+
+// Prefer structured case-reporter events (suites already excluded) so nested describe/it counts match TAP total.
+export function observedPassedNames(runner, output, caseEvents) {
+  if (runner === 'node-test' && Array.isArray(caseEvents) && caseEvents.length) {
+    return new Set(caseEvents.filter(e => e && e.outcome === 'passed').map(e => e.name))
+  }
+  return passedNames(runner, output)
+}
+
+export function observedFailureNames(runner, output, caseEvents, status) {
+  if (runner === 'node-test' && Array.isArray(caseEvents) && caseEvents.length) {
+    const names = caseEvents.filter(e => e && e.outcome === 'failing').map(e => e.name)
+    if (names.length || status === 0) return [...new Set(names)]
+  }
+  return nodeFailures(output)
 }
 
 export function passedNames(runner, output) {
@@ -153,7 +171,8 @@ export function checkEvidence(root, runner, result, output, expected) {
     if (result.status === 5 || /(?:^|\n)=+.*no tests ran in \d/i.test(out) || (!summaryLine && /^\s*no tests ran\b/im.test(out))) total = 0
     else if (summaryLine) {
       total = sum(summaryLine, /(\d+) (?:passed|failed|skipped|xfailed|xpassed|errors?)\b/g)
-      skipped = sum(summaryLine, /(\d+) skipped\b/g) || 0
+      // xfailed cases are expected failures, not verified passes; treat them like skipped for zero-verified detection.
+      skipped = (sum(summaryLine, /(\d+) skipped\b/g) || 0) + (sum(summaryLine, /(\d+) xfailed\b/g) || 0)
     }
     const seen = new Set(out.split(/\r?\n/).filter(l => l.includes('::')).map(l => l.split('::')[0].replaceAll('\\', '/')))
     missing = expected.filter(f => !seen.has(f))

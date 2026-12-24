@@ -109,6 +109,11 @@ export function startHttpServer(options = {}) {
 
   function isOriginAllowed(origin) {
     if (!origin) return true
+    // Without a bearer token, do not grant CORS access to local web pages (http://localhost:...) to prevent local CSRF.
+    if (!expectedDigest && /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(origin) &&
+        !(Array.isArray(options.allowedOrigins) && options.allowedOrigins.length)) {
+      return false
+    }
     return allowedOrigins.some(pattern => matchOriginPattern(origin, pattern))
   }
 

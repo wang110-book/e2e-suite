@@ -205,8 +205,10 @@ export function createMcpRuntime(options = {}) {
     } finally { picking = false }
   }
 
+  // Serialize worker tool runs per project root so two concurrent runs never race on baseline/state files.
+  const rootLocks = new Map()
   function runInToolWorker(payload, root, name) {
-    return new Promise((resolve, reject) => {
+    const runOne = () => new Promise((resolve, reject) => {
       const worker = new Worker(new URL('./tool-worker.mjs', import.meta.url), {
         workerData: payload,
         execArgv: [],
@@ -217,6 +219,7 @@ export function createMcpRuntime(options = {}) {
         if (settled) return
         settled = true
         activeWorkers.delete(worker)
+        try { worker.terminate() } catch {}
         fn(arg)
       }
       worker.once('message', msg => {
@@ -241,6 +244,13 @@ export function createMcpRuntime(options = {}) {
         if (!settled) finish(reject, Error(`后台工具执行进程异常退出（code ${code}）`))
       })
     })
+    const key = String(root || '')
+    const prev = rootLocks.get(key) || Promise.resolve()
+    const next = prev.catch(() => {}).then(runOne)
+    rootLocks.set(key, next)
+    const release = () => { if (rootLocks.get(key) === next) rootLocks.delete(key) }
+    next.then(release, release)
+    return next
   }
 
   function cleanup() {
@@ -294,7 +304,19 @@ export function createMcpRuntime(options = {}) {
     return null
   }
 
+  function isToolVisibleInCatalog(toolName, checkRoot) {
+    if (env.E2E_SUITE_TOOLSET === 'daily') return catalog.some(t => t.name === toolName)
+    // projectAppTools (project_reset / modules_manage / qa_assist) are exposed only when the host supports MCP Apps UI.
+    if (projectAppTools.some(t => t.name === toolName)) return canUseAppUi()
+    // Pack-disabled tools are rejected below with their specific error message; here only enforce catalog visibility.
+    return catalog.some(t => t.name === toolName)
+  }
+
   function callTool(name, args) {
+    const checkRoot = projects.resolveProject(args)?.root || activeRootForPacks()
+    if (!isToolVisibleInCatalog(name, checkRoot)) {
+      throw Error(`工具 ${name} 未在当前目录或宿主中启用`)
+    }
     if (name === 'project_reset' && !canUseAppUi()) {
       throw Error('仅在支持控制面板的本地桌面端可用；命令行请使用 test_gate_reset')
     }
@@ -448,9 +470,9 @@ export function createMcpRuntime(options = {}) {
         const checkRoot = activeRootForPacks()
         const chatgpt = isChatGptClient()
         const visibleCatalog = catalog
-          .filter(t => isToolEnabled(checkRoot, t.name))
+          .filter(t => isToolVisibleInCatalog(t.name, checkRoot) && isToolEnabled(checkRoot, t.name))
           .map(t => chatgpt ? decorateToolForChatGpt(t, false) : t)
-        const appTools = canUseAppUi()
+        const appTools = canUseAppUi() && env.E2E_SUITE_TOOLSET !== 'daily'
           ? projectAppTools.map(t => chatgpt ? decorateToolForChatGpt(t, true) : t)
           : []
         if (canListRecent()) {
