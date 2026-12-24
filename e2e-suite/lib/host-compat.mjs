@@ -36,7 +36,9 @@ export function detectHost(env = process.env, opts = {}) {
   const sessionIsolation = Boolean(opts.session || env.E2E_SUITE_SESSION_ID)
   const surfaces = {
     mcpTools: surface === 'mcp-stdio' || surface === 'mcp-http',
-    mcpAppsUi: (environment === 'local-desktop' && (host === 'zcode-desktop' || !!opts.extensions?.['io.modelcontextprotocol/ui'] || !!opts.extensions?.['com.google.antigravity/ui'])) ||
+    mcpAppsUi: (environment === 'local-desktop' && host === 'zcode-desktop') ||
+      Boolean(opts.extensions?.['io.modelcontextprotocol/ui']) ||
+      Boolean(opts.extensions?.['com.google.antigravity/ui']) ||
       host === 'chatgpt-apps' || host === 'chatgpt' || Boolean(opts.chatgptMode),
     stopHook: host === 'zcode-desktop' || surface === 'hook' ||
       (host === 'antigravity' && env.E2E_SUITE_HOST?.trim() === 'antigravity' && hasAntigravityHook()),

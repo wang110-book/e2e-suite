@@ -191,9 +191,10 @@ test('F-12: HTTP 无 token 时拒绝来自 localhost 网页的跨域 Origin，�
   assert.equal(cli.status, 200)
 })
 
-test('F-14: package.json 的 test 脚本显式指定测试目录，不将库文件 test-safety.mjs 计为测试', () => {
+test('F-14: package.json 的 test 脚本显式收集 tests/ 下用例，不将库文件 test-safety.mjs 计为测试', () => {
   const pkg = JSON.parse(fs.readFileSync(path.resolve('package.json'), 'utf8'))
-  assert.match(pkg.scripts.test, /tests\//, `test 脚本应显式指向 tests/ 目录，当前为 ${pkg.scripts.test}`)
+  assert.match(pkg.scripts.test, /tests|run-tests/, `test 脚本应显式限定 tests/ 范围，当前为 ${pkg.scripts.test}`)
+  assert.doesNotMatch(pkg.scripts.test, /^node\s+--test\s*$/, '不得使用无边界的 node --test（会误收 lib/test-safety.mjs）')
 })
 
 test('F-08: reset 递增基线 epoch，旧一代自动基线采集结果不得在 reset 后复活', async t => {

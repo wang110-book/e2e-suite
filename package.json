@@ -4,7 +4,7 @@
   "private": true,
   "description": "e2e-suite plugin marketplace: contract-based e2e skill family + automated test gate.",
   "scripts": {
-    "test": "node --test tests/",
+    "test": "node tools/run-tests.mjs",
     "test:panel": "node tools/verify-panel.mjs",
     "test:pytest": "node --test tests/integration/pytest.mjs tests/integration/method-evidence-pytest.mjs",
     "mcp:chatgpt": "node e2e-suite/mcp/http-server.mjs"
