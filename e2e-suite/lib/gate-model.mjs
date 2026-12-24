@@ -497,8 +497,8 @@ export function configureGateModel(root, patch = {}) {
   // Validate global settings independently of the active project's overrides.
   const effective = scope === 'global' ? { ...DEFAULTS, ...next } : { ...DEFAULTS, ...globalCfg, ...next }
   if (effective.enabled) {
-    if (!effective.baseUrl) throw Error('启用独立门禁模型时必须填写 baseUrl')
-    if (!effective.model) throw Error('启用独立门禁模型时必须填写 model')
+    if (!effective.baseUrl) throw Error('启用分析模型时必须填写 baseUrl')
+    if (!effective.model) throw Error('启用分析模型时必须填写 model')
     if (effective.authMode === 'env' && !effective.apiKeyEnv) throw Error('authMode=env 时必须填写 apiKeyEnv')
   }
   writeJson(target.config, next)

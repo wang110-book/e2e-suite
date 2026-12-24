@@ -127,7 +127,7 @@ async function check(ag) {
     const chooserGm = loc('#globalSettings [data-section="model"]')
     await chooserGm.locator('input[placeholder="模型名"]').fill('chooser-global-model')
     await chooserGm.getByRole('button', { name: '保存到个人全局默认' }).click()
-    await ui.getByText(/已保存「个人全局默认」门禁模型配置/).waitFor()
+    await ui.getByText(/已保存「个人全局默认」分析模型配置/).waitFor()
     // Global pack toggle from chooser global settings also must not touch undefined current
     const chooserPacks = loc('#globalSettings [data-section="packs"]')
     await chooserPacks.locator('input[data-pack="l5Assets"]').click()
@@ -232,7 +232,7 @@ async function check(ag) {
       assert.equal(await gmGlobal.locator('#unlimitedCallsChk').isVisible(), true)
       await gmGlobal.locator('#unlimitedCallsChk').click()
       await gmGlobal.getByRole('button',{name:'保存到个人全局默认'}).click()
-      await loc('#message').getByText(/门禁模型配置/).waitFor()
+      await loc('#message').getByText(/分析模型配置/).waitFor()
       await gmGlobal.getByRole('button',{name:'测试连接'}).click()
       await gmGlobal.getByText(/模型连接成功/).waitFor()
       await click('#closeGlobalSettings')
@@ -416,9 +416,11 @@ async function check(ag) {
       assert.equal(await loc('#resetGateWrap').isVisible(),false)
       await loc('#baselineBox summary').click()
     }
-    // Check history master-detail + in-place review
+    // Check history master-detail + in-place review (detail must expand inline under the selected record row)
     await click('#recentRuns .record:first-child')
     await loc('#detail h2').first().waitFor()
+    await loc('#records .record-detail #detail h2').first().waitFor()
+    assert.equal(await loc('#records .record-detail').count(), 1)
     await screenshot(page,name+'-history')
     if (ag) {
       // Test in-place review preserving active filter & detail panel

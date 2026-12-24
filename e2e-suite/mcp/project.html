@@ -426,7 +426,14 @@
   /* History master-detail */
   .history-toolbar { margin-bottom:10px; gap:8px }
   #activeFilters { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:6px 0 10px }
-  .history-layout { display:flex; flex-direction:column; gap:16px }
+  .history-layout { display:block }
+  .history-detail { margin-top:12px }
+  .record-detail { margin:0 0 12px; padding:10px 12px 12px; border:1px solid var(--line); border-radius:10px; background:var(--soft) }
+  .record-detail > summary { cursor:pointer; font-weight:560; padding:2px 0 }
+  .record-detail[open] > summary { margin-bottom:8px }
+  .model-assist { margin:10px 0; padding:8px 10px; border:1px solid var(--line); border-radius:10px }
+  .model-assist > summary { cursor:pointer; font-weight:560 }
+  .model-assist p { margin:6px 0 }
   #detail { scroll-margin-top:48px }
   .detail-empty {
     padding:28px 16px; border:1px dashed var(--line-strong); border-radius:var(--radius);
@@ -571,9 +578,7 @@
     #overview { display:grid; grid-template-columns:1.42fr 1fr; gap:16px; align-items:start }
     #projectHead { margin-top:22px }
     #settings,#task,#assetsTab { max-width:920px; margin:16px auto }
-    .history-layout { display:grid; grid-template-columns:minmax(260px,0.92fr) minmax(0,1.25fr); gap:20px; align-items:start }
-    .history-detail { position:sticky; top:46px; max-height:calc(100vh - 64px); overflow-y:auto; padding-right:2px }
-    .back-list { display:none }
+    .history-layout { display:block }
     .kpi-grid { grid-template-columns:repeat(4,minmax(0,1fr)) }
     nav[role=tablist] { margin-bottom:0 }
     .tablist-wrap { margin-bottom:20px }
@@ -792,7 +797,7 @@
           <div id="records"></div>
           <div class="actions"><button type="button" id="more" hidden>加载更多</button></div>
         </div>
-        <div class="history-detail">
+        <div class="history-detail" id="detailHome" hidden>
           <div id="detail" tabindex="-1"></div>
         </div>
       </div>
@@ -955,7 +960,7 @@
 <script>
   const $ = id => document.getElementById(id)
   const requests = new Map()
-  const app = { appInfo: { name: 'e2e-suite', version: '1.4.2' } }
+  const app = { appInfo: { name: 'e2e-suite', version: '1.4.3' } }
   let sequence = 0, current, ready = false, busy = false, polling = false
   let hostCapabilities = {}, canToggleAuxPane = true
   let selectedTab = 'overview', selectedRunId = null, pollTimer = null, pollCount = 0
@@ -1331,7 +1336,7 @@
     if (hostCapabilities?.message) {
       return confirmAction({
         title: `确认${actionLabel}到 ${target}？`,
-        body: bodyOverride || `接收方：${target}（主对话窗口，非门禁「分析模型」）\n\n即将发送的内容：\n${preview}`,
+        body: bodyOverride || `接收方：${target}（主对话窗口，不是「分析模型」）\n\n即将发送的内容：\n${preview}`,
         confirmLabel: '确认发送',
       })
     }
@@ -1535,7 +1540,16 @@
   }
   function outcome(r) {
     if (r.decision === 'pass' && r.testResult === 'passed') return '测试通过'
+    if (r.decision === 'unevaluated' && r.scope === 'none' && (r.testResult === 'unknown' || r.testResult === 'not-run')) return '无法评估 · 未执行测试'
     return [decisions[r.decision], results[r.testResult]].filter(Boolean).join(' · ') || '等待结果'
+  }
+  function quotaText(gm) {
+    if (!gm) return ''
+    return gm.maxCallsPerDay === 0 || gm.remainingCallsToday >= 999999 ? '不限次数' : `今日剩 ${gm.remainingCallsToday} 次`
+  }
+  function usageLabel(gm) {
+    if (!gm) return ''
+    return gm.maxCallsPerDay === 0 ? `${gm.callsToday || 0} 次（不限次数）` : `${gm.callsToday || 0}/${gm.maxCallsPerDay}`
   }
   function runTone(r) {
     if (!r) return ''
@@ -2940,9 +2954,9 @@
         if (d.behavior && d.behavior !== d.summary) card.append(el('p','预期行为 · ' + d.behavior))
         const anaOut = el('div')
         if (current?.gateModel?.enabled) {
-          const ab = el('button', '用模型分析此缺陷')
+          const ab = el('button', '用分析模型分析此缺陷')
           ab.type = 'button'; ab.className = 'sm plain link'
-          ab.dataset.analysis = '用模型分析此缺陷'
+          ab.dataset.analysis = '用分析模型分析此缺陷'
           ab.disabled = current.gateModel.remainingCallsToday <= 0
           ab.onclick = () => runModelAnalysis({ defectId: d.id }, anaOut)
           card.append(ab)
@@ -3631,7 +3645,7 @@
       return notify('请先保存或放弃当前生效的模型设置草稿。', true)
     }
     const cfg = current.gateModel
-    if (!cfg?.enabled || cfg.remainingCallsToday <= 0) return notify('请检查模型开关和今日剩余次数。',true)
+    if (!cfg?.enabled || cfg.remainingCallsToday <= 0) return notify('请检查「分析模型」开关和今日剩余次数。',true)
     let origin = ''
     try { origin = new URL(cfg.baseUrl).origin }
     catch { return notify('模型 Base URL 无效，请先在设置中检查并保存。', true) }
@@ -3645,7 +3659,7 @@
       const box = el('div')
       if (res.ok) {
         box.className = 'analysis-box'
-        box.append(el('strong', `模型分析 · ${formatDuration(res.latencyMs ?? 0)}`))
+        box.append(el('strong', `分析模型结果 · ${formatDuration(res.latencyMs ?? 0)}`))
         box.append(el('pre', res.analysis || res.text || ''))
       } else {
         box.className = 'banner banner-warn'
@@ -3660,7 +3674,7 @@
       }
       for (const button of document.querySelectorAll('[data-analysis]')) {
         button.disabled = gm.remainingCallsToday <= 0
-        button.textContent = button.dataset.analysis + '（剩 ' + gm.remainingCallsToday + ' 次）'
+        button.textContent = button.dataset.analysis + '（' + quotaText(gm) + '）'
       }
     })
   }
@@ -3684,11 +3698,10 @@
         }
       }
     }
-    const unlimited = cfg.maxCallsPerDay === 0
     sum.textContent = !packEnabled
       ? '分析模型 · 模块已关闭'
       : cfg.enabled
-        ? unlimited ? '分析模型 · 已启用（不限次数）' : `分析模型 · 已启用（今日剩 ${cfg.remainingCallsToday} 次）`
+        ? `分析模型 · 已启用（${quotaText(cfg)}）`
         : '分析模型 · 未启用'
 
     const providerHints = {
@@ -3839,7 +3852,7 @@
     clearKeyBtn.onclick = async () => {
       const ok = await confirmAction({
         title: `清除${scopeLabel}的 API Key？`,
-        body: `将从本机移除「${scopeLabel}」保存的门禁模型密钥。`,
+        body: `将从本机移除「${scopeLabel}」保存的分析模型密钥。`,
         confirmLabel: '确认清除', danger: true,
       })
       if (!ok) return
@@ -4017,7 +4030,7 @@
       : cfg.apiKeySource.startsWith('env:') ? '环境变量 ' + cfg.apiKeySource.slice(4)
       : cfg.apiKeySource
 
-    const usageStat = stat('当前生效 / 今日调用', `${cfg.enabled ? '已启用' : '未启用'} · ${cfg.callsToday}/${cfg.maxCallsPerDay}`)
+    const usageStat = stat('当前生效 / 今日调用', `${cfg.enabled ? '已启用' : '未启用'} · ${usageLabel(cfg)}`)
     const helperRow = el('div'); helperRow.className = 'model-helper-row'
     const helperLeft = el('small', gateModelDrafts[otherScope] ? `「${otherScopeLabel}」尚有未保存草稿，切回后可继续保存或放弃` : '')
     helperLeft.className = 'dirty-note'
@@ -4119,7 +4132,7 @@
       gateModelDrafts[renderedScope] = null
       lastModelTestResult = null
       applyModelResult(nextCfg)
-      notify(`已保存「${scopeLabel}」门禁模型配置`, 'ok')
+      notify(`已保存「${scopeLabel}」分析模型配置`, 'ok')
     })
 
     const buildTestDraft = () => {
@@ -4215,9 +4228,9 @@
           cfg.maxCallsPerDay = freshCfg.maxCallsPerDay
           cfg.enabled = freshCfg.enabled
           sum.textContent = freshCfg.enabled
-            ? `分析模型 · 已启用（今日剩 ${freshCfg.remainingCallsToday} 次）`
+            ? `分析模型 · 已启用（${quotaText(freshCfg)}）`
             : '分析模型 · 未启用'
-          usageStat.lastChild.textContent = `${freshCfg.enabled ? '已启用' : '未启用'} · ${freshCfg.callsToday}/${freshCfg.maxCallsPerDay}`
+          usageStat.lastChild.textContent = `${freshCfg.enabled ? '已启用' : '未启用'} · ${usageLabel(freshCfg)}`
           renderTestResultBox()
         }
         notify(msg, res.ok ? 'ok' : true)
@@ -4312,9 +4325,9 @@
     }
     const panel = $('detail')
     panel.replaceChildren()
-    const backBtn = el('button', '← 返回记录列表')
+    const backBtn = el('button', '收起详情')
     backBtn.type = 'button'; backBtn.className = 'plain link sm back-list'
-    backBtn.onclick = () => $('records').scrollIntoView({ block: 'start' })
+    backBtn.onclick = () => collapseRunDetail()
     panel.append(backBtn)
 
     const head = el('div'); head.className = 'row'
@@ -4501,17 +4514,23 @@
       panel.append(review)
     }
 
-    // Optional gate model analysis
+    // Optional analysis-model assist: clearly explain what it does and that it is read-only advice.
     if (current?.gateModel?.enabled) {
       const mOut = el('div')
+      const assist = el('details'); assist.className = 'model-assist'
+      assist.append(el('summary', '分析模型辅助解读（可选）'))
+      const mHint = el('p', '把本次运行的判定、失败用例和错误尾部发送给你在「全局设置 → 分析模型」里配置的模型，生成排查建议；结果仅供参考，不会修改门禁判定、保护基线或复核结论。')
+      mHint.className = 'muted'
+      assist.append(mHint)
       const mWrap = el('div'); mWrap.className = 'actions row start'
-      const mBtn = el('button', `用门禁模型分析此次运行（剩 ${current.gateModel.remainingCallsToday} 次）`)
+      const mBtn = el('button', `让分析模型解读此次运行（${quotaText(current.gateModel)}）`)
       mBtn.type = 'button'
-      mBtn.dataset.analysis = '用门禁模型分析此次运行'
+      mBtn.dataset.analysis = '让分析模型解读此次运行'
       mBtn.disabled = current.gateModel.remainingCallsToday <= 0
       mBtn.onclick = () => runModelAnalysis({ runId: run.id }, mOut)
       mWrap.append(mBtn)
-      panel.append(mWrap, mOut)
+      assist.append(mWrap, mOut)
+      panel.append(assist)
     }
 
     // Collapsible diagnostic details
@@ -4552,13 +4571,51 @@
       for (const file of run.changedFiles) files.append(fileLink(file))
       panel.append(files)
     }
+    mountDetailUnderRecord(run.id)
+  }
+
+  function mountDetailUnderRecord(runId) {
+    const panel = $('detail'), home = $('detailHome')
+    if (!panel || !home) return
+    const record = [...$('records').querySelectorAll('.record')].find(b => b.dataset.runId === runId)
+    if (!record) {
+      home.hidden = false
+      home.append(panel)
+      return
+    }
+    home.hidden = true
+    for (const old of $('records').querySelectorAll('.record-detail')) {
+      if (old.contains(panel)) home.append(panel)
+      old.remove()
+    }
+    const wrap = document.createElement('details')
+    wrap.className = 'record-detail'
+    wrap.open = true
+    wrap.dataset.forRun = runId
+    wrap.append(el('summary', '运行详情与复核'), panel)
+    record.insertAdjacentElement('afterend', wrap)
+  }
+
+  function collapseRunDetail() {
+    selectedRunId = null
+    for (const b of $('records').querySelectorAll('.record')) b.removeAttribute('aria-current')
+    const panel = $('detail'), home = $('detailHome')
+    for (const old of $('records').querySelectorAll('.record-detail')) old.remove()
+    if (panel && home) {
+      const empty = el('div', '选择一条运行记录，查看证据并提交复核。')
+      empty.className = 'detail-empty'
+      panel.replaceChildren(empty)
+      home.append(panel)
+      home.hidden = true
+    }
   }
 
   function openRunDetail(runId) {
     return perform(async () => {
       const run = await bound('run_detail', { id: runId })
       renderRunDetail(run)
-      if (window.innerWidth < 740) $('detail').scrollIntoView({ block: 'start', behavior: 'smooth' })
+      const wrap = $('records').querySelector('.record-detail')
+      if (wrap) wrap.scrollIntoView({ block: 'nearest' })
       notify('')
     }).then(() => { if (selectedRunId === runId) $('detail').focus({preventScroll:true}) })
   }
@@ -4583,13 +4640,17 @@
   }
 
   function records(page, append = false) {
+    const panel = $('detail'), home = $('detailHome')
     if (!append) {
+      if (home && panel) home.append(panel)
+      for (const old of $('records').querySelectorAll('.record-detail')) old.remove()
       $('records').replaceChildren()
       if (!selectedRunId || !page.items.some(r => r.id === selectedRunId)) {
         selectedRunId = null
         const empty = el('div', '选择一条运行记录，查看证据并提交复核。')
         empty.className = 'detail-empty'
         $('detail').replaceChildren(empty)
+        if (home) home.hidden = true
       }
     }
     for (const r of page.items) {
@@ -4598,6 +4659,7 @@
       $('records').append(item)
     }
     if (!$('records').children.length) $('records').append(el('p', '没有匹配的运行记录'))
+    if (!append && selectedRunId && $('detail').querySelector('h2')) mountDetailUnderRecord(selectedRunId)
     next = page.next
     $('more').hidden = next == null
   }

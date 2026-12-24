@@ -582,7 +582,7 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
     catch (e) { warnings.push('L5 资产读取失败：' + e.message) }
     let gateModel = null
     try { gateModel = gateModelConfig(root) }
-    catch (e) { warnings.push('门禁模型配置读取失败：' + e.message) }
+    catch (e) { warnings.push('分析模型配置读取失败：' + e.message) }
     if (runs.unreadable) warnings.push('部分历史记录无法读取。')
     const reasonCounts = new Map()
     for (const r of window.items) {
