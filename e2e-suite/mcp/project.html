@@ -615,12 +615,16 @@
   @media(prefers-reduced-motion:reduce) {
     *,*::before,*::after { animation-duration:.01ms!important; transition-duration:.01ms!important }
   }
+  #updateBody { min-width:min(520px,80vw); display:flex; flex-direction:column; gap:8px }
+  #updateBody ul { margin:4px 0; padding-left:18px; max-height:170px; overflow:auto; font-size:12px }
+  #updateBody pre { white-space:pre-wrap; margin:0; max-height:150px; overflow:auto; font-size:12px; padding:8px; border-radius:8px; background:rgba(127,127,127,.12) }
 </style>
 <main>
   <header class="row">
     <strong class="inline" id="brand"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 12 5 5L18 6M12 16l2 2 7-8"/></svg>e2e-suite<span>测试门禁</span></strong>
     <div class="inline">
       <small id="hostName"></small>
+      <button type="button" class="sm" id="checkUpdate" title="检查插件更新（仅增量同步变化的文件）">检查更新</button>
       <button type="button" class="sm" id="openGlobalSettings" title="配置所有项目共用的默认规则和分析模型">全局设置</button>
       <button type="button" class="plain" id="refresh" title="刷新" aria-label="刷新" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-2 8M20 4v6h-6"/></svg></button>
     </div>
@@ -936,6 +940,15 @@
     <button type="button" id="driftUpdateGoal">确认是预期的新需求，更新设计目标</button>
     <button type="button" id="driftCopyMain">复制核实内容（自己粘贴发送）</button>
     <button type="button" id="driftSendMain" class="primary">直接发到当前对话核实</button>
+  </form>
+</dialog>
+
+<dialog id="updateDialog" aria-labelledby="updateTitle">
+  <h1 id="updateTitle">检查更新</h1>
+  <div id="updateBody"></div>
+  <form method="dialog">
+    <button type="button" id="updateLater">稍后</button>
+    <button type="button" id="updateApply" class="primary" hidden>立即更新</button>
   </form>
 </dialog>
 
@@ -5217,6 +5230,93 @@
     loadRecords(0)
   }
   $('openGlobalSettings').onclick = () => openGlobalSettingsView()
+  function renderUpdateDialog(res, binding) {
+    const dlg = $('updateDialog'), body = $('updateBody'), applyBtn = $('updateApply')
+    if (!dlg || !body || !applyBtn) return
+    body.replaceChildren()
+    $('updateTitle').textContent = res.hasUpdate ? `发现新版本 v${res.latestVersion}` : '检查更新'
+    if (res.updatable === false) {
+      body.append(el('p', `当前版本 v${res.currentVersion}。当前从源码仓库运行，不支持面板自更新，请使用 git pull 更新。`))
+      applyBtn.hidden = true
+    } else if (!res.hasUpdate) {
+      body.append(el('p', `当前已是最新版本 v${res.currentVersion}。`))
+      applyBtn.hidden = true
+    } else {
+      const d = res.diff || { added: [], updated: [], deleted: [], keptLocal: [] }
+      body.append(el('p', `当前版本 v${res.currentVersion} → 最新版本 v${res.latestVersion}`))
+      if (res.notes) { const pre = el('pre'); pre.textContent = res.notes; body.append(pre) }
+      const totalChanges = d.added.length + d.updated.length + d.deleted.length
+      body.append(el('p', `增量变更：新增 ${d.added.length} · 更新 ${d.updated.length} · 删除 ${d.deleted.length}` + (d.keptLocal?.length ? ` · 保留本地修改 ${d.keptLocal.length}` : '')))
+      if (totalChanges || d.keptLocal?.length) {
+        const details = el('details')
+        details.append(el('summary', `查看变更文件（${totalChanges + (d.keptLocal?.length || 0)}）`))
+        const ul = el('ul')
+        for (const x of d.added) ul.append(el('li', '+ ' + x.path))
+        for (const x of d.updated) ul.append(el('li', '~ ' + x.path))
+        for (const x of d.deleted) ul.append(el('li', '- ' + x.path))
+        for (const x of (d.keptLocal || [])) ul.append(el('li', '! ' + x.path + '（本地已修改，保留不删）'))
+        details.append(ul)
+        body.append(details)
+      }
+      const hint = el('p', '更新只写入变化的托管文件并删除旧版本托管文件，不会触碰你的自定义文件。更新完成后需要重启宿主使后端代码生效（重新打开面板即刷新界面）。')
+      hint.className = 'muted'
+      body.append(hint)
+      applyBtn.hidden = false
+      applyBtn.disabled = false
+      applyBtn.textContent = '立即更新'
+      applyBtn.onclick = async () => {
+        if (busy) return
+        applyBtn.disabled = true
+        applyBtn.textContent = '正在增量更新…'
+        try {
+          await perform(async () => {
+            const result = await tool('modules_manage', { binding, action: 'apply_update', tag: res.latestTag })
+            if (!result || result.ok === false) {
+              notify('更新失败：' + (result?.error || result?.reason || '未知错误') + (result?.rolledBack ? '（已自动回滚，原文件保持不变）' : ''), true)
+              applyBtn.disabled = false
+              applyBtn.textContent = '重试更新'
+              return
+            }
+            body.replaceChildren()
+            $('updateTitle').textContent = result.applied ? `已更新到 v${result.version}` : '已是最新版本'
+            body.append(el('p', result.applied
+              ? `已增量更新：新增 ${result.added} · 更新 ${result.updated} · 删除 ${result.deleted}` + (result.keptLocal ? ` · 保留本地修改 ${result.keptLocal}` : '') + '。请重启宿主使新代码生效。'
+              : '当前文件已是最新，无需更新。'))
+            applyBtn.hidden = true
+            notify(result.applied ? `插件已更新到 v${result.version}，重启宿主后生效` : '当前已是最新版本', 'ok')
+          })
+        } finally {
+          if (!applyBtn.hidden) { applyBtn.disabled = false; applyBtn.textContent = '立即更新' }
+        }
+      }
+    }
+    if (typeof dlg.showModal === 'function') { if (!dlg.open) dlg.showModal() } else dlg.open = true
+  }
+  async function checkPluginUpdate() {
+    if (busy) return
+    const btn = $('checkUpdate')
+    if (btn) btn.disabled = true
+    try {
+      await perform(async () => {
+        let ctx
+        try { ctx = await getGlobalContext() } catch (e) { notify('无法读取项目上下文：' + e.message, true); return }
+        if (!ctx.binding) { notify('请先添加或选择一个项目后再检查更新', true); return }
+        const res = await tool('modules_manage', { binding: ctx.binding, action: 'check_update' })
+        if (!res || res.ok === false) {
+          const reason = res?.reason === 'manifest-missing' ? '最新发布未提供更新清单'
+            : res?.reason === 'network-error' ? '无法连接更新服务器'
+            : (res?.reason || '未知错误')
+          notify('检查更新失败：' + reason, true)
+          return
+        }
+        renderUpdateDialog(res, ctx.binding)
+      })
+    } finally {
+      if (btn) btn.disabled = false
+    }
+  }
+  $('checkUpdate').onclick = () => checkPluginUpdate()
+  $('updateLater').onclick = () => $('updateDialog').close()
   $('jumpPolicyGlobal').onclick = () => openGlobalSettingsView('policy')
   $('settings').addEventListener('click', e => {
     const sum = e.target.closest('summary')

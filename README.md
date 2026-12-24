@@ -140,7 +140,9 @@ npm test
 git add -A && git commit -m "..." && git push
 ```
 
-`bump.mjs --check` 会校验所有版本号，已接入回归测试用例，漏改会被门禁拦下。
+`bump.mjs --check` 会校验所有版本号，已接入回归测试用例，漏改会被门禁拦下。发版时 `bump.mjs` 会自动调用 `tools/update-manifest.mjs` 刷新根目录 `update-manifest.json`（面板增量更新清单），CI 会校验清单与当前插件文件一致。
+
+面板顶栏提供「检查更新」：按最新发布 tag 读取 `update-manifest.json`，只增量同步变化的托管文件（新增/更新/删除）并自动备份回滚，不触碰用户自定义文件；更新完成后需重启宿主使后端代码生效。
 
 客户端更新（三步，缺一不可）：
 

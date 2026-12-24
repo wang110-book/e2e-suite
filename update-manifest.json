@@ -1,0 +1,421 @@
+{
+  "schemaVersion": 1,
+  "version": "1.4.0",
+  "tag": "v1.4.0",
+  "generatedAt": "2026-12-24T12:30:21.410Z",
+  "notes": "- 严格或 L5 自主收工时拦截零执行、缺少执行汇总和测试入口变更，包含托管任务。默认模式显式告警。Node 和 pytest 测试运行增加 Git 写入防护。\n- 修改前健康基线之后的提交若已有失败，可保留原基线并隔离符合条件的失败。任务结果分别报告需求、原有功能保护和项目健康。仅完整通过签发 `verified`。\n- 旧测试断言变化与新增失败同时出现时，保留失败清单并要求复核。新增历史依赖风险提示、恢复与复发记录、运行代码构建摘要。\n- 新增静态未覆盖边界分析与已有方法边界改动保护（`boundary-review`）：已有方法出现未覆盖的符号/归零或组合条件改动时暂不签发 `verified`，并在 `assessment.boundaryGaps` 提示参数级边界缺口；`task_backfill` 支持按独立业务预期补充边界测试并拒绝自动推导预期值。\n- 新增无感自动基线（`autoBaseline`，默认开启）与 `HEAD` 快照建基线（`fromHead` / `background`）：无基线项目在编辑或打开面板时自动在后台基于隔离的干净 `HEAD` 副本建立保护基线，支持已有未提交改动的中途接入项目且不触碰工作区；并自动清理 Git 提交后的过期 `dirty` 标记。\n- 补齐计划方法后可重试尚未生成文件的自动补测。修复提示提供关联失败摘要和实现文件。过滤错误输出中的常见凭据格式，旧任务读取时也过滤失败摘要。\n- 本地升级工具仅清理已迁移的内置技能目录，保留其他自定义技能；`lib/`、`mcp/` 托管代码目录同步时清理孤儿旧文件。预览安装不再创建目标目录。\n- **判绿可信度与安全边界收尾**：pytest 全部 `xfailed` 不再被当作通过；根级配置文件（如 `tsconfig.json`）改动不再被 `clean-turn` 放行；`describe`/`it` 嵌套测试可正常建立保护基线；工作树恢复干净后自动清理幽灵脏标记；`.git` 写入守卫对测试孙进程保持生效并拦截测试内写类 `git` 子命令，只读 `statSync`/`existsSync` 不再误报；自动基线采集期间执行重置后旧结果不再复活；同一项目并发 Worker 工具调用串行互斥；`E2E_SUITE_TOOLSET=daily` 精简目录同时拦截列表外 `tools/call`；HTTP 无 token 时拒绝本机网页跨域来源；`npm test` 仅收集 `tests/` 下用例。\n\n### 宿主、面板与技能编排\n\n### 新增\n- **测试控制面板**：最近 50 次判定与耗时图、待复核队列、任务创建与最近任务切换、缺陷关联的候选登记与内容预览。窄屏适配 320 px 起，加入浏览器交互回归测试。\n- **Antigravity 原生自动收工检查**：接入 `PostToolUse` 与 `Stop` 钩子，仅对宿主会话挂载的工作区目录执行自动收工检查；面板单独选择的目录和浏览到的子目录明确标记为手动运行，避免误报自动保护。\n- **首用项目发现与目录浏览**：Antigravity 无 `roots` 时可列出本机已保存项目或调用系统文件夹选择器，支持子目录面包屑逐层定位、`Esc` 清空搜索与回车直达。\n- **控制面板交互升级**：新增交付检查/局部反馈入口、工作区与门禁诊断折叠区（联动提醒、待检文件、抖动隔离、日志尾部）、主从分栏运行记录与原位复核、资产与技能编排页（L5 候选资产确认式应用/撤销、缺陷登记与技能阶段筛选）、原生 `<dialog>` 确认弹窗及支持键盘切换的无障碍标签栏。\n- **独立全局设置与引导跳转**：顶栏新增「全局设置」入口（项目选择页与详情页均可打开），集中配置全局检查策略、功能模块、目标守卫与分析模型；项目设置只改当前项目，并提供带高亮定位的「去全局设置 →」跳转。\n- **L5 解锁清单与一键补齐**：总览 L0–L5 等级条下展示解锁条件清单（保护基线、运行模式、任务内修复、修复上限），支持一键在当前项目补齐条件启用 L5；未运行/未知/拦截记录支持按原因聚合筛选。\n- **分析模型辅助复核与运行原因汇总**：复核框支持「让分析模型建议结论」预填（人工确认后提交）；可选开启「自动复核未复核拦截」（默认关闭，仅写确认拦截/误拦，标注模型来源且允许人工改判，人工结论仍锁定不可改）。\n- **分析模型参数扩展**：每日请求上限支持「不限次数」（`maxCallsPerDay: 0`）；新增单次上下文长度设置（`maxInputChars` 最高 128000）与推理强度选项（`reasoningEffort`：默认/low/medium/high，按提供商映射，默认不传参）",
+  "files": {
+    ".antigravity-plugin/plugin.json": {
+      "sha256": "5b015e292101286901edbcfd5f4f286e92b57a078568ea5edcdb90aed1e8c6a9",
+      "size": 701
+    },
+    ".codex-plugin/mcp.json": {
+      "sha256": "12b765f41779a7fef4f873eb8521dda59e43fad317a2dcd39d8da46413c3e591",
+      "size": 187
+    },
+    ".codex-plugin/plugin.json": {
+      "sha256": "bef51446e5357ad2a0b7476dae139da2970cf3602f1298a9f74d60902cd4d955",
+      "size": 1346
+    },
+    ".mcp.json": {
+      "sha256": "1a3a6fa3db6873de32bb14ed2c3d2b28b655105704d681bdd3383c9519ec5dc6",
+      "size": 324
+    },
+    ".zcode-plugin/plugin.json": {
+      "sha256": "b13a9fd0a2917e3028fcd1954af6bd26e72a7d9d7daf2c2106d4d049fc2a0696",
+      "size": 2366
+    },
+    "assets/project-tests.svg": {
+      "sha256": "9037ccc4d1a970a5ee39ad520400153825899ced27ff55935e1481b049dc0cc9",
+      "size": 380
+    },
+    "catalog/skills/api-contract-diff/agents/openai.yaml": {
+      "sha256": "2cb15740a11486ea67862cd6a775d44e32dcabff6ec21a25a3691dd35eff6ad5",
+      "size": 291
+    },
+    "catalog/skills/api-contract-diff/SKILL.md": {
+      "sha256": "b77feb0db5e6ea57efcfd04caef7ae44edc9657a6d18898d2d14ced38ecf8ee4",
+      "size": 3507
+    },
+    "catalog/skills/blackbox-e2e-test/agents/openai.yaml": {
+      "sha256": "11128a54739ec681867b098ad919660f0608066d4dfac8c09cc0ebb6e733ee18",
+      "size": 332
+    },
+    "catalog/skills/blackbox-e2e-test/SKILL.md": {
+      "sha256": "1bdca7a0e259d2b288449d43774b0bc54ec45e8927d3fe818876400f5a9dcee5",
+      "size": 5658
+    },
+    "catalog/skills/canary-bootstrap/SKILL.md": {
+      "sha256": "a39f78e310c44e903e620ec954f09d608f0fe9f54628306eb8e32001e29944c4",
+      "size": 5636
+    },
+    "catalog/skills/canary-calibration/SKILL.md": {
+      "sha256": "2ceb317af91ad2bca8b8dda584073bb0ec6495aa1941d7b57d5215eb30a4a6b8",
+      "size": 4818
+    },
+    "catalog/skills/e2e-env-setup/agents/openai.yaml": {
+      "sha256": "6329017c31ac6ecff9beafe83605c392bf0285ad5ffbc97156c905198069ad47",
+      "size": 330
+    },
+    "catalog/skills/e2e-env-setup/SKILL.md": {
+      "sha256": "58a649bb7a7c0e251cfadf4cae203bf4eb4177a6ce4f2480bb0a9ff90da73e85",
+      "size": 5720
+    },
+    "catalog/skills/gate-preflight/SKILL.md": {
+      "sha256": "d7c247a19fcef7952890b6bbee13f7145660367aeec5faeaa88592e56b19d1fc",
+      "size": 4821
+    },
+    "catalog/skills/harness-scaffold/references/test-namespace.md": {
+      "sha256": "9478a97266a881ea4581f1025587138eeae3c05450b96c363410bc66e321bc8b",
+      "size": 1021
+    },
+    "catalog/skills/harness-scaffold/SKILL.md": {
+      "sha256": "fdb8f1435dec9a86c60e211e6f54aa338e77f995b22e6ac0a90b17f65507f641",
+      "size": 7513
+    },
+    "catalog/skills/negative-path-test/agents/openai.yaml": {
+      "sha256": "9d1c20b3aec99a8e184d482f77aa80b278948c10494728ca05501eb381dd6f99",
+      "size": 321
+    },
+    "catalog/skills/negative-path-test/SKILL.md": {
+      "sha256": "12d026c0368f6932e0ed1c21d31d55297e4f0ea83b9bd8652d5b0af771f9b042",
+      "size": 3555
+    },
+    "catalog/skills/perf-probe/SKILL.md": {
+      "sha256": "e4fe7ef14a66de0ea55e1b9a470c7c666e16eecf9574faf3d8ac8fa74d15b5a3",
+      "size": 4533
+    },
+    "catalog/skills/persistence-boundary-test/agents/openai.yaml": {
+      "sha256": "f918cf48b66d94c2b5c60e74b8215094a79b0eb5807e76da139566d1e6621fbd",
+      "size": 272
+    },
+    "catalog/skills/persistence-boundary-test/SKILL.md": {
+      "sha256": "d4c57e907857b40fef8d3300c1411cd39479ac55a8065f9b29f57f4e71880605",
+      "size": 3422
+    },
+    "catalog/skills/report-render/agents/openai.yaml": {
+      "sha256": "ca44490a0e1a56de743667e1105bbdd35e24062348f3114b0a0d2aa2f0135e48",
+      "size": 245
+    },
+    "catalog/skills/report-render/SKILL.md": {
+      "sha256": "aa67584093173d7d2d7895a10c785cc56fbb5cb18e416116a32465366c56b7e4",
+      "size": 3747
+    },
+    "catalog/skills/streaming-channel-test/SKILL.md": {
+      "sha256": "e7ea99b5292aa900f0505dc6018235af78c65c625c947b7adf09df69faf3db04",
+      "size": 5297
+    },
+    "catalog/skills/tdd-loop/SKILL.md": {
+      "sha256": "4f133bb53aab0f692bfa3c9669796cf02281e1e117a654b93c6f4735e465c0c4",
+      "size": 4559
+    },
+    "catalog/skills/test-case-design/SKILL.md": {
+      "sha256": "5902426ebd9c178672517d8c1c39c57bf93c2fe113808d68ddc0a07e4a4f50c9",
+      "size": 8299
+    },
+    "catalog/skills/tool-config-guide/SKILL.md": {
+      "sha256": "7ce320cff2ba58a8fc773857071de3a70a71c826e99dfa134223fc480c066717",
+      "size": 12696
+    },
+    "catalog/skills/ux-acceptance-test/agents/openai.yaml": {
+      "sha256": "2839c94f742815f5e55b06cb1021613579520bb9463ce19b4c55b652aa075907",
+      "size": 323
+    },
+    "catalog/skills/ux-acceptance-test/SKILL.md": {
+      "sha256": "bc1d964fcf96c167b44ee05c630bb42edbbff0742a21d726380194281c02540a",
+      "size": 4352
+    },
+    "catalog/skills/visual-design-review/agents/openai.yaml": {
+      "sha256": "2cf546167f8b404f3e100c14dadcb15eef0b9f70e4be5a7ad15717eb452d5240",
+      "size": 328
+    },
+    "catalog/skills/visual-design-review/SKILL.md": {
+      "sha256": "265853096d726b6ae270931f3ed81b06e17f14f0655cb63e2147418af1a3399f",
+      "size": 4741
+    },
+    "catalog/skills/visual-regression/agents/openai.yaml": {
+      "sha256": "423c2498f7bc93af070a12619b037997e603319bcc3e0a5d0e9d0ea643e81d25",
+      "size": 280
+    },
+    "catalog/skills/visual-regression/SKILL.md": {
+      "sha256": "41d3442fe62b838ab98b1ba52228de3f768b19414df0775c360c8f672ca43f3f",
+      "size": 3470
+    },
+    "catalog/skills/whitebox-suite/agents/openai.yaml": {
+      "sha256": "1fea449391f7d5903a7c13815e77a2db195113af5c517dbb1b7f3d28f11627a3",
+      "size": 274
+    },
+    "catalog/skills/whitebox-suite/SKILL.md": {
+      "sha256": "297346ac44139f6c0b6a7d4c70a66c8bf925105c2ac04c045ccfe26c91ab39cd",
+      "size": 3545
+    },
+    "hooks.json": {
+      "sha256": "3a65e9d823b28dbaf704aef41bab3a2b320c71a819f31bb229d252c5400c4418",
+      "size": 405
+    },
+    "hooks/antigravity.mjs": {
+      "sha256": "f94000f6806d8b01a027f2679f3c679fff1e91e38abe286a4d4a8e281c7ff258",
+      "size": 5301
+    },
+    "hooks/gate-hook.mjs": {
+      "sha256": "cd5e1896e0b157e11bdce3ebb515575f5193033ba259663e20dc9068dea3b5e4",
+      "size": 5418
+    },
+    "hooks/hooks.json": {
+      "sha256": "dfdefeea1ddaa928e75ebc4c45da0428f4ca489e9ccfe96d3eef2f53ec76851a",
+      "size": 531
+    },
+    "lib/assertion-history.mjs": {
+      "sha256": "c32598caa95e3affd5693c22fda7797a1c246d6fad7e1de1e202b7437bb444e7",
+      "size": 9800
+    },
+    "lib/auto-baseline-runner.mjs": {
+      "sha256": "45528d7a38ac4eff3706ba91962eb900bfa5dfe16ea92e6ab6a88519776e4789",
+      "size": 2480
+    },
+    "lib/auto-baseline.mjs": {
+      "sha256": "ca03b124dca37e671dd8986b3065e1a8926fd6e1521e9c909b020cab24380090",
+      "size": 13089
+    },
+    "lib/background.mjs": {
+      "sha256": "eec157d52c9a7e22552e31b0649fef8c487c300f3ece1e827db316a0eaf9f26c",
+      "size": 434
+    },
+    "lib/behavior-plan.mjs": {
+      "sha256": "9d57cf8291d9151c848fefe1caab3f6fadb5fbdc6a4b67320d3bcca4b6fcb91e",
+      "size": 20080
+    },
+    "lib/behavior-probe.mjs": {
+      "sha256": "9ddc3ca2ddf7d4a2aa52318e1886bc6a7f06d315ed2836230ce04e8aa4a9129e",
+      "size": 8689
+    },
+    "lib/behavior.mjs": {
+      "sha256": "b62a8e80ebbff3ff504c1eef3dd2ea7c57f8f572734879397cd9bbcb66a172d9",
+      "size": 11935
+    },
+    "lib/boundary-gaps.mjs": {
+      "sha256": "213cac344a59c634e1eec95d70c1ab9ecd59d6fe2b7450783344f2f377282e55",
+      "size": 40495
+    },
+    "lib/candidate.mjs": {
+      "sha256": "28c2a782c3c85f0c9b197b3a1d5209300061c723fb4a48aac35cf21ca9e0f040",
+      "size": 4388
+    },
+    "lib/case-reporter.mjs": {
+      "sha256": "0611a633f9f330b640fb1349847d18cb9b75def7c3128ec5a1e13852d730ded2",
+      "size": 464
+    },
+    "lib/compact.mjs": {
+      "sha256": "daf2f3557a3e52273548530de52eb8c09a9a2934d924058b7b0818beb52e92c4",
+      "size": 8650
+    },
+    "lib/continuity.mjs": {
+      "sha256": "38e761aa3af3d5a82a5355d2c3cf52e522b71781e9d3390161940b00af7f4f0f",
+      "size": 8490
+    },
+    "lib/delivery.mjs": {
+      "sha256": "316f651f3d85824f3191c462e2c2a2220382c58662b88fbe2e26c13c6ec72c16",
+      "size": 5032
+    },
+    "lib/diagnostics.mjs": {
+      "sha256": "85178e47892a1db4e8d973584370ab65870b82d60241d8ead93512638af69f06",
+      "size": 519
+    },
+    "lib/diff-inputs.mjs": {
+      "sha256": "690ca4e1f6a799c1f76818146dbf0d0bc1e161672b120c645eaa487456203c5d",
+      "size": 14578
+    },
+    "lib/e2e_method_probe.py": {
+      "sha256": "45282d123cce0c73b3fa3643b9c9ea7bd513b245b4912f1e41d1b053800952b1",
+      "size": 9509
+    },
+    "lib/evidence.mjs": {
+      "sha256": "be65238f20420bae634f7c5d4f0b070ef7d5d46087d391c5ceed813be5e2e072",
+      "size": 12465
+    },
+    "lib/example-input.mjs": {
+      "sha256": "21736dde29ca619daed0fa6ba3f84f892f0bcaadcace6d7fe13524c329e3065c",
+      "size": 4378
+    },
+    "lib/expectations.mjs": {
+      "sha256": "5ef9fb75fe5a048bbaab2146b23dc6c234d3d43e7c41ca5f35240a60cde14c65",
+      "size": 8725
+    },
+    "lib/family.mjs": {
+      "sha256": "a8697289ea3468b48504d364549d271365fb58091419cf224be763fe68de6e91",
+      "size": 18868
+    },
+    "lib/fault-history.mjs": {
+      "sha256": "0c3819f79bd5efb242e7ab5202321c9ca4c7e4d7f151db9dc4d32034306bf9ec",
+      "size": 9416
+    },
+    "lib/feedback.mjs": {
+      "sha256": "a0eda8fbf420c0f2a380e29c42bb67ac383fb44c518d2b50548be5835def70e9",
+      "size": 2212
+    },
+    "lib/frozen-delta.mjs": {
+      "sha256": "22cf8ddd8f009b25866593a6675310eb7332713dc4989c89e24cb6c3979fe80a",
+      "size": 1649
+    },
+    "lib/gate-cli.mjs": {
+      "sha256": "582a0419703a909d89194cd26afae550a28f034ed77fc5f2d9db0b17dbe84720",
+      "size": 6324
+    },
+    "lib/gate-core.mjs": {
+      "sha256": "de67cf584c4d05ae759ae916cbf0ddc6db9c7267dd875b3605baefb0bdf67621",
+      "size": 85950
+    },
+    "lib/gate-model.mjs": {
+      "sha256": "143418b4b436e19c7f09333d588616dda51e51cd979b4bddda2c69c3c5db022e",
+      "size": 35574
+    },
+    "lib/git_guard/sitecustomize.py": {
+      "sha256": "1c5fbabcb7eed134cfef888de77514092e21e19009688b6d9c4fa27d9aefd1f0",
+      "size": 4806
+    },
+    "lib/git-write-guard.cjs": {
+      "sha256": "269c078b23111bda667c9a8c92e8cbaf7f37f8d37f92dd9645e8ec50f639c7e8",
+      "size": 7275
+    },
+    "lib/history-impact.mjs": {
+      "sha256": "833da12c40a9d666f5d76252535c929fefabafa6acc37f654fcf61f9bf0d7ea7",
+      "size": 4459
+    },
+    "lib/host-compat.mjs": {
+      "sha256": "ab6af23ca4791146d5eaec600e7409ba617f8edf6f55d7c0a25e426438ad269f",
+      "size": 7364
+    },
+    "lib/l5-assets.mjs": {
+      "sha256": "e46a4926c4f3c36a278cd8ad26bbb5bbd3a5c54c0458efe4c4219595038ecce4",
+      "size": 31176
+    },
+    "lib/managed.mjs": {
+      "sha256": "07603cc439696cecc1537abdf740abcafbff3e7780175584c8fd726d68cf196a",
+      "size": 3729
+    },
+    "lib/method-evidence.mjs": {
+      "sha256": "e1915feecd09509fdd157a544a5c3058335a794fe163a8a692115f0db3c25117",
+      "size": 5627
+    },
+    "lib/modules-store.mjs": {
+      "sha256": "5a0fc5f7d9ad018afc80033711cde2a21782213f89dde1d4b8b6880db2dbb99e",
+      "size": 7282
+    },
+    "lib/node-evidence.cjs": {
+      "sha256": "47391789bd2200e41acc977403bd0dd070bae859623887a6ac214083c5f4479c",
+      "size": 1160
+    },
+    "lib/node-method-probe.cjs": {
+      "sha256": "764c4f95062e4a9e09ed66fe8dbd9ca2fd2d1c11e87c3c5f57c75f30d33db5c9",
+      "size": 10068
+    },
+    "lib/plugin-update.mjs": {
+      "sha256": "002a5c3fecbb7b65957ab12c29b1f0a7c6a41d1495d090b2feddee5918642235",
+      "size": 14556
+    },
+    "lib/project-store.mjs": {
+      "sha256": "2ab835137d15e584223b47ca05c377c37a4ce675db795323dc3e963221564a44",
+      "size": 19012
+    },
+    "lib/qa-assistant.mjs": {
+      "sha256": "52ca7e2d95e9471dbf834a1cfda3576c2df3ebbe086a2b931add9b60c554138d",
+      "size": 50360
+    },
+    "lib/qa-event.mjs": {
+      "sha256": "d99c48f0a65876189fc4af0e1850e7cf38d28eae577fa7b973c851c85def6888",
+      "size": 106
+    },
+    "lib/repair-scope.mjs": {
+      "sha256": "548ece097e046064ca35997e5a13d59602d8ed1328c6e6dfe2eb98e0a72ba478",
+      "size": 5873
+    },
+    "lib/repair.mjs": {
+      "sha256": "10da898a4ad02fd29da2f7214c698e698ad6f29273614e53fe1512b0ca893925",
+      "size": 11847
+    },
+    "lib/task-assets.mjs": {
+      "sha256": "fe6014e9709744ab0425564a155193088ea17f5466139084b38e744c588a6632",
+      "size": 15935
+    },
+    "lib/task-backfill.mjs": {
+      "sha256": "78068d4dbc5fc203a4d5966d0c02eb899a0feb05050ce4b5a3d2583baa4bb668",
+      "size": 22282
+    },
+    "lib/task-cost.mjs": {
+      "sha256": "4e72c1b324e2a9e547b779666db9943f955477625cc153dd3b3ee01ae41f9a62",
+      "size": 537
+    },
+    "lib/task-flow.mjs": {
+      "sha256": "e8c1d0b4788df1fd8f4f317998d236e88ca95436450929e7b44b0e33d4cfb868",
+      "size": 4251
+    },
+    "lib/task-guidance.mjs": {
+      "sha256": "166cb33dc4592201db05bfcd94210ac8e90cee04845cc61819465fb6751cec5c",
+      "size": 5120
+    },
+    "lib/tasks.mjs": {
+      "sha256": "fd9d97e6bf18455bcc4ee44a9e82a463f079dd5976eab98a125c8e6dec58a0af",
+      "size": 60010
+    },
+    "lib/test-safety.mjs": {
+      "sha256": "5207fd42c8b867eb40eae4e0f62dcf054593f3ecae3716a5a4ac61344be20fd8",
+      "size": 17073
+    },
+    "mcp_config.json": {
+      "sha256": "c3722219bb954188ce0152dfa35e3134bdb0f050b87e86f723596d3f8bfc786c",
+      "size": 270
+    },
+    "mcp/antigravity-projects.mjs": {
+      "sha256": "17f944429ad104f45b35ba00864ba3f61ee4a1dc7918468d87d0ee2f6517ca6d",
+      "size": 2201
+    },
+    "mcp/folder-picker.mjs": {
+      "sha256": "5ce6c9af4ad8a24d8e0cde91c12c30dd6ddd93b0e1083c94cf341e52373ade8a",
+      "size": 2046
+    },
+    "mcp/http-server.mjs": {
+      "sha256": "525060d19324e3e66bc966a1ac552414a4b39226d9b726fbb514ee1455012cbf",
+      "size": 16471
+    },
+    "mcp/project.html": {
+      "sha256": "b7d4c2a58a422a626757054b9b1f0ee3798808457e8003f0dc5f0aaebda4ffa9",
+      "size": 298418
+    },
+    "mcp/project.mjs": {
+      "sha256": "98639ad49ea4e7077d4812c13a0f6fa7797b9be307e538d6842bbe3bd2ac59ea",
+      "size": 37511
+    },
+    "mcp/runtime.mjs": {
+      "sha256": "cceeef0f0d25231671cbbfdee7ebf2bd76b8af2d1b4479a10db81701c3b63160",
+      "size": 21345
+    },
+    "mcp/server.mjs": {
+      "sha256": "155de7c30dc537f569c9c843f75e10878ac79556277a5850472f878353126810",
+      "size": 1767
+    },
+    "mcp/tool-worker.mjs": {
+      "sha256": "9df044994f5b885293b6d137f19cf39203a6f43e0a007f1062488f650473c5b1",
+      "size": 809
+    },
+    "skills/frontend-backend-e2e/agents/openai.yaml": {
+      "sha256": "9ab4ead962c2a66c6265006cf346f5d55d32f5a052d0d70b8bfb593288265b1a",
+      "size": 330
+    },
+    "skills/frontend-backend-e2e/references/suite-contract.md": {
+      "sha256": "3bb3f2275c6fc65e38ea6b8cb9a87aa1e6f6e0082296ad398666b61987e43451",
+      "size": 8063
+    },
+    "skills/frontend-backend-e2e/SKILL.md": {
+      "sha256": "fb3e54ccc6070b97927e3fdf84db9277616f08507bc50065fe3a17cde52c0b6c",
+      "size": 7148
+    },
+    "skills/gate-guide/SKILL.md": {
+      "sha256": "3c59a0a0664ed1cafd8361e566ac0e811218b19d6c93bec8a4c4c603efde54f1",
+      "size": 15921
+    },
+    "skills/test-namespace/SKILL.md": {
+      "sha256": "f27de3d9da52e3d603934f60a3c7821a62ce0bd0a145e3946844ba9d5fe34f01",
+      "size": 5793
+    }
+  }
+}

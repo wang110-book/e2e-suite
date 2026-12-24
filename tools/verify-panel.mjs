@@ -107,6 +107,8 @@ async function check(ag) {
     const click=s=>loc(s).click()
     await loc('.directory').first().waitFor()
     assert.equal(await loc('#hostName').textContent(),name)
+    assert.ok(await loc('#checkUpdate').isVisible(), '顶栏应有「检查更新」入口')
+    assert.equal(await loc('#updateDialog').count(), 1, '更新弹窗节点应存在')
     assert.equal(await loc('.directory').count(),3)
     await screenshot(page,name+'-list')
     // Host theme changes must apply without reloading or losing the directory list.
