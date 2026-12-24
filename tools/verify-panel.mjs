@@ -118,6 +118,26 @@ async function check(ag) {
       jsonrpc:'2.0',method:'ui/notifications/host-context-changed',params:{theme}
     },'*'),ag?'light':'dark')
     await loc(ag?'html[style*="light"]':'html[style*="dark"]').waitFor()
+    // Regression: configuring Global Settings directly from the project chooser (before selecting any project)
+    // must work for model save, test connection, and pack toggles without "Cannot read properties of undefined (reading 'project')".
+    await click('#openGlobalSettings')
+    await loc('#globalSettings').waitFor({ state: 'visible' })
+    const chooserGm = loc('#globalSettings [data-section="model"]')
+    await chooserGm.locator('input[placeholder="模型名"]').fill('chooser-global-model')
+    await chooserGm.getByRole('button', { name: '保存到个人全局默认' }).click()
+    await ui.getByText(/已保存「个人全局默认」门禁模型配置/).waitFor()
+    // Global pack toggle from chooser global settings also must not touch undefined current
+    const chooserPacks = loc('#globalSettings [data-section="packs"]')
+    await chooserPacks.locator('input[data-pack="l5Assets"]').click()
+    await ui.getByText(/已关闭「回归资产」/).waitFor()
+    await chooserPacks.locator('input[data-pack="l5Assets"]').click()
+    await ui.getByText(/已开启「回归资产」/).waitFor()
+    // Clean up model saved from chooser before opening real project so later sections see defaults
+    const projLayersCleanup = path.join(tmp, 'data', 'global')
+    for (const f of ['gate-model.json', 'gate-model.secret.json']) fs.rmSync(path.join(projLayersCleanup, f), { force: true })
+    await click('#closeGlobalSettings')
+    await loc('#chooser').waitFor({ state: 'visible' })
+
     await click('.directory:first-of-type button')
     await loc('#overview').waitFor()
     assert.equal(await loc('#run').isDisabled(),true)

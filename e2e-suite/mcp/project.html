@@ -2396,7 +2396,8 @@
     const packDiv = el('div')
     packCard.append(packDiv)
     body.append(packCard)
-    renderToolPacks(ctx.overview.modules, { scope: 'global', container: packDiv, isGlobal: true })
+    const gOpts = () => ({ ctxBinding: ctx.binding })
+    renderToolPacks(ctx.overview.modules, { scope: 'global', container: packDiv, isGlobal: true, ctxBinding: ctx.binding, reloadModules: async () => (await tool('project_overview', { binding: ctx.binding, view: 'full' })).modules })
 
     // 3. Global design goals
     const goalCard = el('details'); goalCard.className = 'section-card'; goalCard.dataset.section = 'goals'
@@ -2404,7 +2405,7 @@
     const goalDiv = el('div')
     goalCard.append(goalDiv)
     body.append(goalCard)
-    renderDesignGoals(ctx.overview.modules, { scope: 'global', container: goalDiv, isGlobal: true })
+    renderDesignGoals(ctx.overview.modules, { scope: 'global', container: goalDiv, isGlobal: true, ctxBinding: ctx.binding, reloadModules: async () => (await tool('project_overview', { binding: ctx.binding, view: 'full' })).modules })
 
     // 4. Global gate model
     const modelCard = el('details'); modelCard.className = 'section-card'; modelCard.open = true; modelCard.dataset.section = 'model'
@@ -2413,7 +2414,14 @@
     const modelDiv = el('div')
     modelCard.append(modelDiv)
     body.append(modelCard)
-    renderGateModel(ctx.overview.gateModel, { scope: 'global', container: modelDiv, isGlobal: true, summaryEl: modelSummary })
+    renderGateModel(ctx.overview.gateModel, {
+      scope: 'global', container: modelDiv, isGlobal: true, summaryEl: modelSummary, ctxBinding: ctx.binding,
+      reloadModel: async () => {
+        const ov = await tool('project_overview', { binding: ctx.binding, view: 'full' })
+        current && (current.gateModel = ov.gateModel)
+        return ov.gateModel
+      },
+    })
 
     if (focusKey) {
       const target = body.querySelector('[data-section="' + focusKey + '"]')
@@ -3028,6 +3036,7 @@
     if (!box) return
     const effectiveScope = opts.scope || toolPacksScope || 'project'
     const isGlobal = effectiveScope === 'global'
+    const call = (name, args, o) => opts.ctxBinding ? boundWith(opts.ctxBinding, name, args, o) : bound(name, args, o)
     box.replaceChildren()
     const sub = el('p', '按需开启或关闭测试模块，关闭后不会加载到对话中。' + (isGlobal ? '此处保存为所有项目的全局默认。' : '此处只影响当前项目。'))
     sub.className = 'section-sub'
@@ -3067,18 +3076,18 @@
       chk.dataset.pack = key
       chk.onchange = async () => {
         const ok = await perform(async () => {
-          const next = await bound('modules_manage', { action: 'set_packs', scope: effectiveScope, toolPacks: { [key]: chk.checked } })
-          current.modules = next
+          const next = await call('modules_manage', { action: 'set_packs', scope: effectiveScope, toolPacks: { [key]: chk.checked } })
+          if (current) current.modules = next
           renderToolPacks(next, opts)
-          if (key === 'gateModel' && current.gateModel) {
+          if (!isGlobal && key === 'gateModel' && current?.gateModel) {
             if (typeof snapshotGateModelDraft === 'function') snapshotGateModelDraft()
             renderGateModel(current.gateModel)
           }
-          if (key === 'l5Assets') renderL5(current.l5)
-          if (key === 'taskL3') syncTaskModuleState()
+          if (!isGlobal && key === 'l5Assets') renderL5(current.l5)
+          if (!isGlobal && key === 'taskL3') syncTaskModuleState()
           notify(`已${chk.checked ? '开启' : '关闭'}「${title}」（${effectiveScope === 'global' ? '个人全局默认' : '本机当前项目'}）`, 'ok')
         })
-        if (!ok) renderToolPacks(current.modules, opts)
+        if (!ok && current) renderToolPacks(current.modules, opts)
       }
       row.append(left, chk)
       box.append(row)
@@ -3088,15 +3097,14 @@
       const resetBtn = el('button', '重置为全局默认'); resetBtn.type = 'button'; resetBtn.className = 'sm'
       resetBtn.onclick = () => perform(async () => {
         const resetPatch = Object.fromEntries(Object.keys(pPacks).map(k => [k, null]))
-        const next = await bound('modules_manage', { action: 'set_packs', scope: 'project', toolPacks: resetPatch })
-        current.modules = next
+        const next = await call('modules_manage', { action: 'set_packs', scope: 'project', toolPacks: resetPatch })
+        if (current) current.modules = next
         renderToolPacks(next, opts)
-        if (current.gateModel) {
+        if (!isGlobal && current?.gateModel) {
           if (typeof snapshotGateModelDraft === 'function') snapshotGateModelDraft()
           renderGateModel(current.gateModel)
         }
-        renderL5(current.l5)
-        syncTaskModuleState()
+        if (!isGlobal) { renderL5(current.l5); syncTaskModuleState() }
         notify('已重置为全局默认', 'ok')
       })
       resetWrap.append(resetBtn)
@@ -3112,6 +3120,7 @@
     if (!box) return
     const effectiveScope = opts.scope || designGoalsScope || 'project'
     const isGlobal = effectiveScope === 'global'
+    const call = (name, args, o) => opts.ctxBinding ? boundWith(opts.ctxBinding, name, args, o) : bound(name, args, o)
     box.replaceChildren()
     const sub = el('p', '持续核对改动是否偏离既定目标，默认仅高度偏离时弹窗。')
     sub.className = 'section-sub'
@@ -3136,12 +3145,12 @@
     sensSel.value = sensVal
     sensSel.onchange = async () => {
       const ok = await perform(async () => {
-        const next = await bound('modules_manage', { action: 'set_goals', scope: effectiveScope, driftSensitivity: sensSel.value })
-        current.modules = next
+        const next = await call('modules_manage', { action: 'set_goals', scope: effectiveScope, driftSensitivity: sensSel.value })
+        if (current) current.modules = next
         renderDesignGoals(next, opts)
         notify(`已更新偏离提醒级别（${effectiveScope === 'global' ? '个人全局默认' : '本机当前项目'}）`, 'ok')
       })
-      if (!ok) renderDesignGoals(current.modules, opts)
+      if (!ok && current) renderDesignGoals(current.modules, opts)
     }
     const sensRow = el('label'); sensRow.className = 'row field'
     sensRow.append(el('span', '提醒级别'), sensSel)
@@ -3160,11 +3169,11 @@
       row.append(el('span', item.text))
       const rm = el('button', '移除'); rm.type = 'button'; rm.className = 'sm plain'
       rm.onclick = () => perform(async () => {
-        const next = await bound('modules_manage', {
+        const next = await call('modules_manage', {
           action: 'set_goals', scope: effectiveScope,
           designGoals: { items: items.filter(g => g.id !== item.id) },
         })
-        current.modules = next
+        if (current) current.modules = next
         renderDesignGoals(next, opts)
         notify('已移除该设计目标', 'ok')
       })
@@ -3178,11 +3187,11 @@
       const text = input.value.trim()
       if (!text) return
       perform(async () => {
-        const next = await bound('modules_manage', {
+        const next = await call('modules_manage', {
           action: 'set_goals', scope: effectiveScope,
           designGoals: { items: [...items, { text }] },
         })
-        current.modules = next
+        if (current) current.modules = next
         renderDesignGoals(next, opts)
         notify(`已添加设计目标（${effectiveScope === 'global' ? '个人全局默认' : '本机当前项目'}）`, 'ok')
       })
@@ -3514,7 +3523,18 @@
     box.replaceChildren()
     if (!cfg) { sum.textContent = '分析模型'; snapshotGateModelDraft = null; return }
     const isGlobal = opts.isGlobal || opts.scope === 'global'
-    const packEnabled = current?.modules?.toolPacks?.gateModel !== false
+    const call = (name, args, o) => opts.ctxBinding ? boundWith(opts.ctxBinding, name, args, o) : bound(name, args, o)
+    const packEnabled = opts.packEnabled !== undefined ? opts.packEnabled : (current?.modules?.toolPacks?.gateModel !== false)
+    const applyModelResult = (nextCfg) => {
+      if (current) current.gateModel = nextCfg
+      renderGateModel(nextCfg, opts)
+      if (!isGlobal) {
+        if (current) renderL5(current.l5)
+        if (current && selectedRunId && !$('detail').querySelector('.review-box input')?.value) {
+          bound('run_detail', { id: selectedRunId }).then(renderRunDetail).catch(() => {})
+        }
+      }
+    }
     const unlimited = cfg.maxCallsPerDay === 0
     sum.textContent = !packEnabled
       ? '分析模型 · 模块已关闭'
@@ -3547,10 +3567,12 @@
       const enableBtn = el('button', '立即开启'); enableBtn.type = 'button'; enableBtn.className = 'sm primary'
       enableBtn.onclick = () => perform(async () => {
         if (typeof snapshotGateModelDraft === 'function') snapshotGateModelDraft()
-        const next = await bound('modules_manage', { action: 'set_packs', scope: isGlobal ? 'global' : 'project', toolPacks: { gateModel: true } })
-        current.modules = next
-        renderToolPacks(next)
-        renderGateModel(current.gateModel, opts)
+        const next = await call('modules_manage', { action: 'set_packs', scope: isGlobal ? 'global' : 'project', toolPacks: { gateModel: true } })
+        if (current) current.modules = next
+        if (!isGlobal) renderToolPacks(next)
+        opts.packEnabled = true
+        const fresh = opts.reloadModel ? await opts.reloadModel() : current.gateModel
+        renderGateModel(fresh, opts)
         notify('已开启「分析模型」模块', 'ok')
       })
       warn.append(msg, enableBtn)
@@ -3674,11 +3696,10 @@
       if (!ok) return
       if (buildModelPatch().changed > 0 && !await discard('当前作用域的模型草稿')) return
       perform(async () => {
-        const nextCfg = await bound('gate_model', { action: 'configure', scope: renderedScope, clearApiKey: true })
+        const nextCfg = await call('gate_model', { action: 'configure', scope: renderedScope, clearApiKey: true })
         gateModelDrafts[renderedScope] = null
         lastModelTestResult = null
-        current.gateModel = nextCfg
-        renderGateModel(nextCfg, opts)
+        applyModelResult(nextCfg)
         notify(`已清除${scopeLabel}保存的密钥`, 'ok')
       })
     }
@@ -3724,9 +3745,8 @@
       const resetH = el('button', '重置熔断'); resetH.type = 'button'; resetH.className = 'sm'
       resetH.onclick = () => perform(async () => {
         if (typeof snapshotGateModelDraft === 'function') snapshotGateModelDraft()
-        const nextCfg = await bound('gate_model', { action: 'reset_health' })
-        current.gateModel = nextCfg
-        renderGateModel(nextCfg)
+        const nextCfg = await call('gate_model', { action: 'reset_health' })
+        applyModelResult(nextCfg)
         notify('已重置模型熔断状态', 'ok')
       })
       healthRow.append(resetH)
@@ -3946,15 +3966,10 @@
     const saveModel = () => perform(async () => {
       const { patch, changed } = buildModelPatch()
       if (!changed) return notify('当前作用域的模型配置没有变化', 'ok')
-      const nextCfg = await bound('gate_model', patch)
+      const nextCfg = await call('gate_model', patch)
       gateModelDrafts[renderedScope] = null
       lastModelTestResult = null
-      current.gateModel = nextCfg
-      renderGateModel(nextCfg, opts)
-      renderL5(current.l5)
-      if (selectedRunId && !$('detail').querySelector('.review-box input')?.value) {
-        renderRunDetail(await bound('run_detail', { id: selectedRunId }))
-      }
+      applyModelResult(nextCfg)
       notify(`已保存「${scopeLabel}」门禁模型配置`, 'ok')
     })
 
@@ -4036,13 +4051,13 @@
       if (timeoutMs.value && !timeoutMs.validity.valid) { adv.open = true; timeoutMs.reportValidity(); return }
       await perform(async () => {
         const currentChanged = buildModelPatch().changed > 0
-        const res = await bound('gate_model', { action: 'test_connection', ...buildTestDraft() })
+        const res = await call('gate_model', { action: 'test_connection', ...buildTestDraft() })
         const msg = res.ok
           ? `模型连接成功 · ${res.model || ''} · ${formatDuration(res.latencyMs ?? 0)}`
           : '连接失败：' + (res.error || '未知错误')
         lastModelTestResult = { ok: !!res.ok, scope: renderedScope, text: msg }
-        const freshCfg = await bound('gate_model', { action: 'get' })
-        current.gateModel = freshCfg
+        const freshCfg = await call('gate_model', { action: 'get' })
+        if (current) current.gateModel = freshCfg
         if (!currentChanged && !gateModelDrafts[otherScope]) {
           renderGateModel(freshCfg, opts)
         } else {
@@ -4071,7 +4086,7 @@
       if (!scopeSel.isConnected || gateModelScope !== renderedScope) return
       const currentChanged = buildModelPatch().changed > 0
       gateModelDrafts[renderedScope] = currentChanged ? captureDraft() : null
-      modelDirty = currentChanged || Boolean(gateModelDrafts[otherScope])
+      modelDirty = !opts.isGlobal && (currentChanged || Boolean(gateModelDrafts[otherScope]))
       discardModel.hidden = !currentChanged
       applyTestState()
       updateTabIndicators()
@@ -4439,6 +4454,10 @@
   }
 
   function bound(name, args, opts = {}) { return tool(name, { binding: current.project.binding, ...args }, opts) }
+  function boundWith(binding, name, args, opts = {}) {
+    if (!binding) throw Error('缺少有效的项目上下文，请重新打开面板')
+    return tool(name, { binding, ...args }, opts)
+  }
   async function refreshOverview({ fromPoll = false } = {}) {
     const opts = fromPoll ? { silent: true } : {}
     const page = await bound('project_overview', {}, opts)
