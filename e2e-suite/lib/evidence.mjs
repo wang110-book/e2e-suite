@@ -219,6 +219,10 @@ export function checkEvidence(root, runner, result, output, expected) {
       total = 0
     }
   } else if (/\b(?:no tests (?:found|ran)|0 tests?, 0 assertions)\b/i.test(out)) total = 0
+  // Missing file/glob targets mean zero runnable test files, not an opaque unparsable runner crash.
+  if (total === null && /Could not find ['"]?[^'"\n]*?(?:test|spec)|No test files found|Cannot find module/i.test(out)) {
+    total = 0
+  }
   // A generic command may expose a real TAP stream. An exit code or package count alone isn't a test.
   if (total === null && /^TAP version \d+\s*$/m.test(out)) {
     const plan = out.match(/^1\.\.(\d+)\s*$/m)

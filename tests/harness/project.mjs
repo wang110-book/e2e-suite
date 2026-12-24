@@ -10,7 +10,10 @@ const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'suite-data-'))
 process.env.E2E_SUITE_HOME = dataDir
 if (process.env.E2E_SUITE_AUTO_BASELINE === undefined) process.env.E2E_SUITE_AUTO_BASELINE = '0'
 delete process.env.E2E_SUITE_SESSION_ID
-after(() => fs.rmSync(dataDir, { recursive: true, force: true }))
+after(() => {
+  // Background/auto-baseline child processes may still be releasing handles on POSIX; cleanup must not fail tests.
+  try { fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }) } catch {}
+})
 
 export function tmpProject(files = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-test-'))

@@ -88,7 +88,9 @@ test('gate-model URL 安全校验、密钥脱敏、env 模式与未启用安全�
 
   assert.throws(() => configureGateModel(root, { enabled: true, baseUrl: 'http://example.com/v1', model: 'gpt-4o-mini' }), /https/)
   assert.throws(() => configureGateModel(root, { enabled: true, baseUrl: 'file:///etc/passwd', model: 'x' }), /https/)
-  assert.throws(() => configureGateModel(root, { enabled: true, baseUrl: 'https://api.example.com/v1', model: 'x', maxCallsPerDay: 0 }), /maxCallsPerDay/)
+  assert.throws(() => configureGateModel(root, { enabled: true, baseUrl: 'https://api.example.com/v1', model: 'x', maxCallsPerDay: -1 }), /maxCallsPerDay/)
+  const unlimitedCfg = configureGateModel(root, { enabled: true, baseUrl: 'https://api.example.com/v1', model: 'x', maxCallsPerDay: 0 })
+  assert.equal(unlimitedCfg.maxCallsPerDay, 0, '0 表示不限次数')
 
   const disabled = await analyzeWithGateModel(root, { prompt: 'check' })
   assert.equal(disabled.ok, false)

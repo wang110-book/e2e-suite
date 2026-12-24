@@ -225,9 +225,13 @@ function projectMarker(name) {
   return isProjectAnchor(name) || name === '.git' || name === 'pom.xml' || /\.(?:slnx?|csproj)$/i.test(name)
 }
 
-function checkDirectory(root) {
+function checkDirectory(root, expectedReal = undefined) {
   try {
-    if (fs.realpathSync.native(root) === root && fs.statSync(root).isDirectory()) return
+    if (!fs.statSync(root).isDirectory()) throw Error('not a directory')
+    const currentReal = fs.realpathSync.native(root)
+    const targetReal = expectedReal ? expectedReal : (() => { try { return fs.realpathSync.native(root) } catch { return root } })()
+    const same = process.platform === 'win32' ? currentReal.toLowerCase() === targetReal.toLowerCase() : currentReal === targetReal
+    if (same) return
   } catch { /* 已移动或无法访问 */ }
   throw Error('项目路径已变化，请刷新项目列表')
 }
@@ -236,14 +240,21 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
   let projects = []
   // 浏览子目录不更改宿主根列表，也不改变单根只读工具的默认目标。
   const byPath = new Map(), byBinding = new Map()
+  const realRoots = new Map()
   function register(root, workspaceBound = false) {
-    if (byPath.has(root)) {
-      const existing = byPath.get(root)
+    const absRoot = path.resolve(root)
+    let key = absRoot
+    let realKey = absRoot
+    try { realKey = fs.realpathSync.native(absRoot) } catch {}
+    key = process.platform === 'win32' ? realKey.toLowerCase() : realKey
+    if (byPath.has(key)) {
+      const existing = byPath.get(key)
       if (workspaceBound) existing.workspaceBound = true
       return existing
     }
-    const project = { root, name: path.basename(root) || root, binding: randomUUID(), workspaceBound: Boolean(workspaceBound) }
-    byPath.set(root, project)
+    const project = { root: absRoot, name: path.basename(absRoot) || root, binding: randomUUID(), workspaceBound: Boolean(workspaceBound) }
+    realRoots.set(project.binding, realKey)
+    byPath.set(key, project)
     byBinding.set(project.binding, project)
     return project
   }
@@ -259,7 +270,7 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
     for (const p of paths) {
       if (!p || !path.isAbsolute(p)) continue
       try {
-        if (fs.statSync(p).isDirectory()) roots.add(fs.realpathSync.native(p))
+        if (fs.statSync(p).isDirectory()) roots.add(path.resolve(p))
       } catch { /* 仅绑定可用的本地根 */ }
     }
     projects = [...roots].map(root => register(root, workspaceBound))
@@ -271,7 +282,7 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
     for (const entry of entries) {
       if (!entry?.root || !entry?.binding) continue
       const project = { root: entry.root, name: entry.name || path.basename(entry.root) || entry.root, binding: entry.binding, workspaceBound: Boolean(entry.workspaceBound) }
-      byPath.set(project.root, project)
+      byPath.set(path.resolve(project.root), project)
       byBinding.set(project.binding, project)
       projects.push(project)
     }
@@ -282,13 +293,13 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
   }
 
   function folders(parent, candidatesOnly) {
-    checkDirectory(parent.root)
+    checkDirectory(parent.root, realRoots.get(parent.binding))
     const items = []
     for (const entry of fs.readdirSync(parent.root, {withFileTypes:true})) {
       if (!entry.isDirectory() || entry.isSymbolicLink() || entry.name.startsWith('.') || ignored.has(entry.name)) continue
       const child = path.join(parent.root, entry.name)
       try {
-        if (fs.realpathSync.native(child) !== child) continue
+        if (!fs.statSync(child).isDirectory()) continue
         if (candidatesOnly && !fs.readdirSync(child).some(projectMarker)) continue
         items.push(register(child, false))
       } catch { /* 跳过不可访问的目录 */ }
@@ -343,7 +354,7 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
     }
     const { root } = project
     if (implicit) args = {...args,binding:project.binding}
-    checkDirectory(root)
+    checkDirectory(root, realRoots.get(project.binding))
     const compact = (args.view ?? defaultView) === 'compact'
     if (args.view !== undefined && !schema.properties.view.enum.includes(args.view)) throw Error('不支持的 view 参数')
     if (args.ifNoneMatch !== undefined && (!compact || typeof args.ifNoneMatch !== 'string' || !/^[a-f0-9]{32}$/.test(args.ifNoneMatch))) {

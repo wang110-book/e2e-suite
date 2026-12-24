@@ -214,7 +214,24 @@ export function markEdit(projectRoot, filePath) {
   try { rootReal = fs.realpathSync.native(rootReal) } catch {}
   let abs = path.resolve(rootReal, filePath)
   try { abs = fs.realpathSync.native(abs) } catch {}
-  const rel = path.relative(rootReal, abs).replace(/\\/g, '/')
+  // On systems with junctioned home/temp dirs (e.g. GitHub Windows runners), realpath of a not-yet-existing
+  // child may resolve through a different parent alias than rootReal. Fall back to lexical path inside projectRoot.
+  let rel = path.relative(rootReal, abs).replace(/\\/g, '/')
+  if (path.isAbsolute(rel) || rel === '..' || rel.startsWith('../')) {
+    const lexical = path.relative(path.resolve(projectRoot), path.resolve(projectRoot, filePath)).replace(/\\/g, '/')
+    if (!path.isAbsolute(lexical) && lexical !== '..' && !lexical.startsWith('../')) {
+      abs = path.resolve(projectRoot, filePath)
+      rel = lexical
+    }
+  }
+  if (process.platform === 'win32') {
+    // Windows NTFS paths are case-insensitive; realpath casing of junction targets can differ.
+    const prefix = rootReal.replace(/\\/g, '/')
+    const absNorm = abs.replace(/\\/g, '/')
+    if (absNorm.toLowerCase().startsWith((prefix.endsWith('/') ? prefix : prefix + '/').toLowerCase())) {
+      rel = absNorm.slice(prefix.length + (prefix.endsWith('/') ? 0 : 1))
+    }
+  }
   // 跨盘符时 path.relative 返回绝对路径；允许合法的 ..foo.js 文件名
   const inside = !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('../')
   let marked = false
