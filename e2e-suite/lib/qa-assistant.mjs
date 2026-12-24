@@ -404,7 +404,25 @@ export async function autoDraftL5(root, { runId, defectId, fetchImpl, preferMode
 }
 
 // ── 4. 设计目标偏离追踪与三级提醒 ──────────────────────────────────────────
+function goalKeywordsOf(goal) {
+  const base = goal.keywords?.length
+    ? goal.keywords
+    : goal.text.toLowerCase().split(/[\s,，;；/、]+/).filter(w => w.length >= 2).slice(0, 8)
+  return [...new Set(base.map(k => String(k || '').trim().toLowerCase()).filter(k => k.length >= 2))]
+}
+
+function matchesGoalContext(runData, goals) {
+  const changed = Array.isArray(runData.changedFiles) ? runData.changedFiles : []
+  for (const goal of goals) {
+    const kws = goalKeywordsOf(goal)
+    if (kws.some(k => changed.some(f => f.toLowerCase().includes(k)))) return { hit: true }
+  }
+  return { hit: false }
+}
+
 export async function evaluateGoalDrift(root, runData = {}, { fetchImpl, preferModel = false, automatic = false } = {}) {
+  // Reconcile stale active alerts first whenever new run evidence arrives.
+  if (runData.decision) reconcileGoalDrift(root, runData)
   const { designGoals } = modulesConfig(root)
   const sensitivity = designGoals.driftSensitivity || 'high'
   const goals = designGoals.items || []
@@ -414,16 +432,25 @@ export async function evaluateGoalDrift(root, runData = {}, { fetchImpl, preferM
   let severity = 'none'
   const findings = []
 
+  // Test-protection reasons escalate to high goal drift only when related to user's stated goals
+  // (or when the user has not declared any specific goals to scope against).
+  const goalCtx = matchesGoalContext(runData, goals)
   if (['coverage-reduced', 'frozen-test', 'assertion-review'].includes(reason)) {
-    severity = 'high'
-    findings.push(`检测到测试保护被削弱（${reason === 'coverage-reduced' ? '有用例缺失或被跳过' : reason === 'frozen-test' ? '受保护测试文件被修改' : '旧测试断言发生变化'}）。`)
+    if (goalCtx.hit || !goals.length) {
+      severity = 'high'
+      findings.push(`涉及既定目标的测试保护被削弱（${reason === 'coverage-reduced' ? '有用例缺失或被跳过' : reason === 'frozen-test' ? '受保护测试文件被修改' : '旧测试断言发生变化'}）。`)
+    }
   }
-  const diff = runData.id ? '' : safeGit(root, ['diff', 'HEAD', '--unified=1','--','.'], 12000)
   if (runData.qaFacts?.dropped?.length) {
-    severity = 'high'
-    findings.push('公开导出接口被移除：' + runData.qaFacts.dropped.join('、') + '，可能偏离既定兼容目标。')
+    const dropped = runData.qaFacts.dropped
+    const relatedDropped = goals.length ? dropped.filter(name => goals.some(g => goalKeywordsOf(g).some(k => name.toLowerCase().includes(k)))) : dropped
+    if (relatedDropped.length) {
+      severity = 'high'
+      findings.push('公开导出接口被移除：' + relatedDropped.join('、') + '，可能影响既定兼容目标。')
+    }
   }
-  if (/^-\s*export\s+(?:async\s+)?(?:function|const|class)\s+(\w+)/m.test(diff)) {
+  const diff = runData.id ? '' : safeGit(root, ['diff', 'HEAD', '--unified=1','--', '.'], 12000)
+  if (!goals.length && /^-\s*export\s+(?:async\s+)?(?:function|const|class)\s+(\w+)/m.test(diff)) {
     const removed = [...diff.matchAll(/^-\s*export\s+(?:async\s+)?(?:function|const|class)\s+(\w+)/gm)].map(m => m[1])
     const readded = new Set([...diff.matchAll(/^\+\s*export\s+(?:async\s+)?(?:function|const|class)\s+(\w+)/gm)].map(m => m[1]))
     const dropped = removed.filter(n => !readded.has(n))
@@ -434,9 +461,7 @@ export async function evaluateGoalDrift(root, runData = {}, { fetchImpl, preferM
   }
 
   for (const goal of goals) {
-    const kws = goal.keywords?.length
-      ? goal.keywords
-      : goal.text.toLowerCase().split(/[\s,，;；/、]+/).filter(w => w.length >= 2).slice(0, 8)
+    const kws = goalKeywordsOf(goal)
     const hitFile = changed.find(f => kws.some(k => f.toLowerCase().includes(k))) ||
       runData.qaFacts?.goalHits?.find(hit=>hit.id===goal.id)?.file ||
       (kws.some(k=>diff.toLowerCase().includes(k)) ? changed[0] : null)
@@ -479,7 +504,6 @@ export async function evaluateGoalDrift(root, runData = {}, { fetchImpl, preferM
       const modelVal = res.ok ? res.value : res.partial
       if (modelVal?.summary) {
         const mRank = SEVERITY_RANK[modelVal.severity] || 0
-        // 铁律：确定性高危偏离不能被模型降级。
         if (!baseHighLocked && mRank > SEVERITY_RANK[severity]) severity = modelVal.severity
         if (!findings.includes(modelVal.summary)) findings.unshift(modelVal.summary)
       }
@@ -496,37 +520,116 @@ export async function evaluateGoalDrift(root, runData = {}, { fetchImpl, preferM
   if ((store.dismissedSignatures || []).includes(signature)) {
     return { alerted: false, severity, sensitivity, reason: 'dismissed' }
   }
-  const existing = (store.alerts || []).find(a => a.signature === signature && a.status === 'active')
-  if (existing) return { alerted: true, alert: existing, duplicate: true }
+  const now = nowIso()
+  const existing = (store.alerts || []).find(a => a.signature === signature && ['active', 'in-review'].includes(a.status))
+  if (existing) {
+    existing.occurrences = (existing.occurrences || 1) + 1
+    existing.lastSeenAt = now
+    if (runData.id) existing.runId = runData.id
+    existing.changedFiles = [...new Set([...(existing.changedFiles || []), ...changed])].slice(0, 10)
+    writeQa(root, 'drift-alerts.json', store)
+    return { alerted: true, alert: existing, severity: existing.severity, sensitivity, duplicate: true, suppressPopup: true }
+  }
 
   const summaryText = findings.join(' ')
   const alert = {
-    runId:runData.id,
+    runId:runData.id || null,
     id: 'drift-' + randomUUID().slice(0, 10),
     signature,
     severity,
     summary: summaryText,
     reason,
     changedFiles: changed.slice(0, 10),
-    mainModelCheckPrompt: `检测到设计目标偏离风险（${severity === 'high' ? '高度' : severity === 'medium' ? '中度' : '轻度'}）：${summaryText}\n请二次核实当前改动是否仍符合预期设计目标，并给出修正建议。`,
     status: 'active',
-    createdAt: nowIso(),
+    occurrences: 1,
+    createdAt: now,
+    lastSeenAt: now,
+    mainModelCheckPrompt: `检测到设计目标偏离风险（${severity === 'high' ? '高度' : severity === 'medium' ? '中度' : '轻度'}）：${summaryText}\n请二次核实当前改动是否仍符合预期设计目标，并给出修正建议。`,
   }
   store.alerts = [...(store.alerts || []), alert].slice(-20)
   writeQa(root, 'drift-alerts.json', store)
   return { alerted: true, alert }
 }
 
+// Automatic lifecycle reconciliation: deterministic rules close stale alerts without model cost.
+export function reconcileGoalDrift(root, runData = {}) {
+  const store = readQa(root, 'drift-alerts.json', { alerts: [], dismissedSignatures: [] })
+  if (!Array.isArray(store.alerts) || !store.alerts.length) return { resolvedCount: 0 }
+  const nowMs = Date.now()
+  const now = nowIso()
+  const REVIEW_TTL_MS = 24 * 60 * 60 * 1000
+  let resolvedCount = 0
+
+  const greenPassed = runData.decision === 'pass' && runData.testResult === 'passed'
+
+  for (const alert of store.alerts) {
+    if (!['active', 'in-review'].includes(alert.status)) continue
+    if (alert.status === 'in-review' && Date.parse(alert.lastSeenAt || alert.createdAt || '') + REVIEW_TTL_MS < nowMs) {
+      alert.status = 'archived'
+      alert.resolvedAt = now
+      alert.resolutionNote = '核实超过 24 小时未更新结论，已自动归档。'
+      resolvedCount++
+      continue
+    }
+    if (greenPassed) {
+      const reasonText = alert.reason === 'assertion-review' || alert.reason === 'coverage-reduced' || alert.reason === 'frozen-test'
+        ? '后续完整检查通过且未再出现测试保护变更，原告警已消除（自动核销）。'
+        : '后续检查通过，先前触发的偏离风险已消除（自动核销）。'
+      alert.status = 'auto-resolved'
+      alert.resolvedAt = now
+      alert.resolutionNote = reasonText
+      alert.resolvedRunId = runData.id || null
+      resolvedCount++
+    }
+  }
+
+  const open = store.alerts.filter(a => ['active', 'in-review'].includes(a.status))
+  const closed = store.alerts.filter(a => !['active', 'in-review'].includes(a.status))
+  store.alerts = [...open, ...closed.slice(-20)]
+  if (resolvedCount > 0) writeQa(root, 'drift-alerts.json', store)
+  return { resolvedCount }
+}
+
+export function listGoalDriftAlerts(root) {
+  reconcileGoalDrift(root, { changedFilesKnown: false })
+  const store = readQa(root, 'drift-alerts.json', { alerts: [] })
+  const all = Array.isArray(store.alerts) ? store.alerts : []
+  const active = all.filter(a => ['active', 'in-review'].includes(a.status))
+  const history = all.filter(a => !['active', 'in-review'].includes(a.status)).slice(-20).reverse()
+  return { active, history }
+}
+
 export function resolveGoalDrift(root, alertId, { action, newGoalText } = {}) {
   const store = readQa(root, 'drift-alerts.json', { alerts: [], dismissedSignatures: [] })
+  if (action === 'clear_resolved') {
+    const before = (store.alerts || []).length
+    store.alerts = (store.alerts || []).filter(a => ['active', 'in-review'].includes(a.status))
+    writeQa(root, 'drift-alerts.json', store)
+    return { ok: true, cleared: before - store.alerts.length }
+  }
   const alert = (store.alerts || []).find(a => a.id === alertId)
   if (!alert) throw Error('找不到对应的偏离提醒：' + alertId)
-  if (!['send_to_main', 'update_goal', 'ignore'].includes(action)) {
-    throw Error('action 可选 send_to_main、update_goal 或 ignore')
+  if (!['send_to_main', 'update_goal', 'ignore', 'start_review', 'dismiss_one'].includes(action)) {
+    throw Error('action 可选 send_to_main、update_goal、ignore、start_review、dismiss_one')
   }
-  alert.status = action === 'send_to_main' ? 'sent' : action === 'update_goal' ? 'goal-updated' : 'ignored'
-  alert.resolvedAt = nowIso()
-  store.dismissedSignatures = [...new Set([...(store.dismissedSignatures || []), alert.signature])].slice(-40)
+  const now = nowIso()
+  if (action === 'start_review') {
+    alert.status = 'in-review'
+    delete alert.resolvedAt
+    delete alert.resolutionNote
+    alert.lastSeenAt = now
+  } else if (action === 'dismiss_one') {
+    alert.status = 'dismissed'
+    alert.resolvedAt = now
+    alert.resolutionNote = '用户已忽略此条提醒。'
+  } else {
+    alert.status = action === 'send_to_main' ? 'sent' : action === 'update_goal' ? 'goal-updated' : 'ignored'
+    alert.resolvedAt = now
+    alert.resolutionNote = action === 'send_to_main' ? '已交由主模型核实。' : action === 'ignore' ? '用户选择忽略同类提醒。' : '已更新为设计目标。'
+  }
+  if (action !== 'start_review') {
+    store.dismissedSignatures = [...new Set([...(store.dismissedSignatures || []), alert.signature])].slice(-40)
+  }
   writeQa(root, 'drift-alerts.json', store)
 
   if (action === 'update_goal') {
@@ -798,11 +901,12 @@ export async function summarizeRunReasons(root, { fetchImpl } = {}) {
 export function getQaStatus(root) {
   const diagnoses = readQa(root, 'diagnoses.json', [])
   const drift = readQa(root, 'drift-alerts.json', { alerts: [] })
-  const activeAlert = (Array.isArray(drift.alerts) ? drift.alerts : []).find(a => a.status === 'active') || null
+  const activeAlert = (Array.isArray(drift.alerts) ? drift.alerts : []).find(a => a.status === 'active' || a.status === 'in-review') || null
   const cfg = modulesConfig(root)
   return {
     blindSpotBrief: getBlindSpotBrief(root),
     activeDriftAlert: activeAlert,
+    driftAlerts: listGoalDriftAlerts(root),
     driftSensitivity: cfg.designGoals.driftSensitivity,
     lastAutomation: readQa(root,'automation.json',null),
     recentDiagnoses: Array.isArray(diagnoses) ? diagnoses.slice(-5).reverse().map(safeDiagnosis) : [],

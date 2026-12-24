@@ -929,10 +929,12 @@
 <dialog id="driftDialog" aria-labelledby="driftTitle">
   <h1 id="driftTitle">检测到设计目标偏离风险</h1>
   <p id="driftBody"></p>
+  <p id="driftSendHint" class="muted"></p>
   <form method="dialog">
     <button type="button" id="driftIgnore">先忽略，继续开发</button>
     <button type="button" id="driftUpdateGoal">确认是预期的新需求，更新设计目标</button>
-    <button type="button" id="driftSendMain" class="primary" autofocus>发到当前对话核实（推荐）</button>
+    <button type="button" id="driftCopyMain">复制核实内容（自己粘贴发送）</button>
+    <button type="button" id="driftSendMain" class="primary">直接发到当前对话核实</button>
   </form>
 </dialog>
 
@@ -1305,7 +1307,7 @@
     const h = hostLabel(current?.host)
     return h && h !== '本地工作区' ? h + ' 当前对话' : '当前对话'
   }
-  function confirmSendToChat(text, { actionLabel = '发送消息', allowClipboardFallback = false } = {}) {
+  function confirmSendToChat(text, { actionLabel = '发送消息', allowClipboardFallback = false, bodyOverride = '' } = {}) {
     const target = chatTargetName()
     if (!hostCapabilities?.message && !allowClipboardFallback) {
       notify('当前视图不支持直接发送到' + target, true)
@@ -1315,7 +1317,7 @@
     if (hostCapabilities?.message) {
       return confirmAction({
         title: `确认${actionLabel}到 ${target}？`,
-        body: `接收方：${target}（主对话窗口，非门禁「分析模型」）\n\n即将发送的内容：\n${preview}`,
+        body: bodyOverride || `接收方：${target}（主对话窗口，非门禁「分析模型」）\n\n即将发送的内容：\n${preview}`,
         confirmLabel: '确认发送',
       })
     }
@@ -3201,6 +3203,103 @@
     })
     addRow.append(input, addBtn)
     box.append(addRow)
+
+    // ── 偏离提醒管理台（生命周期可视化 + 人工处置入口） ──
+    const driftCard = el('div'); driftCard.className = 'card card-soft'; driftCard.id = 'driftManager'
+    driftCard.style.marginTop = '12px'
+    const dHead = el('div'); dHead.className = 'row heading'
+    dHead.append(el('h3', '偏离提醒记录'))
+    if (!isGlobal) {
+      const refreshBtn = el('button', '刷新'); refreshBtn.type = 'button'; refreshBtn.className = 'sm plain link'
+      refreshBtn.onclick = () => perform(async () => {
+        await call('qa_assist', { action: 'reconcile_drift' })
+        renderQaPanels(current.qa)
+        renderDesignGoals(current.modules)
+        notify('已根据最新检查结果核对提醒状态', 'ok')
+      })
+      dHead.append(refreshBtn)
+    }
+    driftCard.append(dHead)
+    const driftData = current?.qa?.driftAlerts || (current?.qa?.activeDriftAlert ? { active: [current.qa.activeDriftAlert], history: [] } : { active: [], history: [] })
+    const activeAlerts = driftData.active || []
+    const historyAlerts = driftData.history || []
+    if (!activeAlerts.length) {
+      const none = el('p', '当前没有待处理的目标偏离提醒。'); none.className = 'muted'
+      driftCard.append(none)
+    } else {
+      for (const a of activeAlerts) {
+        const row = el('div'); row.className = 'drift-alert-row'
+        const tone = a.severity === 'high' ? 'danger' : a.severity === 'medium' ? 'warn' : ''
+        const head = el('div'); head.className = 'row'
+        head.append(el('span', a.status === 'in-review' ? '核实中' : a.severity === 'high' ? '高度' : a.severity === 'medium' ? '中度' : '轻度').cloneNode(), '')
+        head.replaceChildren(pill(a.status === 'in-review' ? '核实中' : a.severity === 'high' ? '高度' : a.severity === 'medium' ? '中度' : '轻度', tone),
+          el('small', `最近出现于 ${when(a.lastSeenAt || a.createdAt)}${a.occurrences > 1 ? ` · 累计 ${a.occurrences} 次` : ''}`))
+        row.append(head, el('p', a.summary))
+        const actionsRow = el('div'); actionsRow.className = 'actions row start'; actionsRow.style.margin = '6px 0 0'
+        const copyBtn = el('button', '复制核实内容'); copyBtn.type = 'button'; copyBtn.className = 'sm'
+        copyBtn.title = '复制给主模型的核实请求，由你自己粘贴到对话输入框后发送'
+        copyBtn.onclick = () => copyText(a.mainModelCheckPrompt || a.summary, '已复制核实内容，可粘贴到当前对话输入框后发送', copyBtn)
+        actionsRow.append(copyBtn)
+        if (!isGlobal && hostCapabilities?.message) {
+          const sendBtn = el('button', '直接发到当前对话'); sendBtn.type = 'button'; sendBtn.className = 'sm'
+          sendBtn.onclick = () => confirmSendToChat(a.mainModelCheckPrompt || a.summary, { actionLabel: '发送目标偏离核实请求' }).then(ok => {
+            if (!ok) return
+            perform(async () => {
+              await call('qa_assist', { action: 'resolve_drift', alertId: a.id, resolution: 'send_to_main' })
+              await deliverToChat(a.mainModelCheckPrompt || a.summary)
+              current.qa = await call('qa_assist', { action: 'status' })
+              renderQaPanels(current.qa); renderDesignGoals(current.modules)
+              notify('已发到当前对话核实（按 ZCode 偏好排队处理）', 'ok')
+            })
+          })
+          actionsRow.append(sendBtn)
+        }
+        const ignoreBtn = el('button', '忽略此条'); ignoreBtn.type = 'button'; ignoreBtn.className = 'sm plain'
+        ignoreBtn.onclick = () => perform(async () => {
+          await call('qa_assist', { action: 'resolve_drift', alertId: a.id, resolution: 'dismiss_one' })
+          current.qa = await call('qa_assist', { action: 'status' })
+          renderQaPanels(current.qa); renderDesignGoals(current.modules)
+          notify('已忽略此条提醒', 'ok')
+        })
+        actionsRow.append(ignoreBtn)
+        row.append(actionsRow)
+        driftCard.append(row)
+      }
+    }
+    if (historyAlerts.length) {
+      const h = el('details'); h.className = 'drift-history'
+      h.append(el('summary', `已恢复 / 已忽略（${historyAlerts.length}）`))
+      for (const a of historyAlerts.slice(0, 10)) {
+        const line = el('div'); line.className = 'row stat'
+        line.append(el('span', (a.status === 'auto-resolved' ? '✓ 已自动恢复' : '○ 已忽略/已核实') + ' · ' + a.summary.slice(0, 60)),
+          el('small', when(a.resolvedAt || a.lastSeenAt || a.createdAt)))
+        h.append(line)
+      }
+      if (!isGlobal) {
+        const clearBtn = el('button', '一键清理已处理记录'); clearBtn.type = 'button'; clearBtn.className = 'sm plain link'
+        clearBtn.style.marginTop = '6px'
+        clearBtn.onclick = () => perform(async () => {
+          await call('qa_assist', { action: 'resolve_drift', alertId: 'batch', resolution: 'clear_resolved' })
+          current.qa = await call('qa_assist', { action: 'status' })
+          renderQaPanels(current.qa); renderDesignGoals(current.modules)
+          notify('已清理已处理的历史提醒', 'ok')
+        })
+        h.append(clearBtn)
+      }
+      driftCard.append(h)
+    }
+    box.append(driftCard)
+
+    // 门槛与弹窗分离：提醒级别决定“哪些进列表”，此开关决定“中/低级别是否弹窗”
+    const popupToggleRow = el('label'); popupToggleRow.className = 'row field'
+    const popupToggle = el('input'); popupToggle.type = 'checkbox'; popupToggle.className = 'switch'
+    const lowPopupKey = 'driftPopupMediumLow'
+    popupToggle.checked = readUiFlag?.(lowPopupKey) === true
+    popupToggle.title = '提醒级别仍决定哪些偏离进入提醒记录；此开关只控制中/低级别提醒是否弹窗打断你（默认关闭：只在列表显示）'
+    popupToggle.onchange = () => { writeUiFlag?.(lowPopupKey, popupToggle.checked); notify('已更新中/低优先级提醒的弹窗设置') }
+    popupToggleRow.append(el('span', '允许中/低优先级提醒弹窗（默认只静默记录）'), popupToggle)
+    box.append(popupToggleRow)
+
     if (items.length) {
       const checkRow = el('div'); checkRow.className = 'actions row start'
       const checkBtn = el('button', '立即检查偏离'); checkBtn.type = 'button'; checkBtn.className = 'sm'
@@ -3250,32 +3349,61 @@
 
     const alert = qa?.activeDriftAlert
     const dlg = $('driftDialog')
-    if (dlg && alert && alert.id !== lastDriftAlertId && !dlg.open) {
+    const sensit = qa?.driftSensitivity || current?.values?.driftSensitivity || 'high'
+    const allowLowPopup = readUiFlag('driftPopupMediumLow') === true
+    const shouldPopup = Boolean(alert && alert.status !== 'in-review' &&
+      (alert.severity === 'high' || (allowLowPopup && ['medium', 'low'].includes(alert.severity))))
+    if (dlg && shouldPopup && alert.id !== lastDriftAlertId && !dlg.open &&
+        !(qa?.driftAlerts?.active || []).some(a => a.id === alert.id && a.suppressPopup)) {
       lastDriftAlertId = alert.id
       $('driftBody').textContent = alert.summary
-      $('driftSendMain').textContent = hostCapabilities?.message ? '发到当前对话核实（推荐）' : '复制偏离核实指令（推荐）'
-      const handle = async resolution => {
-        if (resolution === 'send_to_main') {
-          const ok = await confirmSendToChat(alert.mainModelCheckPrompt || alert.summary, { actionLabel: '发送目标偏离核实请求', allowClipboardFallback: true })
-          if (!ok) return
+      const promptText = alert.mainModelCheckPrompt || alert.summary
+      $('driftSendHint').textContent = hostCapabilities?.message
+        ? '点「直接发到当前对话核实」会把核实请求作为一条用户消息直接发送给当前会话的主模型（不会只填进输入框）。在 ZCode 上按你的交互偏好排队处理，不打断主模型正在进行的回复；其他宿主可能立即发送。'
+        : '当前宿主不支持直接发送消息，可以复制核实内容后自己粘贴到会话输入框发送。'
+      $('driftSendMain').hidden = !hostCapabilities?.message
+      const dismissDialog = async resolution => {
+        const res = await bound('qa_assist', { action: 'resolve_drift', alertId: alert.id, resolution })
+        dlg.close()
+        if (resolution === 'update_goal') {
+          current.modules = await bound('modules_manage', { action: 'get' })
+          renderDesignGoals(current.modules)
+          notify('已将此变更更新为设计目标', 'ok')
         }
-        perform(async () => {
-          const res = await bound('qa_assist', { action: 'resolve_drift', alertId: alert.id, resolution })
-          dlg.close()
-          if (resolution === 'send_to_main' && res.prompt) {
-            await deliverToChat(res.prompt, { allowClipboardFallback: true })
-          } else if (resolution === 'update_goal') {
-            current.modules = await bound('modules_manage', { action: 'get' })
-            renderDesignGoals(current.modules)
-            notify('已将此变更更新为设计目标', 'ok')
-          }
-          current.qa = await bound('qa_assist', { action: 'status' })
-          renderQaPanels(current.qa)
+        current.qa = await bound('qa_assist', { action: 'status' })
+        renderQaPanels(current.qa)
+        renderDesignGoals(current.modules)
+        return res
+      }
+      // Esc / close (cancel) = dismiss this specific alert so it does not reappear repeatedly
+      dlg.onclose = () => {
+        if (dlg.returnValue === 'confirm' || dlg.returnValue === 'dismissed-by-action') return
+        if (alert.id === lastDriftAlertId) {
+          bound('qa_assist', { action: 'resolve_drift', alertId: alert.id, resolution: 'dismiss_one' })
+            .then(() => bound('qa_assist', { action: 'status' }))
+            .then(status => { current.qa = status; renderQaPanels(status); renderDesignGoals(current.modules) })
+            .catch(() => {})
+        }
+      }
+      $('driftSendMain').onclick = () => {
+        const body = '将作为用户消息直接发送给当前对话的主模型：\n' + promptText.slice(0, 420)
+        confirmSendToChat(promptText, { actionLabel: '发送目标偏离核实请求', bodyOverride: body }).then(ok => {
+          if (!ok) return
+          dlg.returnValue = 'dismissed-by-action'
+          perform(async () => {
+            const res = await dismissDialog('send_to_main')
+            await deliverToChat(res.prompt || promptText)
+            notify('已发到当前对话核实（按 ZCode 偏好排队处理）', 'ok')
+          })
         })
       }
-      $('driftSendMain').onclick = () => handle('send_to_main')
-      $('driftUpdateGoal').onclick = () => handle('update_goal')
-      $('driftIgnore').onclick = () => handle('ignore')
+      $('driftCopyMain').onclick = () => {
+        dlg.returnValue = 'dismissed-by-action'
+        copyText(promptText, '已复制核实内容，请粘贴到当前对话输入框后自行发送', $('driftCopyMain'))
+        dismissDialog('start_review')
+      }
+      $('driftUpdateGoal').onclick = () => { dlg.returnValue = 'dismissed-by-action'; perform(() => dismissDialog('update_goal')) }
+      $('driftIgnore').onclick = () => { dlg.returnValue = 'dismissed-by-action'; perform(() => dismissDialog('ignore')) }
       if (typeof dlg.showModal === 'function') dlg.showModal()
       else dlg.open = true
     }
@@ -4453,6 +4581,12 @@
     $('more').hidden = next == null
   }
 
+  function readUiFlag(key) {
+    try { return JSON.parse(localStorage.getItem('e2e-suite-ui:' + key) || 'null') } catch { return null }
+  }
+  function writeUiFlag(key, value) {
+    try { localStorage.setItem('e2e-suite-ui:' + key, JSON.stringify(value)) } catch {}
+  }
   function bound(name, args, opts = {}) { return tool(name, { binding: current.project.binding, ...args }, opts) }
   function boundWith(binding, name, args, opts = {}) {
     if (!binding) throw Error('缺少有效的项目上下文，请重新打开面板')

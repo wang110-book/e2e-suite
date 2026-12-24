@@ -517,6 +517,12 @@ async function check(ag) {
       await ui.getByText(/未检测到目标偏离|检测到目标偏离风险/).waitFor()
       await loc('#designGoalsPanel').getByRole('button',{name:'移除'}).click()
       await loc('#designGoalsPanel').getByText('所有核心接口保持向后兼容', { exact: true }).waitFor({state:'hidden'})
+      // Commercial-grade goal drift manager: lifecycle status, popup vs threshold switch, copy action
+      await loc('#designGoalsBox').evaluate(el => { el.open = true })
+      await loc('#designGoalsPanel #driftManager').waitFor({ state: 'attached' })
+      await loc('#designGoalsPanel input[type="checkbox"].switch').last().waitFor() // medium/low popup toggle
+      await loc('#designGoalsPanel').getByText('偏离提醒记录').waitFor()
+      await loc('#driftDialog').evaluate(el => { el.returnValue = 'dismissed-by-action'; el.close() })
       await loc('#designGoalsBox summary').click()
     }
     await click('#tab-assetsTab')
