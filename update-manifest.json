@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
   "root": "e2e-suite",
-  "version": "1.4.2",
-  "tag": "v1.4.2",
-  "generatedAt": "2026-12-24T13:01:21.899Z",
-  "notes": "- 修复面板增量更新在真实发布上因 GitHub raw 文件地址缺少仓库内 `e2e-suite/` 目录前缀导致下载 404（自动回滚、未损坏本地文件）的问题；同时排除 Antigravity 布局中不属于它的 `hooks/hooks.json`。",
+  "version": "1.4.3",
+  "tag": "v1.4.3",
+  "generatedAt": "2026-12-24T13:59:52.081Z",
+  "notes": "- **运行记录内联详情**：运行详情与复核表单改为展开在所选记录行下方的子折叠（「运行详情与复核」），不再跳到列表底部；记录被筛选出当前列表时仍回退显示详情。\n- **统一模型命名与辅助解读说明**：前端统一称「分析模型」（清理「门禁模型」等混用文案）；运行详情的分析入口改为「分析模型辅助解读（可选）」折叠区，明确说明它只生成排查建议、不修改门禁判定/保护基线/复核结论；不限次数时显示「不限次数」而非「剩 999999 次」。\n- **无法评估文案**：未执行测试且无法评估的运行统一显示为「无法评估 · 未执行测试」，替代含义模糊的「结果未知」。",
   "files": {
     ".antigravity-plugin/plugin.json": {
-      "sha256": "dbc2ca662f212f83e8008d70ef9dd227f908e1db0352d3888ca33fb101a49007",
+      "sha256": "dafbcbf9aa622bcc4a47be2c4c496da909660ec84c1949c9ffa8d48e8fe0c717",
       "size": 701
     },
     ".codex-plugin/mcp.json": {
@@ -15,7 +15,7 @@
       "size": 187
     },
     ".codex-plugin/plugin.json": {
-      "sha256": "ebfe65f22e87681a00255ad59f6dcb491a439da82e0527eaed58d2c4c5c661a7",
+      "sha256": "528a95c8983fab67392221d99f1a6feb95da2aae6da543928032d7547c7d8728",
       "size": 1346
     },
     ".mcp.json": {
@@ -23,7 +23,7 @@
       "size": 324
     },
     ".zcode-plugin/plugin.json": {
-      "sha256": "f08dd5e78a22247716d01a397c9839a32fcb95d79010db9257900a048396330e",
+      "sha256": "7d547ad499c0276c8331eb39bd2789e5b9cf38ef4e0a5fd20e430afd7c8e6868",
       "size": 2366
     },
     "assets/project-tests.svg": {
@@ -267,8 +267,8 @@
       "size": 85950
     },
     "lib/gate-model.mjs": {
-      "sha256": "143418b4b436e19c7f09333d588616dda51e51cd979b4bddda2c69c3c5db022e",
-      "size": 35574
+      "sha256": "e9f150af0d49233925b5bc0aef4ffaadba0537b9f50d9c603a347e178da36fb0",
+      "size": 35562
     },
     "lib/git_guard/sitecustomize.py": {
       "sha256": "1c5fbabcb7eed134cfef888de77514092e21e19009688b6d9c4fa27d9aefd1f0",
@@ -379,15 +379,15 @@
       "size": 16471
     },
     "mcp/project.html": {
-      "sha256": "665db296c92ac0d051795fe218099daf69bb15efde0eae6b92006cb314ba03df",
-      "size": 298418
+      "sha256": "a005e960e5c232b4e5fc4f375d52c85faf52e1daa2ebbff853e94d099a1d1841",
+      "size": 301195
     },
     "mcp/project.mjs": {
-      "sha256": "98639ad49ea4e7077d4812c13a0f6fa7797b9be307e538d6842bbe3bd2ac59ea",
+      "sha256": "5cc21ce71f0fbfc215d28aac40039563f2fec4cf153ccf452064fca8ea5ba4b8",
       "size": 37511
     },
     "mcp/runtime.mjs": {
-      "sha256": "cf376d6cf46e2962e18a0e45c4fe408dc7de1da9b2620da8594f4e83092875a0",
+      "sha256": "0ba664ee48158bb749fd909c8de1e8671b5bc81dfaa9719fb7293ef16cfc3d5f",
       "size": 21345
     },
     "mcp/server.mjs": {
