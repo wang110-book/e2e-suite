@@ -26,6 +26,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { execFileSync } from 'node:child_process';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DRY = process.argv.includes('--dry');
@@ -130,6 +131,14 @@ for (const site of SITES) {
   if (!DRY) fs.writeFileSync(abs, out);
   console.log(`${DRY ? 'WOULD ' : 'BUMP  '} ${site.file}  ${current || '(none)'} → ${target}`);
   changed++;
+}
+if (!DRY && changed) {
+  try {
+    execFileSync(process.execPath, [path.join(REPO, 'tools', 'update-manifest.mjs')], { stdio: 'inherit', windowsHide: true });
+  } catch (e) {
+    console.error('✖ 更新清单生成失败：' + e.message);
+    process.exitCode = 1;
+  }
 }
 console.log(DRY
   ? `\ndry-run：${changed} 个文件将更新`

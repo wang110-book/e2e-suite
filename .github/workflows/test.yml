@@ -22,6 +22,8 @@ jobs:
           node-version: ${{ matrix.node }}
       - name: 插件与面板版本号一致性
         run: node tools/bump.mjs --check
+      - name: 更新清单与当前插件文件一致
+        run: node tools/update-manifest.mjs --check
       - name: 准备干净的测试临时目录（避开 runner 预置跨用户 junction 临时目录）
         shell: bash
         run: |

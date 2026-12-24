@@ -1,0 +1,95 @@
+#!/usr/bin/env node
+// update-manifest.mjs — 生成/校验 update-manifest.json（面板增量更新清单）
+//
+// 清单列出 e2e-suite/ 插件目录下所有托管文件的相对路径、sha256 与大小；
+// 面板「检查更新」按 tag 读取本清单并只传输/写入变化的文件。
+//
+// 用法：
+//   node tools/update-manifest.mjs          # 生成/刷新 update-manifest.json
+//   node tools/update-manifest.mjs --check  # 校验清单与当前文件/版本一致（CI 用）
+import fs from 'node:fs'
+import path from 'node:path'
+import crypto from 'node:crypto'
+import { fileURLToPath } from 'node:url'
+
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const PLUGIN = path.join(REPO, 'e2e-suite')
+const OUT = path.join(REPO, 'update-manifest.json')
+const CHECK = process.argv.includes('--check')
+
+function sha256(buf) {
+  return crypto.createHash('sha256').update(buf).digest('hex')
+}
+
+function walk(dir, base, acc) {
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (e.name === 'node_modules' || e.name === '.git') continue
+    const full = path.join(dir, e.name)
+    if (e.isDirectory()) walk(full, base, acc)
+    else if (e.isFile()) {
+      const rel = path.relative(base, full).replaceAll('\\', '/')
+      const data = fs.readFileSync(full)
+      acc[rel] = { sha256: sha256(data), size: data.length }
+    }
+  }
+  return acc
+}
+
+function releaseNotes(version) {
+  let text = ''
+  try { text = fs.readFileSync(path.join(REPO, 'CHANGELOG.md'), 'utf8') } catch { return '' }
+  const lines = text.split(/\r?\n/)
+  const esc = version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  let start = lines.findIndex(l => new RegExp(`^##\\s+v?${esc}(?:\\s|$)`).test(l))
+  if (start < 0) start = lines.findIndex(l => /^##\s+未发布/.test(l))
+  if (start < 0) return ''
+  const out = []
+  for (let i = start + 1; i < lines.length; i++) {
+    if (/^##\s/.test(lines[i])) break
+    out.push(lines[i])
+  }
+  return out.join('\n').trim().slice(0, 2000)
+}
+
+function buildManifest() {
+  const version = JSON.parse(fs.readFileSync(path.join(PLUGIN, '.zcode-plugin/plugin.json'), 'utf8')).version
+  const files = walk(PLUGIN, PLUGIN, {})
+  const sorted = Object.fromEntries(Object.entries(files).sort(([a], [b]) => a.localeCompare(b)))
+  return {
+    schemaVersion: 1,
+    version,
+    tag: `v${version}`,
+    generatedAt: new Date().toISOString(),
+    notes: releaseNotes(version),
+    files: sorted,
+  }
+}
+
+if (CHECK) {
+  let existing
+  try { existing = JSON.parse(fs.readFileSync(OUT, 'utf8')) } catch (e) {
+    console.log(`✖ 无法读取 update-manifest.json：${e.message}`)
+    process.exit(1)
+  }
+  const current = buildManifest()
+  let ok = true
+  if (existing.schemaVersion !== 1) { console.log('✖ 清单 schemaVersion 非 1'); ok = false }
+  if (existing.version !== current.version) { console.log(`✖ 清单版本 ${existing.version} ≠ 当前版本 ${current.version}`); ok = false }
+  const oldFiles = existing.files || {}
+  const newKeys = Object.keys(current.files).sort()
+  const added = newKeys.filter(k => !oldFiles[k])
+  const removed = Object.keys(oldFiles).sort().filter(k => !current.files[k])
+  const changed = newKeys.filter(k => oldFiles[k] && (oldFiles[k].sha256 !== current.files[k].sha256 || oldFiles[k].size !== current.files[k].size))
+  if (added.length || removed.length || changed.length) {
+    ok = false
+    console.log(`✖ update-manifest.json 已过期：新增 ${added.length}，变更 ${changed.length}，移除 ${removed.length}`)
+    for (const k of [...added.slice(0, 5).map(x => '+ ' + x), ...changed.slice(0, 5).map(x => '~ ' + x), ...removed.slice(0, 5).map(x => '- ' + x)]) console.log('  ' + k)
+    console.log('  运行 node tools/update-manifest.mjs 重新生成。')
+  }
+  if (ok) console.log(`✔ update-manifest.json 与当前代码一致（${newKeys.length} 个文件，v${current.version}）`)
+  process.exit(ok ? 0 : 1)
+}
+
+const manifest = buildManifest()
+fs.writeFileSync(OUT, JSON.stringify(manifest, null, 2) + '\n')
+console.log(`✔ 已生成 update-manifest.json：${Object.keys(manifest.files).length} 个文件，v${manifest.version}`)
