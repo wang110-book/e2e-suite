@@ -206,8 +206,10 @@ test('另一宿主不能抢先复验，真实写入进程退出后可恢复且�
   assert.equal(run('task_repair',failed,fix).runId,done.runId)
 })
 
-test('补丁写入中断保留意图，重发只给恢复指引；历史失败不会被交接摘要掩盖',t=>{
-  const {root,red,run,resume,write}=fixture(t,{'tests/past.test.mjs':code('past',1,999)})
+for (const related of [true,false]) test('补丁写入中断保留意图，重发只给恢复指引；历史失败'+(related?'涉及当前计价方法，需复核':'来自无关方法，明确交接'),t=>{
+  const past=related ? code('past',1,999)
+    : "import test from 'node:test';import assert from 'node:assert/strict';import {tax} from '../b.mjs';test('past',()=>assert.equal(tax,999))"
+  const {root,red,run,resume,write}=fixture(t,{'tests/past.test.mjs':past})
   const fail=red()
   assert.deepEqual(fail.historical,['past'])
   const rename=fs.renameSync
@@ -225,7 +227,10 @@ test('补丁写入中断保留意图，重发只给恢复指引；历史失败�
   assert.equal(pending.next,'task_verify')
   write('a.mjs',src.replace(fix.before,fix.after))
   const done=run('task_verify',pending)
-  assert.equal(done.next,'report-history')
+  assert.equal(done.next,related?'review-dependency':'report-history')
+  assert.equal(done.state,related?'pending':'completed-with-history')
+  assert.equal(done.assessment.requirements,related?'pending':'passed')
+  if (related) assert.deepEqual(done.dependencies,['past'])
   assert.equal(done.assessment.health,'failed')
   assert.deepEqual(done.historical,['past'])
   assert.equal(done.budget.used,1)

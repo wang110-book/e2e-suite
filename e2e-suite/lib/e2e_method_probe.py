@@ -79,6 +79,7 @@ class _Probe:
         if resume is None:
             raise ValueError("unsupported lazy function tracing")
         record = {key: method[key] for key in ("id", "file", "name", "line", "digest")}
+        record["traceCallers"] = bool(method.get("traceCallers"))
         record["calls"] = 0
         self.methods.append(record)
         self.targets.setdefault((name, first), []).append((canonical, codes[0], resume, record))
@@ -99,6 +100,10 @@ class _Probe:
             # invocation; collection-started objects must not earn fresh evidence.
             if canonical == file and code == expected and (resume < 0 or frame.f_lasti == resume):
                 record["calls"] += 1
+                if record.get("traceCallers") and getattr(self, "caller", None):
+                    callers = record.setdefault("callers", [])
+                    if self.caller not in callers:
+                        callers.append(self.caller)
 
     def begin(self):
         if self.active or not self.complete:
@@ -204,10 +209,11 @@ def pytest_configure(config):
         _probe.complete = False
 
 
-def _phase():
+def _phase(item):
     if _probe is None:
         yield
         return
+    _probe.caller = str(Path(item.path).resolve())
     installed = _probe.begin()
     try:
         yield
@@ -218,17 +224,17 @@ def _phase():
 
 @pytest.hookimpl(hookwrapper=True, tryfirst=True)
 def pytest_runtest_setup(item):
-    yield from _phase()
+    yield from _phase(item)
 
 
 @pytest.hookimpl(hookwrapper=True, tryfirst=True)
 def pytest_runtest_call(item):
-    yield from _phase()
+    yield from _phase(item)
 
 
 @pytest.hookimpl(hookwrapper=True, tryfirst=True)
 def pytest_runtest_teardown(item, nextitem):
-    yield from _phase()
+    yield from _phase(item)
 
 
 @pytest.hookimpl(trylast=True)

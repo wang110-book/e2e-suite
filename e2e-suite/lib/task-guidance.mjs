@@ -68,5 +68,33 @@ export function guidance(root, task, assets, reason) {
   const eligibleChecks = recommendations.map(item => item.test)
   const blocked = !methodIds.length ? 'no-pure-method' : !checks.length ? 'no-missing-check'
     : !eligibleChecks.length ? 'no-target' : null
-  return { protectedFiles, methodIds, eligibleChecks, recommendations, canBackfill: !blocked, reason: blocked }
+  const boundaryTargets = []
+  if (task.assessment?.boundaryGaps?.length && ['node-test', 'pytest'].includes(task.runner)) {
+    const usedFiles = new Set(recommendations.map(r => r.file.toLowerCase()))
+    const seenMethods = new Set()
+    for (const gap of task.assessment.boundaryGaps) {
+      if (seenMethods.has(gap.method)) continue
+      const entries = assets.methods.filter(m => m.id === gap.method)
+      if (entries.length !== 1 || !task.files.includes(entries[0].file) || !templateMethod(task.runner, entries[0])) continue
+      seenMethods.add(gap.method)
+      const slug = entries[0].name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'method'
+      const pySlug = entries[0].name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'method'
+      const probeLabel = task.runner === 'pytest'
+        ? `tests/test_boundary_${pySlug}.py::test_boundary_${pySlug}`
+        : `boundary-${slug}`
+      const rec = recommend(root, assets, task.runner, [probeLabel]).find(r => !usedFiles.has(r.file.toLowerCase()))
+      if (rec) usedFiles.add(rec.file.toLowerCase())
+      boundaryTargets.push({
+        method: gap.method,
+        file: gap.file,
+        kind: gap.kind,
+        severity: gap.severity,
+        suggestedTestFile: rec?.file ?? null,
+      })
+    }
+  }
+  return {
+    protectedFiles, methodIds, eligibleChecks, recommendations, canBackfill: !blocked, reason: blocked,
+    ...(boundaryTargets.length ? { boundaryTargets } : {}),
+  }
 }

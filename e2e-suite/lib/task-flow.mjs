@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { projectDir, sessionKey } from './project-store.mjs'
+import { projectDir, sessionKey, atomicWriteFile } from './project-store.mjs'
 import { hash } from './task-assets.mjs'
 import { profile } from './task-cost.mjs'
 
@@ -19,7 +19,8 @@ export function trackTask(project, session, name, args, invoke) {
     duplicate = !!result?.duplicate
     return result
   } catch (error) {
-    code = error.details?.code || 'other'
+    const rawCode = error.details?.code
+    code = typeof rawCode === 'string' && /^[a-z][a-z0-9-]{0,60}$/.test(rawCode) ? rawCode : 'other'
     throw error
   } finally {
     if (!duplicate) try {
@@ -28,6 +29,12 @@ export function trackTask(project, session, name, args, invoke) {
       const key = hash(JSON.stringify([sessionKey(session),name,target]))
       const dest = file(project.root)
       fs.mkdirSync(path.dirname(dest), {recursive:true})
+      if (fs.existsSync(dest) && fs.statSync(dest).size > 262144) {
+        const buf = fs.readFileSync(dest)
+        const tail = buf.subarray(Math.max(0, buf.length - 65536)).toString('utf8')
+        const firstNl = tail.indexOf('\n')
+        atomicWriteFile(dest, firstNl >= 0 ? tail.slice(firstNl + 1) : '')
+      }
       fs.appendFileSync(dest, JSON.stringify({at:Date.now(), name, key, code, ms, cost}) + '\n', {mode:0o600})
     } catch { /* 统计不可用时继续执行原任务 */ }
   }

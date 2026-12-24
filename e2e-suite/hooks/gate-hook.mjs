@@ -6,69 +6,104 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { hostSession, settingsFor } from '../lib/project-store.mjs'
-import { findRoot, markEdit, runGate, log, stateFor } from '../lib/gate-core.mjs'
+import { findRoot, markEdit, runGate, log, stateFor, shouldBlockFakeGreen } from '../lib/gate-core.mjs'
+import { ensureAutoBaseline } from '../lib/auto-baseline.mjs'
 import { finishManaged } from '../lib/managed.mjs'
 
-let raw = ''
-for await (const chunk of process.stdin) raw += chunk
-let input = {}
-try { input = JSON.parse(raw || '{}') } catch {}
-const event = input.hook_event_name || input.hookEventName || ''
-const projectRoot = findRoot(input.cwd || process.env.ZCODE_PROJECT_DIR || process.env.CLAUDE_PROJECT_DIR || process.cwd())
-const st = stateFor(projectRoot)
-const workspace = process.env.ZCODE_PROJECT_DIR || process.env.CLAUDE_PROJECT_DIR || projectRoot
-const session = hostSession() || input.session_id || input.sessionId
-
-if (event === 'PostToolUse') {
-  const fp = input?.tool_input?.file_path || input?.tool_input?.notebook_path || ''
-  if (fp) {
-    try {
-      const { values } = settingsFor(workspace, session)
-      if (values.level === 0) process.exit(0)
-      const r = markEdit(projectRoot, path.resolve(input.cwd || projectRoot, fp))
-      // 写时提醒：测试文件放错位置/命名不符发现规则时立刻反馈（不拦截，STDERR 供 agent 看到）
-      if (values.namespaceWarnings && r?.nsWarning) {
-        process.stderr.write(`[test-gate][namespace] ${r.nsWarning.msg}\n  → ${r.nsWarning.fix}\n`)
-      }
-    } catch (e) {
-      // 写时记脏失败不能影响工具调用本身
-      process.stderr.write(`[test-gate] 写时检查失败：${e?.message || e}\n`)
+const MAX_STDIN_BYTES = 4 * 1024 * 1024
+try {
+  let raw = ''
+  process.stdin.setEncoding('utf8')
+  for await (const chunk of process.stdin) {
+    raw += chunk
+    if (Buffer.byteLength(raw, 'utf8') > MAX_STDIN_BYTES) {
+      process.stderr.write('[test-gate] ⚠ hook 输入超出上限，本次跳过检查\n')
+      process.exit(0)
     }
   }
-  process.exit(0)
-}
+  let input = {}
+  try { input = JSON.parse(raw || '{}') } catch {}
+  const event = input.hook_event_name || input.hookEventName || ''
+  const projectRoot = findRoot(input.cwd || process.env.ZCODE_PROJECT_DIR || process.env.CLAUDE_PROJECT_DIR || process.cwd())
+  const st = stateFor(projectRoot)
+  const workspace = process.env.ZCODE_PROJECT_DIR || process.env.CLAUDE_PROJECT_DIR || projectRoot
+  const session = hostSession() || input.session_id || input.sessionId
 
-if (event === 'Stop') {
-  if (process.env.TEST_GATE_SKIP === '1') {
-    try { fs.unlinkSync(st.markerPath) } catch {}
-    log(st, 'SKIP env — 跳过一次')
+  if (event === 'PostToolUse') {
+    const fp = input?.tool_input?.file_path || input?.tool_input?.notebook_path || ''
+    if (fp) {
+      try {
+        const { values } = settingsFor(workspace, session)
+        if (values.level === 0) process.exit(0)
+        const r = markEdit(projectRoot, path.resolve(input.cwd || projectRoot, fp))
+        // 写时提醒：测试文件放错位置/命名不符发现规则时立刻反馈（不拦截，STDERR 供 agent 看到）
+        if (values.namespaceWarnings && r?.nsWarning) {
+          process.stderr.write(`[test-gate][namespace] ${r.nsWarning.msg}\n  → ${r.nsWarning.fix}\n`)
+        }
+        if (values.autoBaseline !== false) {
+          try { ensureAutoBaseline(projectRoot, { session }) } catch {}
+        }
+      } catch (e) {
+        // 写时记脏失败不能影响工具调用本身
+        process.stderr.write(`[test-gate] 写时检查失败：${e?.message || e}\n`)
+      }
+    }
     process.exit(0)
   }
-  // 门禁自身崩溃绝不能变成会话阻塞（"门禁坏了不卡人"）：未捕获异常按 unevaluated 处理。
-  let r
-  try {
-    r = finishManaged(projectRoot,workspace,session,input.event_id) || runGate(projectRoot, { workspace, session })
-  } catch (e) {
-    try { log(st, `门禁异常 — ${e?.stack || e}`) } catch {}
-    process.stderr.write(`[test-gate] ⚠ 本次门禁无法评估（内部异常：${e?.message || e}）——未通过把关，请手动确认测试状态\n`)
+
+  if (event === 'Stop') {
+    if (process.env.TEST_GATE_SKIP === '1') {
+      try { fs.unlinkSync(st.markerPath) } catch {}
+      log(st, 'SKIP env — 跳过一次')
+      process.exit(0)
+    }
+    // 门禁自身崩溃绝不能变成会话阻塞（"门禁坏了不卡人"）：未捕获异常按 unevaluated 处理。
+    let r
+    try {
+      r = finishManaged(projectRoot,workspace,session,input.event_id) || runGate(projectRoot, { workspace, session })
+    } catch (e) {
+      try { log(st, `门禁异常 — ${e?.stack || e}`) } catch {}
+      process.stderr.write(`[test-gate] ⚠ 本次门禁无法评估（内部异常：${e?.message || e}）——未通过把关，请手动确认测试状态\n`)
+      process.exit(0)
+    }
+    let policyValues = {}
+    try { policyValues = settingsFor(workspace, session).values || {} } catch {}
+    if (policyValues.level !== 0 && policyValues.autoBaseline !== false) {
+      try {
+        const ab = ensureAutoBaseline(projectRoot, { session })
+        if (ab?.triggered) {
+          process.stderr.write('[test-gate] 正在后台基于干净 HEAD 自动建立保护基线（不影响当前未提交改动）…\n')
+        }
+      } catch {}
+    }
+    const fakeGreenBlock = r.decision === 'unevaluated' && shouldBlockFakeGreen(r.reason, policyValues)
+    if (r.repeatOf) {
+      const hardBlock = r.decision === 'block' || fakeGreenBlock
+      process.stderr.write(`[test-gate] 重复问题（${r.reason}）· ${hardBlock ? '仍拦截' : r.pending ? '未通过验证' : '仍有已知失败'}，详见运行记录 ${r.runId}\n`)
+      if (fakeGreenBlock) process.stderr.write('[test-gate] 严格/L5自主模式禁止未执行测试或缺少有效汇总的假绿放行，请修复测试命令或补齐测试后再试。\n')
+      process.exit(hardBlock ? 2 : 0)
+    }
+    for (const m of r.messages || []) process.stderr.write(`[test-gate] ${m}\n`)
+    for (const w of r.nsWarnings || []) {
+      process.stderr.write(`[test-gate][namespace] ${w.msg}\n  → ${w.fix}\n`)
+    }
+    if (r.tail) process.stderr.write(r.tail + '\n')
+    if (r.decision === 'block') { log(st, `打回 reason=${r.reason}`); process.exit(2) }
+    if (fakeGreenBlock) {
+      log(st, `打回假绿 reason=${r.reason}`)
+      process.stderr.write(`[test-gate] 严格/L5自主模式拦截假绿（${r.reason}）：请确认测试命令真实执行了测试用例并产生可解析汇总。\n`)
+      process.exit(2)
+    }
+    // unevaluated：无法评估（超时/工具缺失/输出不可解析）——默认不卡会话，但必须显式告警，
+    // 绝不能让它看起来像一次绿色的把关
+    if (r.decision === 'unevaluated' && !r.duplicate) {
+      log(st, `无法评估 reason=${r.reason}`)
+      process.stderr.write(`[test-gate] ⚠ 本次门禁无法评估（${r.reason}）——未通过把关，请手动确认测试状态\n`)
+    }
     process.exit(0)
-  }
-  if (r.repeatOf) {
-    process.stderr.write(`[test-gate] 重复问题（${r.reason}）· ${r.decision === 'block' ? '仍拦截' : r.pending ? '未通过验证' : '仍有已知失败'}，详见运行记录 ${r.runId}\n`)
-    process.exit(r.decision === 'block' ? 2 : 0)
-  }
-  for (const m of r.messages || []) process.stderr.write(`[test-gate] ${m}\n`)
-  for (const w of r.nsWarnings || []) {
-    process.stderr.write(`[test-gate][namespace] ${w.msg}\n  → ${w.fix}\n`)
-  }
-  if (r.tail) process.stderr.write(r.tail + '\n')
-  if (r.decision === 'block') { log(st, `打回 reason=${r.reason}`); process.exit(2) }
-  // unevaluated：无法评估（超时/工具缺失/输出不可解析）——不卡会话，但必须显式告警，
-  // 绝不能让它看起来像一次绿色的把关
-  if (r.decision === 'unevaluated' && !r.duplicate) {
-    log(st, `无法评估 reason=${r.reason}`)
-    process.stderr.write(`[test-gate] ⚠ 本次门禁无法评估（${r.reason}）——未通过把关，请手动确认测试状态\n`)
   }
   process.exit(0)
+} catch (e) {
+  process.stderr.write(`[test-gate] ⚠ 门禁入口异常（${e?.message || e}）——本次未验证，请手动确认测试状态\n`)
+  process.exit(0)
 }
-process.exit(0)

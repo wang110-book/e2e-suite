@@ -26,7 +26,7 @@ function methodView(m) {
 
 function hintView(hints) {
   if (!hints) return
-  const g = bounded(hints,['protectedFiles','methodIds','eligibleChecks','recommendations','changedFiles'])
+  const g = bounded(hints,['protectedFiles','methodIds','eligibleChecks','recommendations','changedFiles','boundaryTargets'])
   if (g.truncated?.protectedFiles) g.notice = '冻结清单已截断。仅新增独立测试文件，完整清单用 task_get view=full。'
   return g
 }
@@ -79,9 +79,9 @@ export function relatedAssets(task, assets) {
   }
 }
 
-const taskFields = ['id','revision','state','reason','used','limit','effectiveLimit','stalled','managed']
+const taskFields = ['expectationBasis','id','revision','state','reason','used','limit','effectiveLimit','stalled','managed']
 function assessment(a) {
-  if (a) return bounded(a,['regressions','historical','unexpected'])
+  if (a) return bounded(a,['regressions','historical','unexpected','committedRegressions','dependencies','boundaryGaps','recovered','recurring'])
 }
 
 export function compactTask(name, task) {
@@ -92,6 +92,10 @@ export function compactTask(name, task) {
   if (task.coverageSource && task.added.length) result.coverageSource=task.coverageSource
   if (task.faultProtection) result.faultProtection=task.faultProtection
   if (task.resumedTest) result.resumedTest=task.resumedTest.file
+  if (name === 'task_start' && task.committedRegressions?.length) {
+    result.committedRegressions = task.committedRegressions.slice(0, 5)
+    result.hint = `当前提交已有 ${task.committedRegressions.length} 项提交前历史失败（已隔离且保留原基线），其余 ${task.protectedCases.length} 项绿灯用例继续受保护；请专注完成本任务，勿盲目修改无关代码。`
+  }
   if (task.testPlan && name!=='task_verify') {
     result.testPlan=task.testPlan.slice(0,5)
     result.autoBackfill=task.autoBackfill!==false && task.testPlan[0].strategy!=='supply-matrix'
@@ -122,6 +126,9 @@ export function compactTask(name, task) {
   }
   if (success) {
     result.next = 'done'
+    if (task.assessment?.boundaryGaps?.length) {
+      result.hint = '存在未覆盖边界（见 assessment.boundaryGaps），建议按独立业务预期调用 task_backfill 补充边界测试，勿依据当前实现猜测预期值。'
+    }
     return result
   }
   if (last?.repeatFailure && ['task_verify','task_repair'].includes(name)) {

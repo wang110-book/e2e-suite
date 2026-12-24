@@ -3,17 +3,56 @@
 前后端联动测试的**技能家族 + 测试门禁**，设计为可跨平台迁移的测试能力资产。
 本仓库同时是一个**插件市场**——客户端添加市场后可直接安装（一个整包，全功能）。
 
-**v1.3.0** 已正式合入[项目控制台与配置服务](docs/design/configuration.md)、L3–L5 任务验收与可验证资产闭环（[Phase 5](docs/design/phase-5.md)）、可选独立门禁分析模型以及多运行器证据与宿主兼容矩阵（[Phase 6](docs/design/phase-6.md)）。[产品需求](docs/design/product.md)与[实施路线](docs/design/roadmap.md)记录各阶段能力和后期可选扩展。
+**v1.4.0** 包含[项目控制台与配置服务](docs/design/configuration.md)、Antigravity 原生钩子与控制面板交互升级、L3–L5 任务验收与可验证资产闭环（[Phase 5](docs/design/phase-5.md)）、可选独立门禁分析模型以及多运行器证据与宿主兼容矩阵（[Phase 6](docs/design/phase-6.md)）。[产品需求](docs/design/product.md)与[实施路线](docs/design/roadmap.md)记录各阶段能力和后期可选扩展。
 
-## 项目控制台（开发分支）
+[第七阶段工作区说明](docs/design/phase-7.md)涵盖执行证据、选测保护、冲突恢复和模型请求权限。连接测试及失败请求均计入每日上限，技能正文需单独授权。旧版已验证但尚未应用的候选可能需要重新验证。
 
-在支持的本地工作区打开插件面板，或在会话中说“打开当前项目的测试控制台”。多根工作区先选择目标项目。总览显示最近运行、可用等级和收工检查状态。设置页默认保存到本机当前项目。每个字段标出来源，保存后下一次调度生效。运行记录可按判定和会话筛选，点开查看当时的配置、测试尝试和失败证据。
+### 如何看懂任务结果
+
+| 任务结果 | 下一步 |
+|---|---|
+| `verified` | 本次需求和完整测试均通过。结论限于实际验证的规则与样例。 |
+| `completed-with-history` | 本次检查通过，完整入口仍有历史失败。列出失败项，停止重复修补无关代码。 |
+| `pending / historical-dependency` | 本次需求可能依赖仍失败的功能。核对 `dependencies` 指向的历史用例，在新调用处补边界样例后复验。 |
+| `pending / boundary-review` | 已有方法改动涉及未覆盖边界。核对是否为误改，或按独立业务预期补充边界测试后完整复验，勿依据当前实现猜测预期值。 |
+| `assertion-review` | 旧断言或输入范围已变化。即使同时有已提交的失败，也须恢复或复核保护资产。 |
+
+Phase 7.1–7.3 在严格模式和 L5 自主模式下拦截零执行、缺少测试汇总及入口变化造成的假绿。默认模式保留警告。受控修复与自动补测受测试文件和 Git 写入检查约束。计划方法尚未实现时，补齐实现再调用 `task_verify` 可重试未落盘的自动补测。失败摘要会过滤常见凭据格式，仍应避免在异常中输出机密。面板显示运行代码的构建摘要和近期失败记录。详见[历史失败与验收范围](docs/design/phase-7.md#phase-73)。
+
+## 首次打开测试门禁
+
+| 客户端 | 打开面板 | 目录列表为空时 |
+| --- | --- | --- |
+| [ZCode Desktop](https://zcode.z.ai/cn/docs/ADE-tools) | 在本地工作区进入会话，点右侧面板的「+」→「测试门禁」 | 从命令中心打开本地工作区，再在该项目会话中打开面板 |
+| [Antigravity App](https://antigravity.google/docs/mcp-apps/) | 插件根目录为 `e2e-suite/`。在侧栏插件菜单或左侧 Plugins 打开「测试门禁」 | 点击「添加项目」选择本机文件夹。若客户端管理工作区目录，新建项目时用 Add Folder 添加文件夹，再从项目会话打开面板 |
+| [ChatGPT Apps](docs/chatgpt.md) | 运行 `npm run mcp:chatgpt -- --root <项目目录> --token <强口令>`，经 HTTPS 隧道将 `/mcp` 接入连接器（`text/html+skybridge`） | 在服务端通过 `--root` 或 `E2E_SUITE_PROJECT_DIRS` 显式授权本地目录 |
+| [OpenAI Codex](docs/chatgpt.md#二openai-codexcodex-cli--codex-app-本地直连) | 使用 `e2e-suite/.codex-plugin/plugin.json` 或在 `~/.codex/config.toml` 配置本地 stdio `server.mjs`（`E2E_SUITE_HOST=codex`） | 确认 Codex 当前工作区或环境变量指向目标项目目录 |
+
+1. 在「选择项目」中按名称或路径搜索，核对完整路径后点击目录。列表包括工作区和下一层有项目标记的文件夹。
+2. 选到上层文件夹时，如果没有检测到测试命令，可点「浏览子目录」逐层打开，再点「选择此目录」。用「切换项目」返回列表，用右上角刷新按钮重新读取目录。
+3. 选中项目只查看状态。运行测试、创建和验证任务、建立基线或重放候选都可能执行项目代码，请先确认项目和候选来源可信。
+
+| 面板 | 常用操作 |
+| --- | --- |
+| 总览 | 选择全部测试、交付检查或局部反馈。查看运行结果、门禁判定和实际生效的能力。最近最多 50 次运行按时间排列，柱高代表耗时，点击柱子打开详情。 |
+| 运行记录 | 按判定、待复核拦截、会话、日期和模块筛选。提交复核前需确认，漏测或假绿会登记为项目缺陷。 |
+| 任务 | 从干净的 Git 提交新建任务，填写验收条件和对应测试名。授权文件留空表示不授予修复范围。可切换最近 20 项任务，有会话标识时按会话隔离。 |
+| 资产与技能 | 登记缺陷，再为缺陷登记回归测试、选测规则或共享方法。展开候选核对内容，重放并验证。应用需要有效 L5 权限，写入文件前请核对完整内容。 |
+| 设置 | 检查策略和分析模型分别保存。模型的项目配置可以恢复继承，清除已存密钥需单独操作。API Key 模式使用本机明文文件，推荐环境变量模式。 |
+
+运行判定为「放行」时仍可能存在已知失败。柱图按门禁判定着色，点击指标进入对应的全部历史记录。仅局部反馈不足以证明完整回归通过。
+
+反重力没有提供工作区根目录时，本地 App 面板可从 `~/.gemini/config/projects` 列出已保存且仍存在的本机项目。列表仅供面板选择，选中后才建立本次连接的绑定。可在 `mcp_config.json` 中将 `E2E_SUITE_RECENT_PROJECTS` 设为 `0` 关闭。额外选择文件夹时 Windows 使用系统对话框，macOS 使用 osascript，Linux 需要 Zenity。客户端提供工作区根目录时，以该列表为准。
+
+在 Antigravity 和 ZCode 中，仅宿主会话挂载的工作区目录会执行回复结束后的自动收工检查；通过面板「添加项目」或最近项目清单单独打开、未挂载到当前会话的目录仅支持手动运行。其他没有交互页面的客户端可以调用 `project_overview`，传入 `view: "projects"` 获取当前已绑定目录列表。
+
+大项目可以先点「单次设置」，选择「15 分钟」，再点「立即验证」。单次时限不会改写项目默认值。测试工具单独规定的超时仍然有效。
 
 例如，想把某个项目的前台预算调整到 5 秒，在「设置」中选择「本机当前项目」，填入 5 并保存。其他会话可读取这个默认值。临时验证时使用「只用一次」，或在宿主提供可靠会话标识时选择「仅本次会话」。保存后可撤销该层最近一次修改。
 
 ### 在改动前保护已有功能
 
-在有干净 Git 提交的 Node 原生测试或 pytest 项目中，打开「总览 → 准备基线」，可填写要保护的行为，点击「运行并建立基线」。这一步会执行测试。已有改动时不会把当前结果倒推成旧版本状态。收工默认优先检查受影响范围，也可在「设置」中选择「完整入口」。
+已安装插件后，在有 Git 提交的 Node 原生测试、pytest、Jest 或 Vitest 项目中，**默认开启无感自动基线（`autoBaseline`）**：当编辑代码或打开控制面板时若尚无基线，插件会在后台基于干净的 `HEAD` 快照自动建立保护基线，**即使当前工作区已有未提交改动也不会把半成品混入基线，也不会打断你的编码**。也可随时在「总览 → 修改前的测试基线」点击「运行并建立基线」（支持 `fromHead: true` 从干净 `HEAD` 快照立即采集）。收工默认优先检查受影响范围，也可在「设置」中选择「完整入口」。
 
 前台超时后可以在总览启动后台完整复验。运行详情保留测试范围、基线提交、缺失用例及复验来源。遇到误拦、漏测或假绿时，可在详情中提交复核。详见[保护基线与指标口径](docs/design/configuration.md#修改前保护与复核)。
 
@@ -25,7 +64,7 @@
 
 [4.8 自主测试质量](docs/design/phase-4-8.md)将测试计划接入首次验收。已有明确分段或项目预先提交的业务规则时，可自动补测。唯一纯函数也可在 `task_verify` 同次提供 matrix。受控预期纠错和动态测试保护见[操作约定](docs/design/tasks.md#phase-48-自主补测和预期纠错)。
 
-[4.9 历史测试资产保护与业务故障检出](docs/design/phase-4-9.md)跟踪旧测试的输入和预期，改进整数关系抽样与连续开发中的首次验证。第五阶段暂缓。
+[4.9 历史测试资产保护与业务故障检出](docs/design/phase-4-9.md)跟踪旧测试的输入和预期，改进整数关系抽样与连续开发中的首次验证。
 
 [4.7 业务行为覆盖](docs/design/phase-4-7.md)支持把需求中的多个输入和预期合并为一份测试。整数分段默认检查边界和代表值，可按需遍历小范围的全部整数。通过后可用 `task_probe` 检查测试能否发现典型错误。失败后只新增了独立测试时，可随修复补丁一起完整复验。参见[运费示例](docs/design/tasks.md#phase-47-业务行为补测)。
 
@@ -43,7 +82,7 @@
 
 默认请求 L3，可在满足条件时补测。任务内修复需要用户明确开启 L4 或更高等级、自主模式和「任务内修复」，并保留正数预算。使用方式和适用边界见[开发任务流程](docs/design/tasks.md)。
 
-Phase 4.1 增加了补测输入预检、重复编码纠错和外部编辑计数。若参数本身是数组或对象，请传原生 JSON 值。已生成的测试若需要纠错，先读[保护规则与参数示例](docs/design/phase-4-1.md)。第五阶段暂缓。
+Phase 4.1 增加了补测输入预检、重复编码纠错和外部编辑计数。若参数本身是数组或对象，请传原生 JSON 值。已生成的测试若需要纠错，先读[保护规则与参数示例](docs/design/phase-4-1.md)。
 
 ## 安装（推荐：插件市场）
 
@@ -57,9 +96,9 @@ wang110-book/e2e-suite
 
 | 组成 | 内容 |
 |---|---|
-| skills/（22 个） | 总控 frontend-backend-e2e + 19 个契约化家族成员（含 test-namespace 命名空间、harness-scaffold 脚手架蓝图、gate-preflight / tdd-loop / test-case-design）+ gate-guide 门禁指南 + e2e-env-setup（detached，仅显式调用） |
+| skills/（3 个顶层入口） + catalog/skills/（19 个按需子技能） | 仅常驻 `frontend-backend-e2e`、`gate-guide`、`test-namespace`（显著降低常驻 Skill Token）；其余 19 个按需经 `family_skills` 读取，并支持复制到项目层（`.e2e-suite/skills/`）或全局层（`~/.e2e-suite/skills/`）导入自定义技能、停用去契约与彻底卸载 |
 | hooks/ | Stop 收工把关：改完代码自动跑测试栈，基线全自动、抖动隔离、回归拦截 |
-| mcp/ | `test_gate_status` / `test_gate_run` / `test_gate_reset` + `family_skills`（家族发现与编排入口） |
+| mcp/ | `project_overview` / `project_run` / `settings_*` / `runs_*` / `task_*` / `l5_assets`（含 `propose_and_verify`）/ `gate_model` / `test_gate_*` / `family_skills` + 面板专属 `modules_manage`（4 大工具能力包双层开关、三层技能、设计目标）与 `qa_assist`（全链路本地确定性兜底） |
 
 ## 仓库结构
 
@@ -67,16 +106,23 @@ wang110-book/e2e-suite
 marketplace.json           市场清单（github 源格式；.claude-plugin/ 下同步一份兼容）
 CHANGELOG.md               版本历史（对外行为变化；发版时与 bump 同步维护）
 e2e-suite/                 唯一插件（一体化）
-  ├─ .zcode-plugin/plugin.json   插件清单（声明 skills + hooks + mcpServers）
+  ├─ .zcode-plugin/plugin.json        ZCode 插件清单（声明 skills + hooks + mcpServers）
+  ├─ .antigravity-plugin/plugin.json  Antigravity 插件清单
+  ├─ .codex-plugin/plugin.json        OpenAI Codex 插件清单（配套 .codex-plugin/mcp.json）
+  ├─ mcp/http-server.mjs              Streamable HTTP MCP 服务（ChatGPT Apps / Skybridge）
+  ├─ mcp/runtime.mjs                  共享 MCP 协议分发核心（stdio / HTTP 共用）
+  ├─ hooks.json                       Antigravity 钩子配置（PostToolUse / Stop）
+  ├─ mcp_config.json                  Antigravity MCP 服务配置
   ├─ skills/<22 个技能>
-  ├─ lib/gate-core.mjs     平台无关判定引擎
-  ├─ lib/gate-cli.mjs      任意宿主 CLI 入口
-  ├─ lib/family.mjs        家族成员发现与 before/after 拓扑编排
-  ├─ hooks/                ZCode Stop/PostToolUse 薄壳
-  └─ mcp/server.mjs        MCP stdio 薄壳
-tests/unit/gate-core.test.mjs  门禁与编排的回归测试（node --test，零依赖）
+  ├─ lib/gate-core.mjs                平台无关判定引擎
+  ├─ lib/gate-cli.mjs                 任意宿主 CLI 入口
+  ├─ lib/family.mjs                   家族成员发现与 before/after 拓扑编排
+  ├─ hooks/                           ZCode / Antigravity Stop & PostToolUse 薄壳
+  └─ mcp/                             MCP stdio 薄壳（`server.mjs`）、控制台面板（`project.html`）、后台执行器（`tool-worker.mjs`）
+tools/install.mjs                     本机热调部署（支持 `--antigravity` / `--all`）
+tests/unit/gate-core.test.mjs         门禁与编排的回归测试（node --test，零依赖）
 .github/workflows/test.yml     CI：Node 20/22 × Ubuntu/Windows + 版本号一致性
-tools/bump.mjs             统一五处版本号（发版必跑，否则客户端更新不到）
+tools/bump.mjs             统一版本号（发版必跑，否则客户端更新不到）
 tools/sync.mjs             本机已安装插件/运行时 → 本仓库（维护者同步改动）
 tools/install.mjs          本仓库 → 本机运行时（维护者热调，版本门控）
 ```
@@ -85,16 +131,16 @@ tools/install.mjs          本仓库 → 本机运行时（维护者热调，版
 
 ZCode 的插件更新是**版本号驱动**的：`marketplace.json` 里的 `version` 不变，即使仓库代码变了，客户端执行 `zcode plugins update` 也只会得到 `already up to date`，已安装缓存（`cache/<市场>/<插件>/<版本>/`）不会重新拉取。
 
-所以**每次发版必须改版本号**，且五处要一致：
+因此**每次发版必须同步版本号**。
 
 ```bash
-node tools/bump.mjs 1.3.0     # 统一 package.json / 两份 marketplace / plugin.json / server.mjs
+node tools/bump.mjs 1.3.0     # 同步仓库、市场、两端插件清单及 MCP 服务和面板版本
 # 在 CHANGELOG.md 顶部追加本次条目（新增/修复/变更三栏，只记对外行为）
 npm test
 git add -A && git commit -m "..." && git push
 ```
 
-`bump.mjs --check` 会校验五处是否一致，已接入回归测试用例，漏改会被门禁拦下。
+`bump.mjs --check` 会校验所有版本号，已接入回归测试用例，漏改会被门禁拦下。
 
 客户端更新（三步，缺一不可）：
 
@@ -127,7 +173,7 @@ zcode plugins update e2e-suite@e2e-suite   # 先刷新市场再拉新版本
 | `test_gate_reset` | 清除修改前保护基线、观察基线、绿史、隔离区和脏标记，保留运行历史 | 仅在用户明确要求重置时 |
 | `family_skills` | **家族测试入口**：扫描契约块发现全部在册成员，返回清单（phase/inputs/outputs）+ 按 `before`/`after` 拓扑排出的执行计划（env→design→exec→assert→report，custom 按约束插入；成环会显式报告 conflicts） | 想知道"这个项目装了哪些家族成员、联动该按什么顺序跑"；拿到计划后用宿主 Skill 工具逐个加载执行 |
 
-拦截本身在 hooks（Stop 收工把关）——MCP 工具只能被模型主动调用，无强制力；两者配合：hook 管"别忘了跑"，MCP 管"随时可查可触发"。`family_skills` 只发现与排程，不加载技能——加载与计划确认是宿主/用户的职责（编排红线不变）。
+拦截本身在 hooks（Stop 收工把关）——MCP 工具只能被模型主动调用，无强制力；两者配合：hook 管"别忘了跑"，MCP 管"随时可查可触发"。`family_skills` 默认只发现与排程，不自动加载技能；传入 `skill` 参数可按需读取单个已开启技能的正文（供主模型核对契约与步骤），实际加载与计划确认仍是宿主/用户的职责（编排红线不变）。
 
 ### 三种判定结果
 
@@ -173,7 +219,10 @@ CLI 的 `--ci`（或环境变量 `CI=true`）运行完整项目测试入口。�
 ```bash
 npm test          # Node 自动发现单测与 Node/MCP 集成测试
 npm run test:pytest # 真实 pytest 集成测试，需先安装 pytest
+npm run test:panel  # Chromium 浏览器与真实 MCP 进程，需 Playwright
 ```
+
+面板验收可使用 `npm install --no-save --no-package-lock --ignore-scripts playwright@1.64.1` 和 `npx playwright install chromium` 准备依赖，也可通过 `NODE_PATH` 使用已有 Playwright。按需设置 `PANEL_OUTPUT` 保存截图。脚本使用临时 Git 项目和隔离配置，模拟 Antigravity 与 ZCode 的消息桥接，不代表真实客户端已通过验收。
 
 单测位于 `tests/unit/`，真实运行器和 MCP 测试位于 `tests/integration/`。CI 在 Node 20/22 × Ubuntu/Windows 上执行两组测试，并独立检查版本一致性。
 

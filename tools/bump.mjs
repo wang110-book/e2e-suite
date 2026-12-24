@@ -5,21 +5,24 @@
 //   ZCode 的插件更新是**版本号驱动**的：marketplace.json 里的 version 不变，
 //   即使仓库代码变了，`zcode plugins update` 也会回 "already up to date"，
 //   已安装缓存按 version 目录固定（cache/<market>/<plugin>/<version>/），不会重拉。
-//   版本号散落在 5 个文件里，手工同步必漏——漏了就等于这次更新没人能收到。
+//   插件清单与 MCP 握手版本都由本脚本同步。
 //
-// 同步范围（这 5 处必须一致）：
+// 同步范围：
 //   package.json                                 仓库自身（门禁锚点）
 //   marketplace.json                             plugins[0].version
 //   .claude-plugin/marketplace.json              plugins[0].version（兼容副本）
 //   e2e-suite/.zcode-plugin/plugin.json          插件清单
-//   e2e-suite/mcp/server.mjs                     SERVER.version（运行时自报版本）
+//   e2e-suite/.antigravity-plugin/plugin.json    反重力插件清单
+//   e2e-suite/.codex-plugin/plugin.json          Codex 插件清单
+//   e2e-suite/mcp/project.html                   面板握手
+//   e2e-suite/mcp/runtime.mjs                    SERVER.version（运行时自报版本）
 //
 // 刻意不动：README.md / suite-contract.md 里的 "v1.2.0" 是历史叙述，不是当前版本。
 //
 // 用法：
 //   node tools/bump.mjs 1.3.0          # 写入
 //   node tools/bump.mjs 1.3.0 --dry    # 只报告
-//   node tools/bump.mjs --check        # 只校验五处是否一致（CI 用，不一致 exit 1）
+//   node tools/bump.mjs --check        # 校验是否一致（CI 用，不一致 exit 1）
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -54,11 +57,27 @@ const SITES = [
     write: (j, v) => { j.version = v; return j; },
   },
   {
-    file: 'e2e-suite/mcp/server.mjs',
+    file: 'e2e-suite/.antigravity-plugin/plugin.json',
+    read: (j) => j.version,
+    write: (j, v) => { j.version = v; return j; },
+  },
+  {
+    file: 'e2e-suite/.codex-plugin/plugin.json',
+    read: (j) => j.version,
+    write: (j, v) => { j.version = v; return j; },
+  },
+  {
+    file: 'e2e-suite/mcp/project.html',
     text: true,
-    read: (text) => (text.match(/const SERVER = \{ name: 'e2e-suite', version: '([^']+)' \}/) || [])[1],
+    read: (text) => text.match(/appInfo: \{ name: 'e2e-suite', version: '([^']+)'/)?.[1],
+    write: (text, v) => text.replace(/(appInfo: \{ name: 'e2e-suite', version: ')[^']+(')/, `$1${v}$2`),
+  },
+  {
+    file: 'e2e-suite/mcp/runtime.mjs',
+    text: true,
+    read: (text) => (text.match(/export const SERVER = \{ name: 'e2e-suite', version: '([^']+)' \}/) || [])[1],
     write: (text, v) => text.replace(
-      /(const SERVER = \{ name: 'e2e-suite', version: ')[^']+(' \})/,
+      /(export const SERVER = \{ name: 'e2e-suite', version: ')[^']+(' \})/,
       `$1${v}$2`),
   },
 ];
@@ -86,7 +105,7 @@ if (CHECK) {
     console.log('  跑 `node tools/bump.mjs <version>` 统一。');
     process.exit(1);
   }
-  console.log(ok ? `\n✔ 五处版本号一致：${distinct[0]}` : '\n✖ 校验未通过');
+  console.log(ok ? `\n✔ ${SITES.length} 处版本号一致：${distinct[0]}` : '\n✖ 校验未通过');
   process.exit(ok ? 0 : 1);
 }
 
@@ -116,4 +135,4 @@ console.log(DRY
   ? `\ndry-run：${changed} 个文件将更新`
   : changed
     ? `\n✔ ${changed} 个文件已更新为 ${target}\n  下一步：git commit && git push，然后客户端跑\n    zcode plugins update e2e-suite@e2e-suite\n  再重启 ZCode 宿主（hooks/MCP 只在启动时加载）。`
-    : `\n无变化：五处均已是 ${target}`);
+    : `\n无变化：${SITES.length} 处均已是 ${target}`);

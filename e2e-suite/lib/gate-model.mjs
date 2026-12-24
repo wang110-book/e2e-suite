@@ -1,14 +1,24 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { execFileSync } from 'node:child_process'
+import { isToolEnabled } from './modules-store.mjs'
+import { redactDiagnostic } from './diagnostics.mjs'
 import { randomUUID } from 'node:crypto'
-import { projectDir, runDetail } from './project-store.mjs'
+import { projectDir, runDetail, atomicWriteJson } from './project-store.mjs'
 import { l5Summary, recordExtraSummaryCall } from './l5-assets.mjs'
+
+const MAX_RESPONSE_BYTES = 1024 * 1024
 
 const PROVIDERS = ['openai-compatible', 'anthropic', 'gemini', 'custom-bearer']
 const AUTH_MODES = ['api-key', 'env', 'authorized-host']
 const DATA_SCOPES = ['summary-only', 'diff-and-errors']
+const DEFAULT_AUTO_TRIGGERS = Object.freeze({
+  failureDiagnosis: true,
+  blindSpotScan: true,
+  l5AutoDraft: false,
+  goalDrift: true,
+  autoReview: false,
+})
 const DEFAULTS = {
   enabled: false,
   provider: 'openai-compatible',
@@ -17,11 +27,15 @@ const DEFAULTS = {
   model: '',
   apiKeyEnv: '',
   dataScope: 'summary-only',
+  allowSkillContent: false,
   maxCallsPerDay: 20,
   timeoutMs: 15000,
   maxOutputTokens: 1024,
-  maxInputChars: 12000,
+  maxInputChars: 24000,
+  reasoningEffort: '',
+  autoTriggers: { ...DEFAULT_AUTO_TRIGGERS },
 }
+const REASONING_EFFORTS = ['', 'low', 'medium', 'high']
 
 function homeDir() {
   const dir = process.env.E2E_SUITE_HOME || path.join(os.homedir(), '.e2e-suite')
@@ -36,6 +50,7 @@ function pathsFor(root, scope) {
     config: path.join(dir, 'gate-model.json'),
     secret: path.join(dir, 'gate-model.secret.json'),
     usage: path.join(projectDir(root), 'l5', 'gate-model-usage.json'),
+    health: path.join(projectDir(root), 'l5', 'gate-model-health.json'),
     analyses: path.join(projectDir(root), 'l5', 'analyses.json'),
   }
 }
@@ -50,19 +65,12 @@ function readJson(file, fallback) {
 }
 
 function writeJson(file, value) {
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
-  const temp = file + '.' + randomUUID() + '.tmp'
-  try {
-    fs.writeFileSync(temp, JSON.stringify(value, null, 2), { flag: 'wx', mode: 0o600 })
-    fs.renameSync(temp, file)
-  } finally {
-    fs.rmSync(temp, { force: true })
-  }
+  atomicWriteJson(file, value)
 }
 
 function maskKey(key) {
   if (typeof key !== 'string' || !key.length) return null
-  if (key.length <= 6) return '***'
+  if (key.length < 12) return '***'
   return key.slice(0, 3) + '***' + key.slice(-4)
 }
 
@@ -73,6 +81,7 @@ function validateBaseUrl(raw) {
   if (!trimmed) return ''
   let parsed
   try { parsed = new URL(trimmed) } catch { throw Error('baseUrl 不是合法 URL') }
+  if (parsed.username || parsed.password) throw Error('baseUrl 不允许包含内嵌凭据')
   const isLocal = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname)
   if (parsed.protocol === 'https:') return trimmed
   if (parsed.protocol === 'http:' && isLocal) return trimmed
@@ -83,12 +92,19 @@ function validatePatch(patch) {
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw Error('配置必须是对象')
   const out = {}
   const allowed = new Set([
-    'scope', 'enabled', 'provider', 'authMode', 'baseUrl', 'model',
-    'apiKey', 'apiKeyEnv', 'clearApiKey', 'dataScope',
-    'maxCallsPerDay', 'timeoutMs', 'maxOutputTokens', 'maxInputChars',
+    'scope', 'inherit', 'enabled', 'provider', 'authMode', 'baseUrl', 'model',
+    'apiKey', 'apiKeyEnv', 'clearApiKey', 'copySecretFrom', 'dataScope', 'allowSkillContent',
+    'maxCallsPerDay', 'timeoutMs', 'maxOutputTokens', 'maxInputChars', 'reasoningEffort', 'autoTriggers',
   ])
   for (const key of Object.keys(patch)) {
     if (!allowed.has(key)) throw Error('未知 gate_model 字段：' + key)
+  }
+  if (patch.copySecretFrom !== undefined && !['project', 'global'].includes(patch.copySecretFrom)) {
+    throw Error('copySecretFrom 可选 project 或 global')
+  }
+  if (patch.allowSkillContent !== undefined) {
+    if (typeof patch.allowSkillContent !== 'boolean') throw Error('allowSkillContent 必须是布尔值')
+    out.allowSkillContent = patch.allowSkillContent
   }
   if (patch.enabled !== undefined) {
     if (typeof patch.enabled !== 'boolean') throw Error('enabled 必须是布尔值')
@@ -122,10 +138,26 @@ function validatePatch(patch) {
     if (!Number.isInteger(v) || v < min || v > max) throw Error(`${name} 必须是 ${min} 至 ${max} 的整数`)
     out[name] = v
   }
-  intField('maxCallsPerDay', 1, 500)
+  intField('maxCallsPerDay', 0, 500)
   intField('timeoutMs', 1000, 60000)
   intField('maxOutputTokens', 64, 4096)
-  intField('maxInputChars', 500, 40000)
+  intField('maxInputChars', 500, 128000)
+  if (patch.reasoningEffort !== undefined) {
+    if (!REASONING_EFFORTS.includes(patch.reasoningEffort)) throw Error('reasoningEffort 可选 low、medium、high，留空表示默认')
+    out.reasoningEffort = patch.reasoningEffort
+  }
+  if (patch.autoTriggers !== undefined) {
+    if (!patch.autoTriggers || typeof patch.autoTriggers !== 'object' || Array.isArray(patch.autoTriggers)) {
+      throw Error('autoTriggers 必须是对象')
+    }
+    const cleanTriggers = {}
+    for (const [k, v] of Object.entries(patch.autoTriggers)) {
+      if (!Object.hasOwn(DEFAULT_AUTO_TRIGGERS, k)) throw Error('未知 autoTriggers 字段：' + k)
+      if (typeof v !== 'boolean') throw Error(`autoTriggers.${k} 必须是布尔值`)
+      cleanTriggers[k] = v
+    }
+    out.autoTriggers = cleanTriggers
+  }
   return out
 }
 
@@ -133,54 +165,295 @@ function todayKey() {
   return new Date().toISOString().slice(0, 10)
 }
 
-function readUsage(root) {
-  const file = pathsFor(root, 'project').usage
-  const data = readJson(file, { day: todayKey(), count: 0 })
-  if (data.day !== todayKey()) return { day: todayKey(), count: 0 }
-  return data
+// An exclusive slot is the receipt. Crashes/timeouts consume their slot because the provider may have billed it.
+// maxCallsPerDay === 0 means unlimited calls for the local project.
+function readUsage(root, day = todayKey()) {
+  const file = pathsFor(root,'project').usage
+  const legacy = readJson(file, null)
+  const legacyCount = legacy?.day === day && Number.isSafeInteger(legacy.count) && legacy.count > 0 ? legacy.count : 0
+  const dir = path.join(path.dirname(file),'model-calls',day)
+  let slots = []
+  try { slots = fs.readdirSync(dir).filter(n=>n.endsWith('.json') && !n.startsWith('.')) }
+  catch (e) { if(e.code !== 'ENOENT') throw e }
+  // Legacy usage.json count is only counted when the slot dir has not been initialized yet;
+  // reserveCall materializes legacyCount as tombstone slots once, so count === occupied slots.
+  return {dir, day, legacyCount, slots:slots.length, count:legacyCount > 0 && slots.length === 0 ? legacyCount : slots.length}
 }
 
-function incrementUsage(root) {
-  const usage = readUsage(root)
-  usage.count += 1
-  writeJson(pathsFor(root, 'project').usage, usage)
-  recordExtraSummaryCall(root)
-  return usage
+function reserveCall(root, cfg, purpose) {
+  if (!isToolEnabled(root,'gate_model') || (purpose !== 'connection' && !cfg.enabled)) {
+    throw Error('disabled')
+  }
+  fs.mkdirSync(dirPathForDay(),{recursive:true,mode:0o700})
+  function dirPathForDay() { return readUsage(root).dir }
+  const {dir, legacyCount, slots, count} = readUsage(root)
+  if (cfg.maxCallsPerDay > 0 && count >= cfg.maxCallsPerDay) throw Error('daily-budget-exceeded')
+  if (slots === 0 && legacyCount > 0) {
+    for (let n = 0; n < legacyCount; n++) {
+      try { fs.writeFileSync(path.join(dir, n + '.json'), JSON.stringify({ migrated: true, at: new Date().toISOString() }), { flag: 'wx', mode: 0o600 }) } catch (e) { if (e.code !== 'EEXIST') throw e }
+    }
+  }
+  if (cfg.maxCallsPerDay === 0) {
+    const file = path.join(dir, 'call-' + randomUUID() + '.json')
+    const record = {at:new Date().toISOString(),purpose,scope:cfg.dataScope,status:'pending'}
+    fs.writeFileSync(file,JSON.stringify(record),{flag:'wx',mode:0o600})
+    return status => writeJson(file,{...record,status})
+  }
+  for (let n = 0; n < cfg.maxCallsPerDay; n++) {
+    const file = path.join(dir,n+'.json')
+    const record = {at:new Date().toISOString(),purpose,scope:cfg.dataScope,status:'pending'}
+    try { fs.writeFileSync(file,JSON.stringify(record),{flag:'wx',mode:0o600}) }
+    catch (e) { if (e.code === 'EEXIST') continue; throw e }
+    return status => writeJson(file,{...record,status})
+  }
+  throw Error('daily-budget-exceeded')
+}
+
+function defaultHealth() {
+  return {
+    consecutiveFailures: 0,
+    circuitOpen: false,
+    openedAt: null,
+    lastError: null,
+    totalCalls: 0,
+    successCalls: 0,
+    validSchemaCalls: 0,
+    totalLatencyMs: 0,
+    avgLatencyMs: 0,
+  }
+}
+
+function readHealth(root) {
+  try {
+    const h = readJson(pathsFor(root, 'project').health, null)
+    if (!h || typeof h !== 'object' || Array.isArray(h)) return defaultHealth()
+    return { ...defaultHealth(), ...h }
+  } catch {
+    return defaultHealth()
+  }
+}
+
+function writeHealth(root, h) {
+  try { writeJson(pathsFor(root, 'project').health, h) } catch {}
+}
+
+export function resetGateModelHealth(root) {
+  const h = defaultHealth()
+  writeHealth(root, h)
+  return h
+}
+
+function recordHealthOutcome(root, { ok, schemaOk = ok, latencyMs = 0, error = null }) {
+  const h = readHealth(root)
+  h.totalCalls += 1
+  if (Number.isFinite(latencyMs) && latencyMs >= 0) {
+    h.totalLatencyMs += latencyMs
+    h.avgLatencyMs = Math.round(h.totalLatencyMs / h.totalCalls)
+  }
+  if (ok) {
+    h.successCalls += 1
+    if (schemaOk) h.validSchemaCalls += 1
+    h.consecutiveFailures = 0
+    h.circuitOpen = false
+    h.openedAt = null
+    h.lastError = null
+  } else {
+    h.consecutiveFailures += 1
+    h.lastError = String(error || '请求失败').slice(0, 240)
+    if (h.consecutiveFailures >= 3 && !h.circuitOpen) {
+      h.circuitOpen = true
+      h.openedAt = new Date().toISOString()
+    }
+  }
+  writeHealth(root, h)
+  return h
+}
+
+function extractBalancedJson(text) {
+  const s = String(text || '')
+  let start = -1
+  let openChar = ''
+  let closeChar = ''
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === '{' || s[i] === '[') {
+      start = i
+      openChar = s[i]
+      closeChar = s[i] === '{' ? '}' : ']'
+      break
+    }
+  }
+  if (start < 0) return null
+  let depth = 0
+  let inStr = false
+  let escaped = false
+  for (let i = start; i < s.length; i++) {
+    const ch = s[i]
+    if (inStr) {
+      if (escaped) escaped = false
+      else if (ch === '\\') escaped = true
+      else if (ch === '"') inStr = false
+      continue
+    }
+    if (ch === '"') { inStr = true; continue }
+    if (ch === openChar) depth++
+    else if (ch === closeChar) {
+      depth--
+      if (depth === 0) return s.slice(start, i + 1)
+    }
+  }
+  return null
+}
+
+/**
+ * 宽容 JSON 校对器：兼容 Markdown 代码围栏、前后废话、尾逗号、字段别名和常见标量强转。
+ * 校验失败时尽可能返回已解析的安全子集 partial，供调用方平滑兜底。
+ */
+export function parseTolerantJson(rawText, schemaSpec = {}) {
+  const original = String(rawText || '').trim()
+  if (!original) return { ok: false, partial: null, errors: ['模型返回为空'] }
+
+  let candidate = original
+  let repaired = false
+  const fence = /```(?:json|javascript|js)?\s*([\s\S]*?)```/i.exec(candidate)
+  if (fence) {
+    candidate = fence[1].trim()
+    repaired = true
+  }
+  let parsed
+  try {
+    parsed = JSON.parse(candidate)
+  } catch {
+    const sliced = extractBalancedJson(candidate)
+    if (!sliced) return { ok: false, partial: null, errors: ['未在响应中找到合法 JSON 结构'] }
+    repaired = true
+    const cleaned = sliced.replace(/,\s*([}\]])/g, '$1')
+    try {
+      parsed = JSON.parse(cleaned)
+    } catch (e) {
+      return { ok: false, partial: null, errors: ['JSON 解析失败：' + e.message] }
+    }
+  }
+
+  if (!schemaSpec.fields || typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return { ok: parsed !== null && typeof parsed === 'object', value: parsed, partial: parsed, repaired, errors: [] }
+  }
+
+  const normalized = { ...parsed }
+  if (schemaSpec.aliases && typeof schemaSpec.aliases === 'object') {
+    for (const [alias, canonical] of Object.entries(schemaSpec.aliases)) {
+      if (normalized[canonical] === undefined && normalized[alias] !== undefined) {
+        normalized[canonical] = normalized[alias]
+        repaired = true
+      }
+    }
+  }
+
+  const out = {}
+  const errors = []
+  for (const [field, spec] of Object.entries(schemaSpec.fields)) {
+    const raw = normalized[field]
+    if (raw === undefined || raw === null) {
+      if (spec.required) errors.push(`缺少字段 ${field}`)
+      continue
+    }
+    if (spec.type === 'string') {
+      out[field] = typeof raw === 'string' ? raw.trim() : String(raw).trim()
+      if (typeof raw !== 'string') repaired = true
+      if (spec.enum && !spec.enum.includes(out[field])) {
+        errors.push(`字段 ${field} 取值无效：${out[field]}`)
+        delete out[field]
+      }
+    } else if (spec.type === 'boolean') {
+      if (typeof raw === 'boolean') out[field] = raw
+      else if (typeof raw === 'string' && /^(true|false|yes|no|1|0)$/i.test(raw.trim())) {
+        out[field] = /^(true|yes|1)$/i.test(raw.trim())
+        repaired = true
+      } else if (typeof raw === 'number') {
+        out[field] = raw !== 0
+        repaired = true
+      } else {
+        errors.push(`字段 ${field} 不是布尔值`)
+      }
+    } else if (spec.type === 'number') {
+      const n = typeof raw === 'number' ? raw : Number(raw)
+      if (Number.isFinite(n)) {
+        out[field] = n
+        if (typeof raw !== 'number') repaired = true
+      } else {
+        errors.push(`字段 ${field} 不是合法数字`)
+      }
+    } else if (spec.type === 'array') {
+      if (Array.isArray(raw)) out[field] = raw
+      else if (typeof raw === 'string' && raw.trim()) {
+        out[field] = [raw.trim()]
+        repaired = true
+      } else {
+        errors.push(`字段 ${field} 不是数组`)
+      }
+    } else if (spec.type === 'object') {
+      if (raw && typeof raw === 'object' && !Array.isArray(raw)) out[field] = raw
+      else errors.push(`字段 ${field} 不是对象`)
+    } else {
+      out[field] = raw
+    }
+  }
+
+  return errors.length
+    ? { ok: false, partial: out, repaired, errors }
+    : { ok: true, value: out, repaired, errors: [] }
 }
 
 function resolveRaw(root) {
-  const globalCfg = readJson(pathsFor(root, 'global').config, {})
-  const projectCfg = readJson(pathsFor(root, 'project').config, {})
-  const merged = { ...DEFAULTS }
+  const readLayer = scope => Object.fromEntries(Object.entries(readJson(pathsFor(root, scope).config, {}))
+    .filter(([key]) => Object.hasOwn(DEFAULTS, key)))
+  const globalCfg = readLayer('global')
+  const projectCfg = readLayer('project')
+  const merged = { ...DEFAULTS, autoTriggers: { ...DEFAULT_AUTO_TRIGGERS } }
   const sources = {}
   for (const key of Object.keys(DEFAULTS)) sources[key] = 'defaults'
   for (const [k, v] of Object.entries(globalCfg)) {
-    if (Object.hasOwn(DEFAULTS, k)) { merged[k] = v; sources[k] = 'global' }
+    if (!Object.hasOwn(DEFAULTS, k)) continue
+    if (k === 'autoTriggers' && v && typeof v === 'object') merged.autoTriggers = { ...merged.autoTriggers, ...v }
+    else merged[k] = v
+    sources[k] = 'global'
   }
   for (const [k, v] of Object.entries(projectCfg)) {
-    if (Object.hasOwn(DEFAULTS, k)) { merged[k] = v; sources[k] = 'project' }
+    if (!Object.hasOwn(DEFAULTS, k)) continue
+    if (k === 'autoTriggers' && v && typeof v === 'object') merged.autoTriggers = { ...merged.autoTriggers, ...v }
+    else merged[k] = v
+    sources[k] = 'project'
   }
   const projectSecret = readJson(pathsFor(root, 'project').secret, null)
   const globalSecret = readJson(pathsFor(root, 'global').secret, null)
   const storedKey = projectSecret?.apiKey || globalSecret?.apiKey || ''
   const secretSource = projectSecret?.apiKey ? 'project' : globalSecret?.apiKey ? 'global' : null
   const envKey = merged.authMode === 'env' && merged.apiKeyEnv ? (process.env[merged.apiKeyEnv] || '') : ''
-  const activeKey = merged.authMode === 'env' ? envKey : storedKey
-  return { merged, sources, storedKey, secretSource, activeKey }
+  const activeKey = merged.authMode === 'env' ? envKey : merged.authMode === 'api-key' ? storedKey : ''
+  return { merged, sources, storedKey, secretSource, activeKey, globalCfg, projectCfg, globalSecret, projectSecret }
 }
 
 export function gateModelConfig(root) {
-  const { merged, sources, storedKey, secretSource, activeKey } = resolveRaw(root)
+  const { merged, sources, secretSource, activeKey, globalCfg, projectCfg, globalSecret, projectSecret } = resolveRaw(root)
   const usage = readUsage(root)
-  const recent = readJson(pathsFor(root, 'project').analyses, []).slice(-5)
+  let recent = []
+  try {
+    const list = readJson(pathsFor(root, 'project').analyses, [])
+    recent = Array.isArray(list) ? list.slice(-5) : []
+  } catch { recent = [] }
   return {
     ...merged,
     sources,
+    layers: { global: globalCfg, project: projectCfg, defaults: { ...DEFAULTS } },
+    secrets: {
+      global: { hasApiKey: !!globalSecret?.apiKey, apiKeyPreview: maskKey(globalSecret?.apiKey) },
+      project: { hasApiKey: !!projectSecret?.apiKey, apiKeyPreview: maskKey(projectSecret?.apiKey) },
+    },
     hasApiKey: !!activeKey,
-    apiKeyPreview: maskKey(merged.authMode === 'env' ? activeKey : storedKey),
-    apiKeySource: merged.authMode === 'env' ? (activeKey ? 'env:' + merged.apiKeyEnv : null) : secretSource,
+    apiKeyPreview: maskKey(activeKey),
+    apiKeySource: merged.authMode === 'env' ? (activeKey ? 'env:' + merged.apiKeyEnv : null) : (activeKey ? secretSource : null),
     callsToday: usage.count,
-    remainingCallsToday: Math.max(0, merged.maxCallsPerDay - usage.count),
+    remainingCallsToday: merged.maxCallsPerDay > 0 ? Math.max(0, merged.maxCallsPerDay - usage.count) : 999999,
+    health: readHealth(root),
     recentAnalyses: recent,
   }
 }
@@ -192,10 +465,37 @@ export function configureGateModel(root, patch = {}) {
   }
   const cleaned = validatePatch(patch)
   const target = pathsFor(root, scope)
-  const prev = readJson(target.config, {})
-  const next = { ...prev, ...cleaned }
-  const current = resolveRaw(root).merged
-  const effective = { ...current, ...next }
+  const { globalCfg, projectCfg } = resolveRaw(root)
+  const nextBase = scope === 'global' ? globalCfg : projectCfg
+  const next = { ...nextBase, ...cleaned }
+  if (cleaned.autoTriggers) {
+    next.autoTriggers = { ...(nextBase.autoTriggers && typeof nextBase.autoTriggers === 'object' ? nextBase.autoTriggers : {}), ...cleaned.autoTriggers }
+  }
+  const inherit = patch.inherit ?? []
+  if (!Array.isArray(inherit)) throw Error('inherit 应为字段列表')
+  for (const key of inherit) {
+    if (typeof key !== 'string' || !Object.hasOwn(DEFAULTS, key) || Object.hasOwn(cleaned, key)) {
+      throw Error('继承字段无效或与修改冲突')
+    }
+    delete next[key]
+  }
+  if (patch.apiKey !== undefined && (patch.clearApiKey || typeof patch.apiKey !== 'string' || !patch.apiKey.trim())) {
+    throw Error('apiKey 不能为空字符串或同时清除')
+  }
+  let copiedSecret = null
+  if (patch.copySecretFrom !== undefined) {
+    if (patch.apiKey !== undefined || patch.clearApiKey === true) {
+      throw Error('copySecretFrom 不能与 apiKey 或 clearApiKey 同时使用')
+    }
+    if (patch.copySecretFrom === scope) {
+      throw Error('copySecretFrom 不能与当前作用域相同')
+    }
+    const srcSecret = readJson(pathsFor(root, patch.copySecretFrom).secret, null)
+    if (!srcSecret?.apiKey) throw Error('来源作用域尚未保存 API Key')
+    copiedSecret = srcSecret.apiKey
+  }
+  // Validate global settings independently of the active project's overrides.
+  const effective = scope === 'global' ? { ...DEFAULTS, ...next } : { ...DEFAULTS, ...globalCfg, ...next }
   if (effective.enabled) {
     if (!effective.baseUrl) throw Error('启用独立门禁模型时必须填写 baseUrl')
     if (!effective.model) throw Error('启用独立门禁模型时必须填写 model')
@@ -205,8 +505,9 @@ export function configureGateModel(root, patch = {}) {
   if (patch.clearApiKey === true) {
     fs.rmSync(target.secret, { force: true })
   } else if (patch.apiKey !== undefined) {
-    if (typeof patch.apiKey !== 'string' || !patch.apiKey.trim()) throw Error('apiKey 不能为空字符串（清空请传 clearApiKey: true）')
     writeJson(target.secret, { apiKey: patch.apiKey.trim(), updatedAt: new Date().toISOString() })
+  } else if (copiedSecret !== null) {
+    writeJson(target.secret, { apiKey: copiedSecret, updatedAt: new Date().toISOString() })
   }
   return gateModelConfig(root)
 }
@@ -214,60 +515,91 @@ export function configureGateModel(root, patch = {}) {
 function buildRequest(cfg, apiKey, prompt, systemText) {
   const headers = { 'content-type': 'application/json' }
   const base = cfg.baseUrl.replace(/\/+$/, '')
+  const effort = cfg.reasoningEffort || ''
+  const effortBudget = effort === 'low' ? 1024 : effort === 'medium' ? 2048 : 4096
   if (cfg.provider === 'openai-compatible') {
     if (apiKey) headers.authorization = 'Bearer ' + apiKey
+    const body = {
+      model: cfg.model,
+      max_tokens: cfg.maxOutputTokens,
+      messages: [
+        { role: 'system', content: systemText },
+        { role: 'user', content: prompt },
+      ],
+    }
+    if (effort) body.reasoning_effort = effort
     return {
       url: base + '/chat/completions',
       headers,
-      body: {
-        model: cfg.model,
-        max_tokens: cfg.maxOutputTokens,
-        messages: [
-          { role: 'system', content: systemText },
-          { role: 'user', content: prompt },
-        ],
-      },
+      body,
       extract: data => data?.choices?.[0]?.message?.content || '',
     }
   }
   if (cfg.provider === 'anthropic') {
     if (apiKey) headers['x-api-key'] = apiKey
     headers['anthropic-version'] = '2023-06-01'
+    const body = {
+      model: cfg.model,
+      max_tokens: effort ? Math.max(cfg.maxOutputTokens, effortBudget + 256) : cfg.maxOutputTokens,
+      system: systemText,
+      messages: [{ role: 'user', content: prompt }],
+    }
+    if (effort) body.thinking = { type: 'enabled', budget_tokens: effortBudget }
     return {
       url: base + '/v1/messages',
       headers,
-      body: {
-        model: cfg.model,
-        max_tokens: cfg.maxOutputTokens,
-        system: systemText,
-        messages: [{ role: 'user', content: prompt }],
-      },
-      extract: data => data?.content?.map(c => c.text || '').join('\n') || '',
+      body,
+      extract: data => (data?.content || []).filter(c => c.type !== 'thinking').map(c => c.text || '').join('\n') || '',
     }
   }
   if (cfg.provider === 'gemini') {
     if (apiKey) headers['x-goog-api-key'] = apiKey
+    const generationConfig = { maxOutputTokens: effort ? Math.max(cfg.maxOutputTokens, effortBudget + 256) : cfg.maxOutputTokens }
+    if (effort) generationConfig.thinkingConfig = { thinkingBudget: effortBudget }
     return {
       url: `${base}/models/${encodeURIComponent(cfg.model)}:generateContent`,
       headers,
       body: {
         systemInstruction: { parts: [{ text: systemText }] },
         contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        generationConfig: { maxOutputTokens: cfg.maxOutputTokens },
+        generationConfig,
       },
       extract: data => data?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('\n') || '',
     }
   }
   if (apiKey) headers.authorization = 'Bearer ' + apiKey
+  const body = { model: cfg.model, system: systemText, prompt, maxOutputTokens: cfg.maxOutputTokens }
+  if (effort) body.reasoning_effort = effort
   return {
     url: base,
     headers,
-    body: { model: cfg.model, system: systemText, prompt, maxOutputTokens: cfg.maxOutputTokens },
+    body,
     extract: data => typeof data?.analysis === 'string' ? data.analysis : (data?.text || JSON.stringify(data || {})),
   }
 }
 
-async function sendModelRequest(cfg, apiKey, prompt, systemText, fetchImpl = globalThis.fetch) {
+async function sendModelRequest(root, cfg, apiKey, prompt, systemText, fetchImpl, purpose, inputs = {}) {
+  // All optional content is added here, never interpolated into an assistant template.
+  if (purpose === 'skill' && cfg.allowSkillContent !== true) throw Error('skill-content-disabled')
+  const parts = [prompt]
+  if (purpose === 'skill') parts.push('技能内容：'+String(inputs.skill || '').slice(0,14000))
+  if (cfg.dataScope === 'diff-and-errors') {
+    if (inputs.stat) parts.push('变更统计：'+String(inputs.stat).slice(0,2000))
+    if (inputs.tail) parts.push('错误尾部：'+redactDiagnostic(String(inputs.tail)).slice(-3000))
+    if (inputs.goals) parts.push('目标关键词匹配：'+JSON.stringify(inputs.goals))
+  }
+  const finish = reserveCall(root,cfg,purpose)
+  try {
+    const result = await requestProvider(cfg,apiKey,parts.join('\n').slice(0,cfg.maxInputChars),systemText,fetchImpl)
+    finish('success')
+    return result
+  } catch (error) {
+    finish('failed')
+    throw error
+  }
+}
+
+async function requestProvider(cfg, apiKey, prompt, systemText, fetchImpl = globalThis.fetch) {
   if (typeof fetchImpl !== 'function') throw Error('当前运行时不支持 fetch')
   const req = buildRequest(cfg, apiKey, prompt, systemText)
   const started = Date.now()
@@ -275,10 +607,37 @@ async function sendModelRequest(cfg, apiKey, prompt, systemText, fetchImpl = glo
     method: 'POST',
     headers: req.headers,
     body: JSON.stringify(req.body),
+    redirect: 'error',
     signal: AbortSignal.timeout(cfg.timeoutMs),
   })
   const latencyMs = Date.now() - started
-  const rawText = await res.text()
+  let rawText = ''
+  if (res.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader()
+    const chunks = []
+    let totalBytes = 0
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        const buf = Buffer.from(value)
+        totalBytes += buf.byteLength
+        if (totalBytes > MAX_RESPONSE_BYTES) {
+          try { await reader.cancel() } catch {}
+          throw Error('模型响应体过大（超过 1 MiB）')
+        }
+        chunks.push(buf)
+      }
+    } finally {
+      try { reader.releaseLock() } catch {}
+    }
+    rawText = Buffer.concat(chunks).toString('utf8')
+  } else {
+    rawText = await res.text()
+    if (Buffer.byteLength(rawText, 'utf8') > MAX_RESPONSE_BYTES) {
+      throw Error('模型响应体过大（超过 1 MiB）')
+    }
+  }
   if (!res.ok) {
     throw Object.assign(Error(`模型请求失败（HTTP ${res.status}）`), { status: res.status, latencyMs })
   }
@@ -303,13 +662,6 @@ function buildPayload(root, cfg, { runId, defectId, prompt }) {
         module: run.module,
       }
       parts.push('运行摘要：\n' + JSON.stringify(summary, null, 2))
-      if (cfg.dataScope === 'diff-and-errors') {
-        if (run.tail) parts.push('错误尾部：\n' + String(run.tail).slice(-3000))
-        try {
-          const stat = execFileSync('git', ['diff', '--stat'], { cwd: root, encoding: 'utf8', timeout: 5000 }).trim()
-          if (stat) parts.push('变更摘要：\n' + stat.slice(0, 2000))
-        } catch { /* 忽略非 git 或空 diff */ }
-      }
     } catch { /* runId 不可读时不阻断 */ }
   }
   if (defectId) {
@@ -329,18 +681,115 @@ function buildPayload(root, cfg, { runId, defectId, prompt }) {
   return parts.join('\n\n').slice(0, cfg.maxInputChars)
 }
 
-export async function testGateModelConnection(root, { fetchImpl } = {}) {
+export async function invokeStructuredModel(root, { prompt, systemText, schemaSpec = {}, fetchImpl, recordAsExtra = false, purpose = "structured", inputs } = {}) {
   const { merged, activeKey } = resolveRaw(root)
-  if (!merged.enabled) return { ok: false, error: '独立门禁模型未启用', provider: merged.provider, model: merged.model }
-  if (!merged.baseUrl || !merged.model) return { ok: false, error: '缺少 baseUrl 或 model', provider: merged.provider, model: merged.model }
+  if (!merged.enabled || !isToolEnabled(root,'gate_model')) return { ok: false, usedModel: false, reason: 'disabled' }
+  if (!merged.baseUrl || !merged.model) return { ok: false, usedModel: false, reason: 'incomplete-config' }
   if (merged.authMode !== 'authorized-host' && !activeKey) {
-    return { ok: false, error: '缺少 API 密钥或环境变量 ' + (merged.apiKeyEnv || ''), provider: merged.provider, model: merged.model }
+    return { ok: false, usedModel: false, reason: 'missing-credentials' }
+  }
+  const usage = readUsage(root)
+  if (merged.maxCallsPerDay > 0 && usage.count >= merged.maxCallsPerDay) {
+    return { ok: false, usedModel: false, reason: 'daily-budget-exceeded' }
+  }
+
+  const health = readHealth(root)
+  // 半开按需试探：即便处于熔断状态，下次真正需要时仍做 1 次短超时轻试探，恢复即自动解除。
+  const effectiveCfg = health.circuitOpen
+    ? { ...merged, timeoutMs: Math.min(merged.timeoutMs, 5000) }
+    : merged
+
+  try {
+    const out = await sendModelRequest(root,effectiveCfg,activeKey,String(prompt || ''),systemText,fetchImpl,purpose,inputs)
+    if (recordAsExtra) recordExtraSummaryCall(root)
+    const parsed = parseTolerantJson(out.text, schemaSpec)
+    recordHealthOutcome(root, { ok: true, schemaOk: parsed.ok, latencyMs: out.latencyMs })
+    if (parsed.ok) {
+      return { ok: true, usedModel: true, value: parsed.value, repaired: parsed.repaired, latencyMs: out.latencyMs, recovered: health.circuitOpen }
+    }
+    return { ok: false, usedModel: true, partial: parsed.partial, errors: parsed.errors, rawText: out.text, latencyMs: out.latencyMs, reason: 'schema-mismatch' }
+  } catch (e) {
+    if (['disabled','daily-budget-exceeded','skill-content-disabled'].includes(e.message)) {
+      return {ok:false,usedModel:false,reason:e.message}
+    }
+    const nextHealth = recordHealthOutcome(root, { ok: false, latencyMs: e.latencyMs || 0, error: e.message || e })
+    return { ok: false, usedModel: true, circuitOpen: nextHealth.circuitOpen, error: String(e.message || e), status: e.status || null, reason: 'request-failed' }
+  }
+}
+
+export async function testGateModelConnection(root, { fetchImpl, draft } = {}) {
+  const { merged, activeKey, globalCfg, projectCfg, globalSecret, projectSecret } = resolveRaw(root)
+  let effective = merged
+  let testKey = activeKey
+  let scope
+  if (draft && typeof draft === 'object' && Object.keys(draft).length) {
+    try {
+      if (draft.scope !== undefined && !['project', 'global'].includes(draft.scope)) {
+        throw Error('scope 可选 project 或 global')
+      }
+      scope = draft.scope === 'global' ? 'global' : 'project'
+      const cleaned = validatePatch(draft)
+      const base = scope === 'global' ? { ...globalCfg } : { ...projectCfg }
+      Object.assign(base, cleaned)
+      const inherit = draft.inherit ?? []
+      if (!Array.isArray(inherit)) throw Error('inherit 应为字段列表')
+      for (const key of inherit) {
+        if (typeof key !== 'string' || !Object.hasOwn(DEFAULTS, key) || Object.hasOwn(cleaned, key)) {
+          throw Error('继承字段无效或与修改冲突')
+        }
+        delete base[key]
+      }
+      if (draft.copySecretFrom !== undefined) {
+        if (draft.apiKey !== undefined || draft.clearApiKey === true) {
+          throw Error('copySecretFrom 不能与 apiKey 或 clearApiKey 同时使用')
+        }
+        if (draft.copySecretFrom === scope) {
+          throw Error('copySecretFrom 不能与当前作用域相同')
+        }
+      }
+      effective = scope === 'global' ? { ...DEFAULTS, ...base } : { ...DEFAULTS, ...globalCfg, ...base }
+      effective.maxCallsPerDay = merged.maxCallsPerDay
+      if (effective.authMode === 'authorized-host') {
+        testKey = ''
+      } else if (effective.authMode === 'env') {
+        testKey = effective.apiKeyEnv ? (process.env[effective.apiKeyEnv] || '') : ''
+      } else {
+        const explicitKey = typeof draft.apiKey === 'string' ? draft.apiKey.trim() : ''
+        const copiedKey = draft.copySecretFrom
+          ? (readJson(pathsFor(root, draft.copySecretFrom).secret, null)?.apiKey || '')
+          : ''
+        // Never implicitly carry a saved key to a different Base URL: that would leak credentials.
+        // Explicit apiKey or an explicit copySecretFrom action (user chose to copy key for the new URL) is allowed.
+        let implicitKey = ''
+        if (draft.clearApiKey !== true && !explicitKey && !copiedKey) {
+          const ownSecret = scope === 'global' ? globalSecret?.apiKey : projectSecret?.apiKey
+          const ownScopeUrl = scope === 'global' ? globalCfg.baseUrl : projectCfg.baseUrl
+          if (ownSecret && effective.baseUrl && effective.baseUrl === ownScopeUrl) {
+            implicitKey = ownSecret
+          } else if (scope === 'project' && !ownSecret && globalSecret?.apiKey && effective.baseUrl && effective.baseUrl === globalCfg.baseUrl) {
+            // Project has no own secret and inherited global baseUrl unchanged: global key still belongs to this URL.
+            implicitKey = globalSecret.apiKey
+          }
+        }
+        testKey = explicitKey || copiedKey || implicitKey
+      }
+    } catch (e) {
+      return { ok: false, error: String(e.message || e), provider: merged.provider, model: merged.model, ...(scope ? { scope } : {}) }
+    }
+  }
+  if (!effective.baseUrl || !effective.model) {
+    return { ok: false, error: '缺少 baseUrl 或 model', provider: effective.provider, model: effective.model, ...(scope ? { scope } : {}) }
+  }
+  if (effective.authMode !== 'authorized-host' && !testKey) {
+    return { ok: false, error: '缺少 API 密钥或环境变量 ' + (effective.apiKeyEnv || ''), provider: effective.provider, model: effective.model, ...(scope ? { scope } : {}) }
   }
   try {
-    const out = await sendModelRequest(merged, activeKey, 'Reply OK', 'Connection check. Reply briefly.', fetchImpl)
-    return { ok: true, provider: merged.provider, model: merged.model, status: out.status, latencyMs: out.latencyMs, message: '连接成功' }
+    const out = await sendModelRequest(root, effective, testKey, 'Reply OK', 'Connection check. Reply briefly.', fetchImpl, 'connection')
+    recordHealthOutcome(root, { ok: true, schemaOk: true, latencyMs: out.latencyMs })
+    return { ok: true, provider: effective.provider, model: effective.model, status: out.status, latencyMs: out.latencyMs, message: '连接成功', ...(scope ? { scope } : {}) }
   } catch (e) {
-    return { ok: false, provider: merged.provider, model: merged.model, status: e.status || null, latencyMs: e.latencyMs || null, error: String(e.message || e) }
+    recordHealthOutcome(root, { ok: false, latencyMs: e.latencyMs || 0, error: e.message || e })
+    return { ok: false, provider: effective.provider, model: effective.model, status: e.status || null, latencyMs: e.latencyMs || null, error: String(e.message || e), ...(scope ? { scope } : {}) }
   }
 }
 
@@ -350,7 +799,7 @@ export async function analyzeWithGateModel(root, { runId, defectId, prompt, fetc
     return { ok: false, degraded: true, error: 'disabled', gateVerdictUnchanged: true }
   }
   const usage = readUsage(root)
-  if (usage.count >= merged.maxCallsPerDay) {
+  if (merged.maxCallsPerDay > 0 && usage.count >= merged.maxCallsPerDay) {
     return { ok: false, degraded: true, error: 'daily-budget-exceeded', callsToday: usage.count, remainingCallsToday: 0, gateVerdictUnchanged: true }
   }
   if (merged.authMode !== 'authorized-host' && !activeKey) {
@@ -359,8 +808,11 @@ export async function analyzeWithGateModel(root, { runId, defectId, prompt, fetc
   const payload = buildPayload(root, merged, { runId, defectId, prompt })
   const systemText = '你是测试门禁分析助手。仅给出有证据的根因分析与补测建议，不得要求跳过测试或放宽门禁判定。'
   try {
-    const out = await sendModelRequest(merged, activeKey, payload, systemText, fetchImpl)
-    const nextUsage = incrementUsage(root)
+    let inputs
+    if (runId) try { inputs = runDetail(root,runId) } catch {}
+    const out = await sendModelRequest(root,merged,activeKey,payload,systemText,fetchImpl,'analysis',inputs)
+    recordExtraSummaryCall(root)
+    const nextUsage = readUsage(root)
     const record = {
       id: 'ana-' + randomUUID().slice(0, 12),
       at: new Date().toISOString(),
@@ -372,7 +824,11 @@ export async function analyzeWithGateModel(root, { runId, defectId, prompt, fetc
       latencyMs: out.latencyMs,
       analysis: out.text,
     }
-    const list = readJson(pathsFor(root, 'project').analyses, [])
+    let list = []
+    try {
+      const existing = readJson(pathsFor(root, 'project').analyses, [])
+      if (Array.isArray(existing)) list = existing
+    } catch {}
     list.push(record)
     writeJson(pathsFor(root, 'project').analyses, list.slice(-30))
     return {
@@ -382,7 +838,7 @@ export async function analyzeWithGateModel(root, { runId, defectId, prompt, fetc
       dataScope: merged.dataScope,
       latencyMs: out.latencyMs,
       callsToday: nextUsage.count,
-      remainingCallsToday: Math.max(0, merged.maxCallsPerDay - nextUsage.count),
+      remainingCallsToday: merged.maxCallsPerDay > 0 ? Math.max(0, merged.maxCallsPerDay - nextUsage.count) : 999999,
       analysis: out.text,
       gateVerdictUnchanged: true,
     }

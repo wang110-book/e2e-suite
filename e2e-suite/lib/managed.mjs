@@ -36,11 +36,19 @@ export function finishManaged(root, workspace, session, eventId) {
     const result = trackTask({root},session,'task_verify',ref,()=>callTask(root,session,'task_verify',ref,stopKey))
     const entry = result.history.at(-1)
     const ok = result.state === 'verified'
-    const decision = ok ? 'pass' : entry?.decision === 'block' && result.state !== 'completed-with-history'
+    const decision = ok ? 'pass' : (entry?.decision === 'block' && result.state !== 'completed-with-history') || result.reason === 'boundary-review'
       ? 'block' : 'unevaluated'
+    const handoff = result.state==='repairable' ? 'task_repair' : result.reason==='missing-evidence' ? '补齐未覆盖用例' :
+      result.reason==='historical-dependency' ? '请核对历史失败与本次调用关系：'+result.assessment.dependencies.slice(0,3).join('、') :
+      result.reason==='boundary-review' ? '已有方法改动涉及未覆盖边界，请核对是否为误改或补充独立边界测试' :
+      result.reason==='expectation-conflict' ? '核对业务预期，保留历史证据' : null
     return { decision, reason:result.reason, runId:entry?.runId,
-      messages:['任务 '+result.title+' · '+result.state+' · '+result.reason+' · '+(entry?.runId || '未取得运行记录')] }
+      messages:['任务 '+result.title+' · '+result.state+' · '+result.reason+' · '+(entry?.runId || '未取得运行记录')+(handoff?' · '+handoff:'')] }
   } catch (e) {
+    if (e.details?.code==='task-entry-changed') {
+      // Re-evaluate the current entry, without treating any previous green run as this task's result.
+      return runGate(root,{workspace,session,force:true,full:true,entryChanged:true})
+    }
     return {decision:e.details?.code === 'protected-file-changed'?'block':'unevaluated',
       reason:e.details?.code || 'task-verification-unavailable',messages:[e.message]}
   }

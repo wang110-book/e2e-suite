@@ -64,7 +64,7 @@ function snapshot(root, baseline, head, risk) {
   if (!methods.length || methods.length>50) return {issue:'complex-scope'}
   const targets = methodTargets(root,assets,methods)
   if (targets.length!==methods.length) return {issue:'ambiguous-method'}
-  const testFiles = new Set(linked.map(t=>fs.realpathSync(localFile(root,t.file))))
+  const testFiles = new Set(linked.map(t => fs.realpathSync.native(localFile(root, t.file))))
   const digest = hash(JSON.stringify([baseline.id,head,entries.sort(),assets.hashes]))
   return { digest, file, files:added.map(t=>t.file), names, methods, targets, testFiles }
 }

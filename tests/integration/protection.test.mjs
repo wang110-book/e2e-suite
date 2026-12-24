@@ -127,8 +127,8 @@ test('收工风险选择、重复问题与复核均不改变硬拦截结论', ()
   const root = tmpProject()
   try {
     const call = connect(root)
-    const plan = { runner: 'fake', test: { cmd: process.execPath, args: ['-e', 'process.exit(0)'] },
-      select: () => ({ args: ['-e', 'process.exit(0)'], note: 'selected' }), parse: () => [{ name: 'broken' }] }
+    const plan = { runner: 'fake', test: { cmd: process.execPath, args: ['-e', 'console.log("TAP version 13\\nok 1 - smoke\\n1..1")'] },
+      select: () => ({ args: ['-e', 'console.log("TAP version 13\\nok 1 - smoke\\n1..1")'], note: 'selected' }), parse: () => [{ name: 'broken' }] }
     const clean = { ...plan, parse: () => [] }
     markEdit(root, 'src/cart.py')
     assert.equal(runGate(root, { plan: clean }).scope, 'subset')
@@ -174,12 +174,19 @@ test('超时后按需后台全量复验，不重写原始记录或清除脏标�
   const root = fixture()
   try {
     const call = connect(root)
+    const { revision } = call('project_overview')
+    call('settings_update', { revision, operationId: 'bg-budget', patch: { foregroundBudgetMs: 900000 } })
     markEdit(root, file)
     const first = runGate(root, { once: { foregroundBudgetMs: 20 }, plan: {
       runner: 'fake', test: { cmd: process.execPath, args: ['-e', 'setTimeout(()=>{},1000)'] } } })
     assert.equal(first.pending, true)
     assert.equal(first.reason, 'test-timeout')
-    assert.equal(call('project_resume', { id: first.runId }).active, true)
+    const resumed = call('project_resume', { id: first.runId })
+    assert.equal(resumed.active, true)
+    assert.equal(resumed.kind, 'background')
+    assert.equal(resumed.parentRunId, first.runId)
+    assert.ok(resumed.startedAt)
+    assert.equal(resumed.budgetMs, 900000)
     assert.equal(call('project_resume', { id: first.runId }).parentRunId, first.runId)
     for (let i = 0; i < 300 && call('project_overview').background?.active; i++) await wait(100)
     const page = call('project_overview')

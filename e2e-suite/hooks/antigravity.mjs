@@ -1,0 +1,124 @@
+#!/usr/bin/env node
+// Native Antigravity hooks run in the plugin directory, not the workspace.
+import fs from 'node:fs'
+import path from 'node:path'
+import { log, markEdit, runGate, stateFor, shouldBlockFakeGreen } from '../lib/gate-core.mjs'
+import { ensureAutoBaseline } from '../lib/auto-baseline.mjs'
+import { finishManaged } from '../lib/managed.mjs'
+import { hostSession, settingsFor } from '../lib/project-store.mjs'
+
+const writes = new Set(['write_file','edit_file','write_to_file','replace_file_content','multi_replace_file_content'])
+const completed = new Set(['NO_TOOL_CALL','TERMINAL_STEP_TYPE'])
+const warn = message => process.stderr.write('[test-gate] '+message+'\n')
+
+function localPath(value) {
+  if (typeof value !== 'string' || !path.isAbsolute(value) || /[\0\r\n]/.test(value)) return
+  try { return fs.realpathSync.native(value) } catch { return undefined }
+}
+
+function statSafe(p) {
+  try { return fs.statSync(p) } catch { return null }
+}
+
+function inside(root, target) {
+  const rel = path.relative(root,target)
+  return !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..'+path.sep)
+}
+
+function onEdit(input, roots, session) {
+  const call = input.toolCall
+  if (!writes.has(call?.name)) return
+  const file = call.args?.Path ?? call.args?.TargetFile
+  if (typeof file !== 'string' || !file) return
+  const cwd = localPath(input.cwd)
+  if (!path.isAbsolute(file) && (!cwd || !roots.some(root=>inside(root,cwd)))) return
+  const target = localPath(path.isAbsolute(file) ? file : path.resolve(cwd,file))
+  if (!target || !statSafe(target)?.isFile()) return
+  const root = roots.find(dir=>inside(dir,target))
+  if (!root) return
+  const {values} = settingsFor(root,session)
+  if (!values.level) return
+  const {nsWarning} = markEdit(root,target)
+  if (nsWarning && values.namespaceWarnings) warn(nsWarning.msg+' '+nsWarning.fix)
+  if (values.autoBaseline !== false) {
+    try { ensureAutoBaseline(root, { session }) } catch {}
+  }
+}
+
+function check(root, session) {
+  const st = stateFor(root)
+  if (process.env.TEST_GATE_SKIP === '1') {
+    fs.rmSync(st.markerPath,{force:true})
+    log(st,'SKIP env — 跳过一次')
+    return
+  }
+  const result = finishManaged(root,root,session) || runGate(root,{workspace:root,session})
+  const {values} = settingsFor(root,session)
+  if (values.level > 0 && values.autoBaseline !== false) {
+    try { ensureAutoBaseline(root, { session }) } catch {}
+  }
+  if (result.decision === 'unevaluated' && shouldBlockFakeGreen(result.reason, values)) {
+    log(st,'Antigravity 收工检查拦截假绿 '+result.reason)
+    return result
+  }
+  if (result.decision === 'unevaluated') {
+    warn('本次收工检查未完成（'+result.reason+'），请在测试门禁面板核对。')
+  }
+  if (result.decision === 'block') {
+    log(st,'Antigravity 收工检查拦截 '+result.reason)
+    return result
+  }
+}
+
+function handle(input) {
+  const stop = input.hookEventName === 'Stop'
+  const reply = stop ? {decision:'stop'} : {}
+  if ((!stop && input.hookEventName !== 'PostToolUse') || input.error) return reply
+  if (stop && (input.fullyIdle !== true || !completed.has(input.terminationReason) ||
+      (input.rootConversationId && input.rootConversationId !== input.conversationId))) return reply
+  if (!Array.isArray(input.workspacePaths)) return reply
+  const roots = [...new Set(input.workspacePaths.map(localPath).filter(root=>
+    root && root !== path.parse(root).root && statSafe(root)?.isDirectory()))].sort((a,b)=>b.length-a.length)
+  const conversation = input.rootConversationId || input.conversationId
+  const session = hostSession() || (typeof conversation === 'string' && conversation ? conversation : undefined)
+  if (!stop) {
+    onEdit(input,roots,session)
+    return reply
+  }
+  // Each mounted root keeps its own settings, baseline and history. The gate
+  // checks native edit markers and Git changes before it launches any tests.
+  const failures = []
+  for (const root of roots) {
+    try {
+      const failure = check(root,session)
+      if (failure) failures.push(failure)
+    } catch (e) {
+      warn('收工检查异常，本次未验证。'+e.message)
+    }
+  }
+  if (!failures.length) return reply
+  if (input.continuationActive || input.executionNum > 0) {
+    warn('复验仍有失败，已停止自动续跑。请查看测试门禁记录。')
+    return reply
+  }
+  // The reason is injected into the model as a system message. Do not
+  // interpolate untrusted test output, file names, or user-provided text.
+  const ids = failures.map(f=>f.runId).filter(id=>/^\d{13}-[a-f0-9-]{36}$/.test(id)).slice(0,5)
+  return {decision:'continue',reason:'e2e-suite 收工检查未通过。请核对失败记录，在原任务范围内处理并复验。无法解决时向用户说明，不能宣称通过。'+
+    (ids.length ? '运行记录 '+ids.join('、') : '')}
+}
+
+const MAX_STDIN_BYTES = 4 * 1024 * 1024
+let response = {}
+try {
+  let raw = ''
+  process.stdin.setEncoding('utf8')
+  for await (const chunk of process.stdin) {
+    raw += chunk
+    if (Buffer.byteLength(raw, 'utf8') > MAX_STDIN_BYTES) throw Error('事件输入超出上限')
+  }
+  response = handle(JSON.parse(raw))
+} catch (e) {
+  warn('无法处理收工事件，本次未验证。'+e.message)
+}
+process.stdout.write(JSON.stringify(response)+'\n')

@@ -34,7 +34,7 @@ export function rememberCoverage(root,baseline,head,run,hashes) {
 // 不把未提交的用例强加给同一提交上的其他分支。
 export function stageCoverage(root,task,assets,passed,runId) {
   const dir=directory(root,{id:task.baselineId})
-  const required=new Set([...task.checks.map(c=>c.test),...(task.supplemental||[])])
+  const required=new Set([...task.checks.map(c=>c.test),...(task.supplemental||[]),...(task.boundaryChecks||[])])
   for (const name of task.protectedCases) required.delete(name)
   if (!required.size) return
   const paths=new Map()
@@ -114,7 +114,12 @@ export function inheritedCoverage(root,baseline,head,assertions=[],recovered=und
         cases.every(n=>names.has(n)) && assertions.some(a=>a.file===file && a.digest===data.assertion.digest)) {
       recovered.files.add(file)
     }
-    if (cases.every(n=>names.has(n))) continue
+    if (cases.every(n=>names.has(n))) {
+      if (!data.recovered) {
+        try { fs.rmSync(path.join(dir, record), { force: true }) } catch {}
+      }
+      continue
+    }
     const objects=new Set(git(root,'--no-replace-objects','--literal-pathspecs','rev-list',
       '--objects','--no-object-names',head,'^'+commit,'--',file).trim().split(/\r?\n/))
     const sourceBlob=blobs.find(id=>objects.has(id))
@@ -142,7 +147,7 @@ export function matchingRun(root,session,task,id,baseline,config,current) {
         run.testResult!=='passed' || run.pending || run.failing?.length || !run.passed?.length) return false
     const passed=new Set(run.passed)
     return [...task.protectedCases,...inheritedCoverage(root,baseline,current.head),
-      ...task.checks.map(c=>c.test),...(task.supplemental||[])].every(name=>passed.has(name)) &&
+      ...task.checks.map(c=>c.test),...(task.supplemental||[]),...(task.boundaryChecks||[])].every(name=>passed.has(name)) &&
       task.methods.every(m=>(!m.cleanup || passed.has(m.cleanup)) && methodWasCalled(run.methodEvidence,m))
   } catch { return false }
 }

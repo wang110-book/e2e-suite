@@ -419,3 +419,121 @@ test('pytest L5: 回归测试隔离重放、受控应用、选测规则并入 TI
   assert.equal(reverted.candidate.status, 'reverted')
   assert.equal(fs.existsSync(path.join(dir, 'tests/test_discount_edge.py')), false)
 })
+
+test('pytest historical failure cannot mask weakened assertions, and errors are filtered',t=>{
+  const root=tmpProject({'pytest.ini':'[pytest]\n','.gitignore':'__pycache__/\n.pytest_cache/\n',
+    'logic.py':'def calc(n): return n * 2\n','test_old.py':'from logic import calc\ndef test_old(): assert calc(2)==4\ndef test_other(): assert calc(3)==6\n'})
+  t.after(()=>cleanup(root))
+  commitFixture(root)
+  const svc=createProjectService('histpy')
+  svc.bind([root])
+  const ov=svc.call('project_overview'),binding=ov.project.binding
+  svc.call('settings_update',{binding,revision:ov.revision,operationId:randomUUID(),patch:{level:5,mode:'autonomous',deliveryMode:'adaptive'}})
+  assert.equal(CORE.runGate(root,{prepare:true,session:'histpy'}).decision,'pass')
+  const f=path.join(root,'test_old.py'), old=fs.readFileSync(f,'utf8')
+  fs.writeFileSync(f,old.replace('calc(3)==6','True'))
+  fs.writeFileSync(path.join(root,'logic.py'),'def calc(n): return 99 if n==2 else n * 2\n')
+  commitFixture(root)
+  const spec={binding,title:'verify',files:['logic.py'],checks:[{test:'test_new.py::test_new',behavior:'new'}]}
+  assert.throws(()=>svc.call('task_start',spec),e=>e.details?.recovery?.reason==='assertion-review')
+  fs.writeFileSync(f,old)
+  commitFixture(root)
+  const {id,revision}=svc.call('task_start',spec)
+  fs.writeFileSync(path.join(root,'test_new.py'),'def test_new(): raise ValueError("api_key=PY_FAKE_SECRET")\n')
+  const result=svc.call('task_verify',{binding,id,revision,view:'full'})
+  assert.ok(result.history.at(-1).failureExcerpt?.length)
+  assert.doesNotMatch(JSON.stringify(result.history),/PY_FAKE_SECRET/)
+})
+
+test('pytest 已有方法负数边界改动触发 boundary-review 并支持独立预期补测与修复', t => {
+  const root = tmpProject({
+    'pytest.ini': '[pytest]\n',
+    '.gitignore': '__pycache__/\n.pytest_cache/\n',
+    'payroll.py': 'def billable_hours(hours, rate):\n    return 0 if hours < 0 else hours * rate\n',
+    'tests/test_payroll.py': 'from payroll import billable_hours\ndef test_positive():\n    assert billable_hours(4, 100) == 400\n',
+  })
+  t.after(() => cleanup(root))
+  commitFixture(root)
+  const svc = createProjectService('py-boundary', { defaultView: 'compact' })
+  svc.bind([root])
+  const ov = svc.call('project_overview'), binding = ov.project.binding
+  const call = (name, args = {}) => svc.call(name, { binding, ...args })
+  call('settings_update', {
+    revision: ov.revision,
+    operationId: randomUUID(),
+    patch: { level: 5, mode: 'autonomous', deliveryMode: 'adaptive', taskRepair: true, repairLimit: 3 },
+  })
+  assert.equal(CORE.runGate(root, { prepare: true, session: 'py-boundary' }).decision, 'pass')
+
+  const started = call('task_start', {
+    title: '新增加班滞纳金',
+    files: ['payroll.py'],
+    checks: [{ test: 'tests/test_late.py::test_late', behavior: '按天计算滞纳金' }],
+    methods: [{ id: 'payroll.py#late_penalty', planned: true, purpose: '滞纳金', output: '元', sideEffects: false }],
+  })
+  fs.writeFileSync(path.join(root, 'payroll.py'), [
+    'def billable_hours(hours, rate):',
+    '    if hours < 0:',
+    '        return hours * rate',
+    '    return hours * rate',
+    'def late_penalty(days):',
+    '    return days * 15 if days > 0 else 0',
+  ].join('\n') + '\n')
+  fs.writeFileSync(path.join(root, 'tests/test_late.py'), 'from payroll import late_penalty\ndef test_late():\n    assert late_penalty(2) == 30\n')
+
+  const blocked = call('task_verify', { id: started.id, revision: started.revision, view: 'repair' })
+  assert.equal(blocked.state, 'pending')
+  assert.equal(blocked.reason, 'boundary-review')
+  assert.equal(blocked.next, 'review-boundary')
+
+  const backfilled = call('task_backfill', {
+    id: blocked.id,
+    revision: blocked.revision,
+    file: 'tests/test_boundary_hours.py',
+    test: 'tests/test_boundary_hours.py::test_negative_hours',
+    method: 'payroll.py#billable_hours',
+    args: [-5, 100],
+    expected: 0,
+  })
+  const caught = call('task_verify', { id: backfilled.id, revision: backfilled.revision, view: 'repair' })
+  assert.equal(caught.state, 'repairable')
+
+  const repaired = call('task_repair', {
+    id: caught.id,
+    revision: caught.revision,
+    reason: '负数工时归零',
+    file: 'payroll.py',
+    before: '    if hours < 0:\n        return hours * rate',
+    after: '    if hours < 0:\n        return 0',
+    view: 'repair',
+  })
+  assert.equal(repaired.state, 'verified')
+})
+
+test('pytest 中途加入且有未提交改动时可通过 fromHead 从干净 HEAD 快照建立基线并拦截回归', t => {
+  const root = tmpProject({
+    'pytest.ini': '[pytest]\n',
+    '.gitignore': '__pycache__/\n.pytest_cache/\n',
+    'calc.py': 'def mul(a, b):\n    return a * b\n',
+    'tests/test_calc.py': 'from calc import mul\ndef test_mul():\n    assert mul(3, 4) == 12\n',
+  })
+  t.after(() => cleanup(root))
+  const head = commitFixture(root)
+
+  const broken = 'def mul(a, b):\n    return a + b\n'
+  fs.writeFileSync(path.join(root, 'calc.py'), broken)
+  fs.writeFileSync(path.join(root, 'wip.py'), 'DRAFT = True\n')
+
+  const svc = createProjectService('py-head')
+  svc.bind([root])
+  const binding = svc.call('project_overview').project.binding
+  assert.equal(svc.call('baseline_prepare', { binding }).reason, 'clean-revision-required')
+
+  const ready = svc.call('baseline_prepare', { binding, fromHead: true, requirement: 'Python HEAD 基线' })
+  assert.equal(ready.decision, 'pass', JSON.stringify(ready))
+  assert.equal(ready.isolated, true)
+  assert.equal(ready.protection.commit, head)
+  assert.equal(fs.readFileSync(path.join(root, 'calc.py'), 'utf8'), broken)
+  assert.equal(fs.existsSync(path.join(root, 'wip.py')), true)
+  assert.equal(CORE.runGate(root, { session: 'py-head' }).reason, 'regression-after-green')
+})

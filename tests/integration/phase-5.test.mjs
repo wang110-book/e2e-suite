@@ -50,6 +50,7 @@ test('L5 验收 1-5：普通运行零额外调用、漏测重放捕获、重复�
   const other = setupL5Project(t, files, 'p5-b')
 
   // 1) 普通任务成功，额外总结调用为零，无重复候选
+  assert.deepEqual(call('project_overview',{view:'tasks'}).items,[])
   const normal = call('project_run', {})
   assert.equal(normal.decision, 'pass')
   let summary = call('l5_assets', { action: 'summary' })
@@ -100,6 +101,10 @@ test('L5 验收 1-5：普通运行零额外调用、漏测重放捕获、重复�
     fixedCommit,
   })
   assert.equal(proposed.candidate.status, 'candidate')
+  const detail = {action:'summary',candidateId:proposed.candidate.id}
+  assert.equal(call('l5_assets',detail).candidate.spec.content,regContent)
+  assert.throws(()=>other.call('l5_assets',detail),/当前项目/)
+  assert.equal(call('l5_assets',{action:'summary'}).candidates[0].spec,undefined)
   assert.throws(() => call('l5_assets', { action: 'apply', candidateId: proposed.candidate.id }), /verified|已重放验证/)
 
   // 隔离重放验证：bugCommit 失败并命中目标用例，fixedCommit 通过且常规入口发现
@@ -150,7 +155,9 @@ test('L5 验收 1-5：普通运行零额外调用、漏测重放捕获、重复�
 
   fs.writeFileSync(path.join(root, 'export.mjs'), 'export function formatPath(p) { return p.replace(/\\\\/g, "/") }\n')
   const affected = runGate(root, { force: true, full: false })
-  assert.equal(affected.schedule.reason, 'affected')
+  // Both tests call export.mjs. Base selection requires a full run; L5 cannot shrink it.
+  assert.equal(affected.scope, 'full')
+  assert.equal(affected.evidence.total, 2)
   assert.equal(affected.decision, 'pass')
 
   // 5) 撤销已应用回归测试：文件移除、审计保留、项目 B 完全不受影响
@@ -165,6 +172,26 @@ test('L5 验收 1-5：普通运行零额外调用、漏测重放捕获、重复�
   assert.ok(summary.audit.some(a => a.action === 'revert'))
   assert.equal(other.call('l5_assets', { action: 'summary' }).candidatesTotal, 0)
   assert.equal(other.call('l5_assets', { action: 'summary' }).activeSelectionRules, 0)
+})
+
+test('L5 修复提交仅有其他用例通过时不能证明候选已被执行', t => {
+  const { root, call } = setupL5Project(t, {
+    'package.json':'{"scripts":{"test":"node --test"}}',
+    'price.mjs':'export const fixed = false',
+    'tests/other.test.mjs':"import test from 'node:test';test('other',()=>{})",
+  }, 'p5-skipped')
+  const bugCommit = gitHead(root)
+  fs.writeFileSync(path.join(root,'price.mjs'),'export const fixed = true')
+  commitFixture(root)
+  const {candidate} = call('l5_assets', {action:'propose',kind:'regression-test',
+    file:'tests/price.test.mjs',testName:'price floor',bugCommit,fixedCommit:gitHead(root),
+    content:"import test from 'node:test';import {fixed} from '../price.mjs';if(!fixed) test('price floor',()=>{throw Error('floor')})"})
+  const {verification} = call('l5_assets',{action:'verify',candidateId:candidate.id})
+  assert.equal(verification.bugFailed,true)
+  assert.equal(verification.fixedPassed,true)
+  assert.equal(verification.regularDiscovered,false)
+  assert.equal(verification.ok,false)
+  assert.throws(()=>call('l5_assets',{action:'apply',candidateId:candidate.id}),/已重放验证/)
 })
 
 test('gate_model 接入本地模拟 API：密钥脱敏、连接测试、预算限制与断连安全降级', async t => {
@@ -207,7 +234,7 @@ test('gate_model 接入本地模拟 API：密钥脱敏、连接测试、预算�
     model: 'mock-gate-v1',
     apiKey: 'sk-local-mock-9876',
     dataScope: 'summary-only',
-    maxCallsPerDay: 1,
+    maxCallsPerDay: 2,
     timeoutMs: 3000,
   })
   assert.equal(configured.hasApiKey, true)
@@ -220,7 +247,7 @@ test('gate_model 接入本地模拟 API：密钥脱敏、连接测试、预算�
 
   const ana = await call('gate_model', { action: 'analyze', prompt: '请分析 unicode 导出失败' })
   assert.equal(ana.ok, true)
-  assert.equal(ana.callsToday, 1)
+  assert.equal(ana.callsToday, 2)
   assert.equal(ana.remainingCallsToday, 0)
   assert.equal(ana.gateVerdictUnchanged, true)
   assert.match(ana.analysis, /unicode/)
@@ -240,4 +267,43 @@ test('gate_model 接入本地模拟 API：密钥脱敏、连接测试、预算�
   assert.equal(down.ok, false)
   assert.equal(down.degraded, true)
   assert.equal(down.gateVerdictUnchanged, true)
+})
+
+test('gate_model 分层配置与密钥来源互不串写', t => {
+  const root = tmpProject({
+    'package.json': '{"scripts":{"test":"node --test"}}',
+    'ok.test.mjs': "import test from 'node:test'; test('ok',()=>{})",
+  })
+  t.after(() => cleanup(root))
+  const service = createProjectService()
+  service.bind([root])
+  const binding = service.call('project_overview', { view: 'projects' }).projects[0].binding
+  const call = (args) => service.call('gate_model', { binding, ...args })
+
+  call({ action: 'configure', scope: 'global', provider: 'openai-compatible', model: 'global-m', apiKey: 'sk-global-1111' })
+  call({ action: 'configure', scope: 'project', model: 'proj-m', maxCallsPerDay: 9 })
+  const cfg = call({ action: 'get' })
+  assert.equal(cfg.model, 'proj-m')
+  assert.equal(cfg.layers.global.model, 'global-m')
+  assert.equal(cfg.layers.project.model, 'proj-m')
+  assert.equal(cfg.layers.global.maxCallsPerDay, undefined)
+  assert.equal(cfg.layers.project.maxCallsPerDay, 9)
+  assert.equal(cfg.secrets.global.hasApiKey, true)
+  assert.equal(cfg.secrets.project.hasApiKey, false)
+  assert.equal(cfg.apiKeySource, 'global')
+  assert.throws(() => call({action:'configure',inherit:['apiKey']}),/继承字段/)
+  assert.throws(() => call({action:'configure',inherit:['model'],model:'bad'}),/冲突/)
+  assert.throws(() => call({action:'configure',apiKey:' ',model:'bad'}),/apiKey/)
+  assert.equal(call({action:'get'}).model, 'proj-m')
+  const restored = call({action:'configure', inherit:['model','maxCallsPerDay']})
+  assert.equal(restored.model,'global-m')
+  assert.equal(restored.sources.model,'global')
+  assert.equal(restored.maxCallsPerDay,restored.layers.defaults.maxCallsPerDay)
+  assert.deepEqual(restored.layers.project,{})
+  const host = call({action:'configure',authMode:'authorized-host'})
+  assert.equal(host.hasApiKey,false)
+  assert.equal(host.apiKeyPreview,null)
+  assert.equal(host.secrets.global.hasApiKey,true)
+  call({action:'configure',scope:'project',baseUrl:'https://example.org',model:'only-here'})
+  assert.throws(() => call({action:'configure',scope:'global',enabled:true}),/baseUrl/)
 })

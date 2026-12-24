@@ -1,4 +1,5 @@
 import {test} from 'node:test'
+import {spawnSync} from 'node:child_process'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -65,7 +66,7 @@ test('整批预检拒绝越界、重叠、混用与无效原文，全部合法�
   assert.throws(()=>fix(failed,{...batch,edits:[edits[0],{...edits[1],after:'second=4'}]}),e=>e.details.code==='request-reused')
 })
 
-test('第二个文件替换中断保留现场，重复请求不写入，恢复时整批只扣一次',t=>{
+test('第二个文件替换抛错回滚整批，重复请求不写入，恢复时整批只扣一次',t=>{
   const {red,read,call,full,fix,verify,write}=fixture(t)
   const fail=red()
   const rename=fs.renameSync
@@ -73,12 +74,13 @@ test('第二个文件替换中断保留现场，重复请求不写入，恢复�
     fs.renameSync=(src,dst)=>{if(path.basename(dst)==='b.mjs') throw Error('interrupt');return rename(src,dst)}
     assert.throws(()=>fix(fail),/interrupt/)
   } finally {fs.renameSync=rename}
-  assert.equal(read('a.mjs'),a.replace('1','2'))
+  assert.equal(read('a.mjs'),a)
   assert.equal(read('b.mjs'),b)
   assert.equal(fix(fail).executed,false)
   const pending=call('task_get',{view:'repair'})
-  assert.deepEqual(pending.interrupted.map(e=>e.status),['applied','unchanged'])
+  assert.deepEqual(pending.interrupted.map(e=>e.status),['unchanged','unchanged'])
   assert.equal(pending.next,'task_verify')
+  write('a.mjs',a.replace('1','2'))
   write('b.mjs',b.replace('1','3'))
   const done=verify()
   assert.equal(done.state,'verified')
@@ -253,4 +255,50 @@ test('动态同名、跳过、候选失败或清单随实现改变均不写入�
     assert.equal(read('a.mjs'),a)
     assert.equal(full(failed).used,0)
   }
+})
+
+test('回滚保留用户在两次写入之间保存的内容，恢复视图标记冲突',t=>{
+  const {red,read,write,fix,call}=fixture(t)
+  const failed=red()
+  const rename=fs.renameSync
+  try {
+    fs.renameSync=(src,dst)=>{
+      if(path.basename(dst)==='b.mjs'){
+        write('a.mjs','export const first=777')
+        throw Error('interrupt')
+      }
+      return rename(src,dst)
+    }
+    assert.throws(()=>fix(failed),e=>e.details?.code==='rollback-conflict')
+  } finally {fs.renameSync=rename}
+  assert.equal(read('a.mjs'),'export const first=777')
+  assert.deepEqual(call('task_get',{view:'repair'}).interrupted.map(e=>e.status),['modified','unchanged'])
+})
+
+test('修复进程直接退出仍保留部分写入，接续时不重放补丁',t=>{
+  const {root,red,read,call,ref,fix,write,verify,full}=fixture(t)
+  const fail=red()
+  const child=[
+    "import fs from 'node:fs'",
+    "import path from 'node:path'",
+    "import {createProjectService} from "+JSON.stringify(new URL('../../e2e-suite/mcp/project.mjs',import.meta.url).href),
+    "const svc=createProjectService('one',{defaultView:'compact'})",
+    "svc.bind([process.env.REPAIR_FIXTURE])",
+    "const {binding}=svc.resolveProject({})",
+    "const rename=fs.renameSync",
+    "fs.renameSync=(src,dst)=>{if(path.basename(dst)==='b.mjs')process.exit(47);return rename(src,dst)}",
+    "svc.call('task_repair',{binding,...JSON.parse(process.env.REPAIR_ARGS)})",
+  ].join('\n')
+  const result=spawnSync(process.execPath,['--input-type=module','-e',child],{windowsHide:true,encoding:'utf8',timeout:30000,
+    env:{...process.env,REPAIR_FIXTURE:root,REPAIR_ARGS:JSON.stringify({view:'repair',...ref(fail),...batch})}})
+  assert.equal(result.status,47,result.stderr)
+  assert.equal(read('a.mjs'),a.replace('1','2'))
+  assert.equal(read('b.mjs'),b)
+  assert.equal(fix(fail).executed,false)
+  const pending=call('task_get',{view:'repair'})
+  assert.deepEqual(pending.interrupted.map(e=>e.status),['applied','unchanged'])
+  write('b.mjs',b.replace('1','3'))
+  const done=verify()
+  assert.equal(done.state,'verified')
+  assert.equal(full(done).used,1)
 })

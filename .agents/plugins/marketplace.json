@@ -1,0 +1,20 @@
+{
+  "name": "e2e-suite",
+  "interface": {
+    "displayName": "E2E Suite"
+  },
+  "plugins": [
+    {
+      "name": "e2e-suite",
+      "source": {
+        "source": "local",
+        "path": "./e2e-suite"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}

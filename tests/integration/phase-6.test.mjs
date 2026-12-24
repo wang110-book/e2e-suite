@@ -228,6 +228,10 @@ test('多宿主实测：CLI doctor/run 退出码契约与 MCP stdio 异步 gate_
     GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
     GIT_CONFIG_NOSYSTEM: '1',
   }
+  // 这两条入口模拟无桌面宿主的 CLI 和 stdio，不能继承启动测试的编辑器标识。
+  for (const key of ['E2E_SUITE_HOST','ZCODE_PROJECT_DIR','CLAUDE_PROJECT_DIR','CODEX_CI','CODEX_SANDBOX','VSCODE_PID']) {
+    delete env[key]
+  }
   const doctor = spawnSync(process.execPath, [CLI_PATH, 'doctor', root], { encoding: 'utf8', env })
   assert.equal(doctor.status, 0, doctor.stderr)
   const docJson = JSON.parse(doctor.stdout)
@@ -323,6 +327,40 @@ test('多宿主实测：CLI doctor/run 退出码契约与 MCP stdio 异步 gate_
   const connMsg = await rpc('tools/call', { name: 'gate_model', arguments: { binding, action: 'test_connection' } })
   assert.equal(connMsg.result.isError, false, JSON.stringify(connMsg))
   assert.equal(connMsg.result.structuredContent.ok, true)
+
+  const draftConnMsg = await rpc('tools/call', {
+    name: 'gate_model',
+    arguments: {
+      binding,
+      action: 'test_connection',
+      scope: 'global',
+      provider: 'openai-compatible',
+      authMode: 'api-key',
+      baseUrl: `http://127.0.0.1:${port}/v1`,
+      model: 'stdio-draft',
+      apiKey: 'sk-draft-654321',
+    },
+  })
+  assert.equal(draftConnMsg.result.isError, false, JSON.stringify(draftConnMsg))
+  assert.equal(draftConnMsg.result.structuredContent.ok, true)
+  assert.equal(draftConnMsg.result.structuredContent.model, 'stdio-draft')
+
+  const copyGlobalMsg = await rpc('tools/call', {
+    name: 'gate_model',
+    arguments: {
+      binding,
+      action: 'configure',
+      scope: 'global',
+      enabled: true,
+      provider: 'openai-compatible',
+      authMode: 'api-key',
+      baseUrl: `http://127.0.0.1:${port}/v1`,
+      model: 'stdio-global',
+      copySecretFrom: 'project',
+    },
+  })
+  assert.equal(copyGlobalMsg.result.isError, false, JSON.stringify(copyGlobalMsg))
+  assert.equal(copyGlobalMsg.result.structuredContent.secrets.global.hasApiKey, true)
 
   const anaMsg = await rpc('tools/call', { name: 'gate_model', arguments: { binding, action: 'analyze', prompt: 'stdio test' } })
   assert.equal(anaMsg.result.isError, false, JSON.stringify(anaMsg))

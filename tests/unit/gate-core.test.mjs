@@ -27,7 +27,7 @@ function npmProject(testScript, files = {}) {
   })
 }
 const red = (lines) => `console.log(${JSON.stringify(lines.join('\n'))}); process.exit(1)`
-const green = () => 'process.exit(0)'
+const green = () => 'console.log("TAP version 13\\nok 1 - green\\n1..1")'
 
 // 注入式假计划：绕过 detect，直接控制 build/test/parse/select（用于状态机测试）
 function fakePlan({ build, testScript, parse, select, failCount } = {}) {
@@ -196,11 +196,11 @@ test('构建首次失败登记基线放行，再次失败打回；构建恢复�
   const dir = tmpProject({ 'package.json': '{}' })
   const failing = fakePlan({
     build: [{ cmd: process.execPath, args: ['-e', 'process.exit(1)'], timeout: 10_000 }],
-    testScript: 'process.exit(0)',
+    testScript: green(),
   })
   const ok = fakePlan({
     build: [{ cmd: process.execPath, args: ['-e', 'process.exit(0)'], timeout: 10_000 }],
-    testScript: 'process.exit(0)',
+    testScript: green(),
   })
   try {
     const r1 = CORE.runGate(dir, { plan: failing, force: true })
@@ -449,7 +449,7 @@ test('Bash 等外部写入：无脏标记但 git 工作区变化时不得判 cle
 })() }, () => {
   const dir = tmpProject({
     'package.json': JSON.stringify({ name: 't', version: '1.0.0', scripts: { test: 'node test.js' } }),
-    'test.js': 'process.exit(0)',
+    'test.js': green(),
     'src/a.js': 'export const a = 1\n',
   })
   const git = (...args) => spawnSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args],
@@ -478,9 +478,67 @@ test('gate-hook 收到坏输入时不抛异常、不阻塞会话', () => {
   }
 })
 
-test('版本号五处一致（不一致则客户端更新不到新版本）', async () => {
+test('gate-hook 边界分支：超大输入跳过、PostToolUse 空路径与 level=0 不记脏、记脏及 TEST_GATE_SKIP=1 放行', () => {
+  const hook = path.join(PKG, 'hooks', 'gate-hook.mjs')
+  const dir = tmpProject({
+    'package.json': JSON.stringify({ name: 't', version: '1.0.0', scripts: { test: 'node test.js' } }),
+    'src/a.js': 'export const a = 1\n',
+    'src/demo.ipynb': '{}',
+    '.e2e-suite/config.json': JSON.stringify({ schemaVersion: 1, autonomy: { level: 0 } }),
+  })
+  const st = CORE.stateFor(dir)
+  const runHook = (payload, extraEnv = {}) => spawnSync(process.execPath, [hook], {
+    cwd: dir,
+    input: typeof payload === 'string' ? payload : JSON.stringify(payload),
+    encoding: 'utf8',
+    timeout: 30_000,
+    env: { ...process.env, ZCODE_PROJECT_DIR: dir, E2E_SUITE_AUTO_BASELINE: '0', ...extraEnv },
+  })
+  try {
+    const big = runHook('x'.repeat(4 * 1024 * 1024 + 64))
+    assert.equal(big.status, 0, big.stderr)
+    assert.match(big.stderr, /超出上限/)
+
+    const emptyPath = runHook({ hook_event_name: 'PostToolUse', cwd: dir, tool_input: {} })
+    assert.equal(emptyPath.status, 0, emptyPath.stderr)
+    assert.equal(fs.existsSync(st.markerPath), false)
+
+    const disabled = runHook({ hook_event_name: 'PostToolUse', cwd: dir, tool_input: { file_path: 'src/a.js' } })
+    assert.equal(disabled.status, 0, disabled.stderr)
+    assert.equal(fs.existsSync(st.markerPath), false)
+
+    fs.rmSync(path.join(dir, '.e2e-suite', 'config.json'))
+    const fileRes = runHook({ hook_event_name: 'PostToolUse', cwd: dir, tool_input: { file_path: 'src/a.js' } })
+    assert.equal(fileRes.status, 0, fileRes.stderr)
+    const nbRes = runHook({ hook_event_name: 'PostToolUse', cwd: dir, tool_input: { notebook_path: 'src/demo.ipynb' } })
+    assert.equal(nbRes.status, 0, nbRes.stderr)
+    assert.equal(fs.existsSync(st.markerPath), true)
+    const marker = fs.readFileSync(st.markerPath, 'utf8')
+    assert.match(marker, /src\/a\.js/)
+    assert.match(marker, /src\/demo\.ipynb/)
+
+    const skipped = runHook({ hook_event_name: 'Stop', cwd: dir }, { TEST_GATE_SKIP: '1' })
+    assert.equal(skipped.status, 0, skipped.stderr)
+    assert.equal(fs.existsSync(st.markerPath), false)
+  } finally { cleanup(dir) }
+})
+
+test('插件与面板版本号一致（不一致则客户端更新不到新版本）', async () => {
   const r = spawnSync(process.execPath, [path.join(REPO, 'tools', 'bump.mjs'), '--check'], {
     cwd: REPO, encoding: 'utf8',
   })
   assert.equal(r.status, 0, `版本号不一致：\n${r.stdout}\n${r.stderr}\n跑 node tools/bump.mjs <version> 统一`)
+})
+
+test('.slnx 作为项目锚点并被识别为 dotnet 测试入口', () => {
+  assert.equal(CORE.isProjectAnchor('App.slnx'), true)
+  assert.equal(CORE.isProjectAnchor('App.sln'), true)
+  const dir = tmpProject({ 'App.slnx': '<Solution />', 'src/Core/Core.cs': '// code' })
+  try {
+    assert.equal(CORE.findRoot(path.join(dir, 'src', 'Core')), dir)
+    const plan = CORE.detect(dir)
+    assert.ok(plan)
+    assert.equal(plan.runner, 'dotnet')
+    assert.deepEqual(plan.test.args, ['test', 'App.slnx', '--nologo', '-v', 'q'])
+  } finally { cleanup(dir) }
 })

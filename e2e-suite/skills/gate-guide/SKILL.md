@@ -39,7 +39,8 @@ description: 测试门禁和任务验收。当用户要求开发功能并保护�
 
 - 零用例时 task_start 返回受限任务。先只新增独立的旧行为特征测试，勿改实现。调用 task_characterize 并确认 bootstrap.status 为 characterized 后再开发。特征测试和任务验收条件使用不同名称。未建立保护时即使测试全绿也须报告保护缺口。
 - 有副作用的方法，cleanup 填已有测试的准确名称或 checks 中声明的专门清理用例 ID。清理方式填 cleanupNote。清理用例必须真实执行并通过。
-- 分别查看 assessment.requirements、protection、health。completed-with-history 表示本次需求已完成但完整入口仍有历史失败。列出历史失败，不改无关模块。仅 verified 可报告整体通过。
+- 分别查看 assessment.requirements、protection、health。completed-with-history 表示本次检查通过但完整入口仍有历史失败。列出历史失败，不改无关模块。仅 verified 可报告整体通过。
+- historical-dependency 表示本次需求可能调用历史失败涉及的方法。按 dependencies 查看仍失败的用例，核对失败输入在新调用方的预期，补充独立边界测试后完整复验。未获授权不要自动修改旧模块。assertion-review 与历史失败同时出现时，先恢复或复核原有断言。
 
 1. 新任务没有 binding 或绑定失效时用 `project_overview` 取得 binding。接手已有任务沿用原 id。阅读实现与调用方，按用户意图写出可验证行为和目标值，不得用当前实现的返回值替代需求。
 2. 干净的 Node 原生测试或 pytest 模块可用 `task_start` 启动完整检查。传入 title、checks（behavior 和运行器实际 test 名）、files（只列获准修复的实现文件）。methods 使用文件#符号、purpose、output、sideEffects。存在副作用时指定独立的 cleanup 用例。保留返回的 id 和每轮最新 revision。已有本地改动时保留用户现场，标明未建立任务的原因。

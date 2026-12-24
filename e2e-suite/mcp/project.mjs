@@ -1,33 +1,57 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { recentFailures } from '../lib/history-impact.mjs'
 import { fileURLToPath } from 'node:url'
 import { Worker } from 'node:worker_threads'
-import { callTask, recentTask, implicitTask } from '../lib/tasks.mjs'
-import { runGate, stateFor, detect } from '../lib/gate-core.mjs'
+import { callTask, recentTask, recentTaskList, implicitTask } from '../lib/tasks.mjs'
+import { implicitWrite } from '../lib/tasks.mjs'
+import { runGate, stateFor, detect, isProjectAnchor, status, reset } from '../lib/gate-core.mjs'
+import { ensureAutoBaseline, prepareBaselineFromHead, readAutoBaselineState } from '../lib/auto-baseline.mjs'
+import { discoverFamily, buildPlan, importSkill, enableSkill, disableSkill, uninstallSkill, applySkillPreset } from '../lib/family.mjs'
+import { modulesConfig, updateModulesConfig } from '../lib/modules-store.mjs'
+import { diagnoseFailure, updateBlindSpots, shouldAutoDeliverBrief, consumeBlindSpotBrief, autoDraftL5, evaluateGoalDrift, resolveGoalDrift, reconcileGoalDrift, listGoalDriftAlerts, reviewSkillImport, getQaStatus, suggestRunReview, summarizeRunReasons } from '../lib/qa-assistant.mjs'
 import { refuse } from '../lib/task-guidance.mjs'
 import { trackTask, taskFlow } from '../lib/task-flow.mjs'
 import { clearDeliveryCache } from '../lib/delivery.mjs'
 import { clearAssetCache } from '../lib/task-assets.mjs'
 import { compactOverview, compactRun, compactTask, conditional } from '../lib/compact.mjs'
-import { reportDefect, proposeCandidate, verifyCandidate, applyCandidate, revertAsset, l5Summary } from '../lib/l5-assets.mjs'
-import { gateModelConfig, configureGateModel, testGateModelConnection, analyzeWithGateModel } from '../lib/gate-model.mjs'
+import { reportDefect, proposeCandidate, verifyCandidate, proposeAndVerifyCandidate, applyCandidate, revertAsset, l5Summary } from '../lib/l5-assets.mjs'
+import { gateModelConfig, configureGateModel, testGateModelConnection, analyzeWithGateModel, resetGateModelHealth } from '../lib/gate-model.mjs'
 import { detectHost } from '../lib/host-compat.mjs'
 import { capabilities, settingsFor, changeSettings, fields, hostSession, listRuns, runDetail,
   protectionFor, qualitySummary, reviewRun } from '../lib/project-store.mjs'
 
 export const resourceUri = 'ui://e2e-suite/project.html'
 export const mimeType = 'text/html;profile=mcp-app'
+
+// Identify local builds sharing the same release number. Exclude host data and project files.
+let buildId
+function runtimeBuild() {
+  if (buildId) return buildId
+  const digest=createHash('sha256')
+  for (const folder of ['lib','hooks','mcp']) {
+    const dir=fileURLToPath(new URL('../'+folder+'/',import.meta.url))
+    for (const file of fs.readdirSync(dir,{withFileTypes:true}).filter(f=>f.isFile() && /\.(mjs|cjs|html|py)$/.test(f.name)).map(f=>f.name).sort()) {
+      digest.update(folder+'/'+file+'\0').update(fs.readFileSync(path.join(dir,file))).update('\0')
+    }
+  }
+  return buildId=digest.digest('hex').slice(0,12)
+}
 const binding = { type: 'string' }
 const scope = { enum: ['project', 'global', 'session'], default: 'project' }
 const write = { binding, scope, revision: { type: 'string' }, operationId: { type: 'string' } }
+const onceFields = (({ autoBaseline: _a, ...rest }) => rest)(fields)
 const patchFields = Object.fromEntries(Object.entries(fields).map(([k, spec]) => [k, { anyOf: [spec, { type: 'null' }] }]))
 const object = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false })
 function tool(name, description, properties, required, readOnly = false) {
   if (readOnly && properties.binding) required = required.filter(k=>k!=='binding')
   if (name.startsWith('task_') || name === 'project_overview' || name === 'project_run') {
-    properties = {...properties,view:['task_get','task_verify','task_repair'].includes(name)?repairView:view}
+    properties = {...properties,view:name === 'project_overview' ? {enum:['compact','full','projects','folders','tasks']} :
+      name === 'project_run' ? {enum:['compact','full','panel']} :
+      ['task_get','task_verify','task_repair'].includes(name)?repairView:view}
   }
+  if (name==='task_backfill' || name==='task_repair') required=required.filter(k=>!['id','revision'].includes(k))
   return { name, description, inputSchema: object(properties, required), annotations: { readOnlyHint: readOnly } }
 }
 
@@ -39,88 +63,114 @@ const strings = { type: 'array', items: text }
 const taskRef = { binding, id: text, revision: { type: 'integer' } }
 const jsonType = { enum: ['array', 'object', 'null', 'number', 'string', 'boolean'] }
 const exampleTypes = { argTypes: { type: 'array', items: jsonType }, expectedType: jsonType, literalStrings: strings }
-const check = object({ behavior: text, test: text, pure:{const:true} }, ['behavior', 'test'])
+const check = object({ behavior: text, test: text, pure:{const:true}, examples:{type:'array',maxItems:64} }, ['behavior', 'test'])
 const method = object({ id: text, purpose: text, output: text, sideEffects: { anyOf: [text, { const: false }] },
   planned: { type:'boolean' }, cleanup: { type: 'string' }, cleanupNote: text },
   ['id', 'purpose', 'output', 'sideEffects'])
 export const projectTools = [
-  tool('task_assets', '查找方法与用例（分页 page.next）。',
+  tool('task_assets', '查方法与用例',
     { binding, query: text, id: text, offset:{type:'integer',minimum:0}, limit:{type:'integer',minimum:1,maximum:100} }, ['binding'], true),
-  tool('task_start', '建任务并返回资产提示；files 仅列授权实现。',
+  tool('task_start', '建任务；files 仅列实现',
     { binding, title: text, autoBackfill:{type:'boolean'}, files: strings, checks: { type: 'array', items: check }, methods: { type: 'array', items: method } },
     ['binding', 'title', 'files', 'checks']),
-  tool('task_get', '读取任务（唯一任务可省 id）；repair 返回续接计划。', { binding, id: text, ifNoneMatch }, ['binding'], true),
-  tool('task_characterize', '零测试任务特征保护。',
+  tool('task_get', '读任务（唯一可省 id）；repair 续接', { binding, id: text, ifNoneMatch }, ['binding'], true),
+  tool('task_characterize', '零测试特征保护',
     taskRef, ['binding','id','revision']),
-  tool('task_probe','复核已通过补测的变异效果。',
+  tool('task_probe','补测变异验证',
     {...taskRef,test:text,limit:{type:'integer',minimum:1,maximum:8},budgetMs:{type:'integer',minimum:100,maximum:30000}},
     ['binding','id','revision','test']),
-  tool('task_backfill','L3 补测：args+expected 或 matrix。',
+  tool('task_backfill','L3 补测：args 或 matrix',
     { ...taskRef, test: text, file: text, method: text, args: { type: 'array', items: {} }, expected: {}, via: text,
       matrix:object({auto:{type:'boolean'},exhaustive:{type:'boolean'},examples:{type:'array',maxItems:64,items:{type:'array',minItems:2,maxItems:2}},
         ranges:{type:'array',maxItems:8,items:object({args:{type:'array'},index:{type:'integer'},max:{type:'integer'},
           bands:{type:'array'},points:{type:'array'}},['args','index','max','bands'])}}),
       previewOnly: { type: 'boolean' }, ...exampleTypes },
     ['binding', 'id', 'revision', 'test', 'file', 'method']),
-  tool('task_correct_test', 'L3 纠错未通过生成用例并复验。',
+  tool('task_correct_test', 'L3 纠错未通过用例并复验',
     { ...taskRef, file: text, decode: strings, fromPlan:{type:'boolean'}, reason: text, ...exampleTypes },
     ['binding', 'id', 'revision', 'file', 'reason']),
-  tool('task_verify', '完整验收（唯一任务可省 id）。',
+  tool('task_verify', '完整验收（唯一可省 id）',
     { ...taskRef, matrix:{type:'object'}, reuseRunId:text, requestId:{type:'string',minLength:1,maxLength:100} }, ['binding']),
-  tool('task_repair', 'repairable 下修补丁（单处或 edits 1..8）并复验。',
+  tool('task_repair', 'repairable 下修复并复验',
     { ...taskRef, failure: text, file: text, before: text, after: text, reason: text,
       edits:{type:'array',minItems:1,maxItems:8,items:object({file:text,before:text,after:text},['file','before','after'])},
       requestId:{type:'string',minLength:1,maxLength:100} },
     ['binding', 'id', 'revision', 'reason']),
-  { ...tool('project_overview', '获取 binding、能力与最近结论。', { binding, ifNoneMatch }, [], true),
+  { ...tool('project_overview', '取绑定与总览/项目/子目录/任务', { binding, ifNoneMatch, refresh:{type:'boolean'} }, [], true),
     _meta: {
       ui: { resourceUri, surface: 'project', visibility: ['model', 'app'] },
       'com.google.antigravity/ui': {
         entrypoints: [
-          { type: 'aux_pane', title: '项目测试' },
-          { type: 'global', title: '项目测试' },
+          { type: 'aux_pane', title: '测试门禁' },
+          { type: 'global', title: '测试门禁' },
         ],
       },
     } },
-  tool('settings_get', '读取配置、版本与变更。', { binding }, ['binding'], true),
+  tool('settings_get', '查配置及历史', { binding }, ['binding'], true),
   tool('settings_update', '更新配置（null 恢复继承）。',
     { ...write, patch: object(patchFields) }, ['binding', 'revision', 'operationId', 'patch']),
-  tool('settings_revert', '撤销指定作用域最近一次变更。', { ...write, changeId: { type: 'string' } },
+  tool('settings_revert', '撤销上次变更', { ...write, changeId: { type: 'string' } },
     ['binding', 'revision', 'operationId', 'changeId']),
-  tool('runs_list', '分页读取运行记录。', { binding, offset: { type: 'integer' }, limit: { type: 'integer' },
+  tool('runs_list', '查运行', { binding, offset: { type: 'integer' }, limit: { type: 'integer' },
     module: { type: 'string' }, from: { type: 'integer' }, until: { type: 'integer' },
-    decision: { enum: ['pass', 'block', 'unevaluated'] }, sessionOnly: { type: 'boolean' } }, ['binding'], true),
-  tool('run_detail', '读取运行策略、失败与证据。', { binding, id: { type: 'string' } }, ['binding', 'id'], true),
-  tool('project_run', '完整运行；delivery 轻量交付检查，feedbackOnly 局部反馈。',
-    { binding, once: object(fields), feedbackOnly:{type:'boolean'}, delivery:{type:'boolean'} }, ['binding']),
-  tool('baseline_prepare', '在干净提交上建立修改前保护基线。',
-    { binding, requirement: { type: 'string', maxLength: 500 } }, ['binding']),
-  tool('run_review', '按用户反馈复核运行结果。',
+    decision: { enum: ['pass', 'block', 'unevaluated'] }, reason: { type: 'string' }, sessionOnly: { type: 'boolean' }, unreviewed: {type:'boolean'} }, ['binding'], true),
+  tool('run_detail', '查策略、失败和证据', { binding, id: { type: 'string' } }, ['binding', 'id'], true),
+  tool('project_run', '运行（delivery 交付，feedbackOnly 局部）',
+    { binding, once: object(onceFields), feedbackOnly:{type:'boolean'}, delivery:{type:'boolean'} }, ['binding']),
+  tool('baseline_prepare', '从干净提交或 HEAD 建基线',
+    { binding, requirement: { type: 'string', maxLength: 500 }, fromHead: { type: 'boolean' }, background: { type: 'boolean' } }, ['binding']),
+  tool('run_review', '按反馈复核结果',
     { binding, id: { type: 'string' }, verdict: { enum: ['confirmed', 'false-block', 'missed', 'false-green'] },
       note: { type: 'string', maxLength: 500 } }, ['binding', 'id', 'verdict']),
-  tool('project_resume', '后台完整复验最近超时/待复验运行。',
+  tool('project_resume', '后台复验超时/待复验运行。',
     { binding, id: { type: 'string' } }, ['binding', 'id']),
-  tool('project_settings', '兼容旧面板，保存自动修复偏好。', {
+  tool('project_settings', '旧版修复偏好', {
     binding, revision: { type: ['integer', 'string'] }, autoRepair: { type: 'boolean' },
   }, ['binding', 'revision', 'autoRepair']),
-  tool('l5_assets', 'L5 缺陷与候选资产闭环。', {
-    binding, action: { enum: ['summary', 'report_defect', 'propose', 'verify', 'apply', 'revert'] },
+  tool('l5_assets', 'L5 缺陷与资产', {
+    binding, action: { enum: ['summary', 'report_defect', 'propose', 'verify', 'propose_and_verify', 'apply', 'revert'] },
     runId: text, defectId: text, candidateId: text, auditId: text,
     kind: { enum: ['regression-test', 'selection-rule', 'shared-method'] },
     summary: text, behavior: text, module: text, failureSignature: text, source: text,
     bugCommit: text, fixedCommit: text, file: text, testName: text, content: text,
-    symbol: text, targets: strings, historyCases: { type: 'array', items: { type: 'object' } }, note: text,
+    symbol: text, callers: strings, targets: strings, historyCases: { type: 'array', items: { type: 'object' } }, note: text,
   }, ['binding', 'action']),
-  tool('gate_model', '独立门禁分析模型配置与调用。', {
-    binding, action: { enum: ['get', 'configure', 'test_connection', 'analyze'] },
-    scope: { enum: ['project', 'global'] }, enabled: { type: 'boolean' },
+  tool('gate_model', '分析模型', {
+    binding, action: { enum: ['get', 'configure', 'test_connection', 'analyze', 'reset_health'] },
+    scope: { enum: ['project', 'global'] }, inherit: strings, enabled: { type: 'boolean' },
     provider: { enum: ['openai-compatible', 'anthropic', 'gemini', 'custom-bearer'] },
     authMode: { enum: ['api-key', 'env', 'authorized-host'] },
-    baseUrl: text, model: text, apiKey: text, apiKeyEnv: text, clearApiKey: { type: 'boolean' },
-    dataScope: { enum: ['summary-only', 'diff-and-errors'] },
+    baseUrl: text, model: text, apiKey: text, apiKeyEnv: text, clearApiKey: { type: 'boolean' }, copySecretFrom: { enum: ['project', 'global'] },
+    reasoningEffort: { enum: ['', 'low', 'medium', 'high'] },
+    allowSkillContent: {type:'boolean'}, dataScope: { enum: ['summary-only', 'diff-and-errors'] },
     maxCallsPerDay: { type: 'integer' }, timeoutMs: { type: 'integer' }, maxOutputTokens: { type: 'integer' },
+    autoTriggers: { type: 'object' },
     runId: text, defectId: text, prompt: text,
   }, ['binding', 'action']),
+]
+
+export const projectAppTools = [
+  { ...tool('project_reset', '重置当前项目的保护基线、绿史、脏标记与抖动隔离区。', { binding }, ['binding']),
+    _meta: { ui: { visibility: ['app'] } } },
+  { ...tool('modules_manage', '管理当前项目或全局的工具能力包、三层技能启停/导入/卸载与设计目标。', {
+    binding,
+    action: { enum: ['get', 'set_packs', 'set_goals', 'skill_enable', 'skill_disable', 'skill_uninstall', 'skill_preset', 'skill_review', 'skill_import'] },
+    scope: { enum: ['project', 'global'] },
+    toolPacks: { type: 'object' },
+    designGoals: { type: 'object' },
+    driftSensitivity: { enum: ['low', 'medium', 'high'] },
+    name: text, tier: { enum: ['project', 'global', 'builtin'] }, preset: { enum: ['all', 'backend', 'core'] },
+    content: text, contract: { type: 'object' }, sourceLabel: text,
+  }, ['binding', 'action']),
+    _meta: { ui: { visibility: ['app'] } } },
+  { ...tool('qa_assist', '执行失败归因、盲区策略包、L5 自动起草与设计目标偏离提醒（均含本地确定性兜底）。', {
+    binding,
+    action: { enum: ['status', 'diagnose', 'refresh_blind_spots', 'consume_brief', 'dismiss_brief', 'auto_draft_l5', 'evaluate_drift', 'resolve_drift', 'suggest_review', 'summarize_runs', 'list_drift', 'reconcile_drift'] },
+    runId: text, defectId: text, alertId: text,
+    resolution: { enum: ['send_to_main', 'update_goal', 'ignore', 'start_review', 'dismiss_one', 'clear_resolved'] },
+    newGoalText: text,
+  }, ['binding', 'action']),
+    _meta: { ui: { visibility: ['app'] } } },
 ]
 
 export function fromRoots(roots) {
@@ -135,44 +185,139 @@ function legacy(root, file) {
 }
 
 const background = new Map()
+const bgWorkers = new Set()
 function resume(root, session, id) {
   const last = listRuns(root, { limit: 1 }).items[0]
   if (!last || last.id !== id || last.module !== '.' || !last.pending || last.trigger === 'background' ||
       !/(?:-timeout|^retry-pending)$/.test(last.reason)) throw Error('只能复验最近超时或待复验的项目根目录运行')
   if (background.get(root)?.active) return background.get(root)
-  const job = { active: true, parentRunId: id }
+  const bgBudgetMs = Math.max(600_000, settingsFor(root, session).values.foregroundBudgetMs || 0)
+  const job = { active: true, kind: 'background', parentRunId: id, startedAt: new Date().toISOString(), budgetMs: bgBudgetMs }
   const worker = new Worker(new URL('../lib/background.mjs', import.meta.url), {
     workerData: { root, session, id }, execArgv: [] })
+  bgWorkers.add(worker)
   background.set(root, job)
   worker.once('message', result => {
     if (!result.runId) job.error = '后台验证未能生成记录：' + result.reason
   })
   worker.once('error', error => { job.error = error.message })
   worker.once('exit', code => {
+    bgWorkers.delete(worker)
     job.active = false
     if (code && !job.error) job.error = '后台验证中断'
     if (!job.error) background.delete(root)
   })
   return job
 }
+export function clearBackgroundError(root) {
+  const job = background.get(root)
+  if (job && !job.active) background.delete(root)
+}
+export function terminateBackground() {
+  for (const w of bgWorkers) {
+    try { w.terminate() } catch {}
+  }
+  bgWorkers.clear()
+}
 
-export function createProjectService(session = hostSession(), {defaultView = 'full'} = {}) {
+const ignored = new Set(['node_modules','__pycache__','venv','dist','build','target','vendor','coverage'])
+function projectMarker(name) {
+  return isProjectAnchor(name) || name === '.git' || name === 'pom.xml' || /\.(?:slnx?|csproj)$/i.test(name)
+}
+
+function checkDirectory(root, expectedReal = undefined) {
+  try {
+    if (!fs.statSync(root).isDirectory()) throw Error('not a directory')
+    const currentReal = fs.realpathSync.native(root)
+    const targetReal = expectedReal ? expectedReal : (() => { try { return fs.realpathSync.native(root) } catch { return root } })()
+    const same = process.platform === 'win32' ? currentReal.toLowerCase() === targetReal.toLowerCase() : currentReal === targetReal
+    if (same) return
+  } catch { /* 已移动或无法访问 */ }
+  throw Error('项目路径已变化，请刷新项目列表')
+}
+
+export function createProjectService(session = hostSession(), {defaultView = 'full', hostOptions = {}} = {}) {
   let projects = []
-  function bind(paths) {
+  // 浏览子目录不更改宿主根列表，也不改变单根只读工具的默认目标。
+  const byPath = new Map(), byBinding = new Map()
+  const realRoots = new Map()
+  function register(root, workspaceBound = false) {
+    let absRoot = path.resolve(root)
+    let realKey = absRoot
+    try { realKey = fs.realpathSync.native(absRoot); absRoot = realKey } catch {}
+    const key = process.platform === 'win32' ? realKey.toLowerCase() : realKey
+    if (byPath.has(key)) {
+      const existing = byPath.get(key)
+      if (workspaceBound) existing.workspaceBound = true
+      return existing
+    }
+    const project = { root: absRoot, name: path.basename(absRoot) || root, binding: randomUUID(), workspaceBound: Boolean(workspaceBound) }
+    realRoots.set(project.binding, realKey)
+    byPath.set(key, project)
+    byBinding.set(project.binding, project)
+    return project
+  }
+  function hostInfo() {
+    return detectHost(process.env, { surface: 'mcp-stdio', session, ...hostOptions })
+  }
+  function bind(paths, { workspaceBound = true } = {}) {
+    byPath.clear()
+    byBinding.clear()
     clearDeliveryCache()
     clearAssetCache()
     const roots = new Set()
     for (const p of paths) {
       if (!p || !path.isAbsolute(p)) continue
       try {
-        if (fs.statSync(p).isDirectory()) roots.add(fs.realpathSync.native(p))
+        if (fs.statSync(p).isDirectory()) { try { roots.add(fs.realpathSync.native(p)) } catch { roots.add(path.resolve(p)) } }
       } catch { /* 仅绑定可用的本地根 */ }
     }
-    projects = [...roots].map(root => ({ root, name: path.basename(root) || root, binding: randomUUID() }))
+    projects = [...roots].map(root => register(root, workspaceBound))
+  }
+  function bindExact(entries = []) {
+    byPath.clear()
+    byBinding.clear()
+    projects = []
+    for (const entry of entries) {
+      if (!entry?.root || !entry?.binding) continue
+      const project = { root: entry.root, name: entry.name || path.basename(entry.root) || entry.root, binding: entry.binding, workspaceBound: Boolean(entry.workspaceBound) }
+      byPath.set(path.resolve(project.root), project)
+      byBinding.set(project.binding, project)
+      projects.push(project)
+    }
+  }
+  function resolveProject(args = {}) {
+    if (args.binding !== undefined) return byBinding.get(args.binding) || null
+    return projects.length === 1 ? projects[0] : null
+  }
+
+  function folders(parent, candidatesOnly) {
+    checkDirectory(parent.root, realRoots.get(parent.binding))
+    const items = []
+    for (const entry of fs.readdirSync(parent.root, {withFileTypes:true})) {
+      if (!entry.isDirectory() || entry.isSymbolicLink() || entry.name.startsWith('.') || ignored.has(entry.name)) continue
+      const child = path.join(parent.root, entry.name)
+      try {
+        if (!fs.statSync(child).isDirectory()) continue
+        if (candidatesOnly && !fs.readdirSync(child).some(projectMarker)) continue
+        items.push(register(child, false))
+      } catch { /* 跳过不可访问的目录 */ }
+    }
+    return items.sort((a,b) => a.name.localeCompare(b.name,'zh-CN'))
+  }
+
+  function directoryList() {
+    const candidates = new Set(), unavailable = []
+    for (const parent of projects) {
+      try {
+        for (const child of folders(parent,true)) if (!projects.includes(child)) candidates.add(child)
+      } catch { unavailable.push(parent.root) }
+    }
+    return { projects, candidates:[...candidates], unavailable, host:hostInfo() }
   }
 
   function invoke(name, args) {
-    const tool = projectTools.find(t => t.name === name)
+    const tool = [...projectTools, ...projectAppTools].find(t => t.name === name)
     const schema = tool?.inputSchema
     if (!schema) throw Error('只能使用宿主提供的工作区绑定与声明的字段')
     if (Object.keys(args).some(k => !Object.hasOwn(schema.properties, k))) {
@@ -180,32 +325,41 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
         'review-fields', name, { allowed: Object.keys(schema.properties) })
       throw Error('只能使用宿主提供的工作区绑定与声明的字段')
     }
+    if (name === 'project_overview' && args.view === 'projects' &&
+        (args.binding !== undefined || args.ifNoneMatch !== undefined)) throw Error('列出项目时请省略 binding 和 ifNoneMatch')
+    if (args.refresh !== undefined && (args.view !== 'projects' || typeof args.refresh !== 'boolean')) throw Error('仅项目列表支持刷新')
     const autoVerify=name==='task_verify' && implicitTask(name,args)
     const required = name==='task_get' && projects.length===1 ? []
       : name==='task_verify' && !autoVerify ? ['binding','id','revision']
       : name==='task_correct_test' && args.fromPlan!==true ? [...schema.required,'decode']
       : name==='task_backfill' && args.matrix===undefined ? [...schema.required,'args','expected']
       : name==='task_repair' && args.edits===undefined ? [...schema.required,'before','after'] : schema.required
-    const missing = required.find(k => args[k] === undefined)
+    const needsRef=['task_backfill','task_repair'].includes(name) && !implicitWrite(name,args)
+    const missing = (needsRef?[...required,'id','revision']:required).find(k => args[k] === undefined)
     if (missing === 'binding') refuse('missing-field', '缺少参数 binding。请传入 task_get 或 project_overview 返回的 binding。',
       'get-binding', 'project_overview', { required })
     if (missing && name.startsWith('task_')) refuse('missing-field', '缺少参数 ' + missing,
       'review-fields', name, { required })
     if (missing) throw Error('缺少参数 ' + missing)
     const implicit = args.binding === undefined && projects.length === 1 && tool.annotations.readOnlyHint
-    const project = implicit ? projects[0] : projects.find(p => p.binding === args.binding)
+    const project = implicit ? projects[0] : byBinding.get(args.binding)
+    if (name === 'project_overview' && args.view === 'projects' && args.binding === undefined) return directoryList()
+    if (name === 'project_overview' && args.view === 'folders' && project) {
+      return { parent:project, folders:folders(project,false) }
+    }
     if (!project) {
       if (name !== 'project_overview' || args.binding !== undefined) throw Error('工作区绑定已失效，请重新打开控制台')
-      return { projects, message: projects.length ? '请选择当前项目' : '尚未绑定本地项目，已禁用写入' }
+      return { projects, message: projects.length ? '请选择当前项目' : '请在客户端打开项目文件夹，再刷新项目列表。' }
     }
     const { root } = project
     if (implicit) args = {...args,binding:project.binding}
-    if (fs.realpathSync.native(root) !== root) throw Error('项目路径已变化')
+    checkDirectory(root, realRoots.get(project.binding))
     const compact = (args.view ?? defaultView) === 'compact'
     if (args.view !== undefined && !schema.properties.view.enum.includes(args.view)) throw Error('不支持的 view 参数')
     if (args.ifNoneMatch !== undefined && (!compact || typeof args.ifNoneMatch !== 'string' || !/^[a-f0-9]{32}$/.test(args.ifNoneMatch))) {
       throw Error('ifNoneMatch 仅接受 compact 返回的 etag')
     }
+    if (name === 'project_overview' && args.view === 'tasks') return recentTaskList(root,session)
     if (name.startsWith('task_')) {
       const result = callTask(root, session, name, {...args,view:args.view ?? defaultView})
       return compact && name !== 'task_assets' && name !== 'task_get' && name !== 'task_probe' ? compactTask(name,result) : result
@@ -230,10 +384,11 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
       return review
     }
     if (name === 'l5_assets') {
-      if (args.action === 'summary') return l5Summary(root)
+      if (args.action === 'summary') return l5Summary(root, args.candidateId)
       if (args.action === 'report_defect') return reportDefect(root, args)
       if (args.action === 'propose') return proposeCandidate(root, args)
       if (args.action === 'verify') return verifyCandidate(root, args.candidateId)
+      if (args.action === 'propose_and_verify') return proposeAndVerifyCandidate(root, args)
       if (args.action === 'apply') {
         const cfg = settingsFor(root, session)
         const runner = detect(root)?.runner || null
@@ -244,24 +399,106 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
       if (args.action === 'revert') return revertAsset(root, args.auditId || args.candidateId)
       throw Error('未知 l5_assets action：' + args.action)
     }
+    if (name === 'modules_manage') {
+      if (args.action === 'get') return modulesConfig(root)
+      if (args.action === 'set_packs') return updateModulesConfig(root, { scope: args.scope, toolPacks: args.toolPacks })
+      if (args.action === 'set_goals') return updateModulesConfig(root, { scope: args.scope, designGoals: args.designGoals, driftSensitivity: args.driftSensitivity })
+      if (args.action === 'skill_enable') return enableSkill(root, { name: args.name, tier: args.tier, scope: args.scope || 'project' })
+      if (args.action === 'skill_disable') return disableSkill(root, { name: args.name, tier: args.tier, scope: args.scope || 'project' })
+      if (args.action === 'skill_uninstall') return uninstallSkill(root, { name: args.name, tier: args.tier })
+      if (args.action === 'skill_preset') return { members: applySkillPreset(root, args.preset, args.scope || 'project'), modules: modulesConfig(root) }
+      if (args.action === 'skill_review') return reviewSkillImport(root, { name: args.name, content: args.content, scope: args.scope || 'project' })
+      if (args.action === 'skill_import') return importSkill(root, { name: args.name, content: args.content, scope: args.scope || 'project', contract: args.contract || {}, sourceLabel: args.sourceLabel || 'panel' })
+      throw Error('未知 modules_manage action：' + args.action)
+    }
+    if (name === 'qa_assist') {
+      if (args.action === 'status') return getQaStatus(root)
+      if (args.action === 'diagnose') return diagnoseFailure(root, args.runId)
+      if (args.action === 'refresh_blind_spots') return updateBlindSpots(root, { changedFiles: status(root).dirty || [] }, { preferModel: true })
+      if (args.action === 'consume_brief') return consumeBlindSpotBrief(root, { dismiss: false })
+      if (args.action === 'dismiss_brief') return consumeBlindSpotBrief(root, { dismiss: true })
+      if (args.action === 'auto_draft_l5') return autoDraftL5(root, { runId: args.runId, defectId: args.defectId })
+      if (args.action === 'evaluate_drift') {
+        const last = listRuns(root, { limit: 1 }).items[0]
+        const detail = last ? runDetail(root, last.id) : { changedFiles: status(root).dirty || [] }
+        return evaluateGoalDrift(root, detail, { preferModel: true })
+      }
+      if (args.action === 'resolve_drift') return resolveGoalDrift(root, args.alertId, { action: args.resolution, newGoalText: args.newGoalText })
+      if (args.action === 'list_drift') return listGoalDriftAlerts(root)
+      if (args.action === 'reconcile_drift') return reconcileGoalDrift(root, {})
+      if (args.action === 'suggest_review') return suggestRunReview(root, args.runId)
+      if (args.action === 'summarize_runs') return summarizeRunReasons(root)
+      throw Error('未知 qa_assist action：' + args.action)
+    }
     if (name === 'gate_model') {
       if (args.action === 'get') return gateModelConfig(root)
+      if (args.action === 'reset_health') { resetGateModelHealth(root); return gateModelConfig(root) }
       if (args.action === 'configure') {
         const { binding: _b, action: _a, ...patch } = args
         return configureGateModel(root, patch)
       }
-      if (args.action === 'test_connection') return testGateModelConnection(root)
+      if (args.action === 'test_connection') {
+        const draft = {}
+        for (const key of ['scope', 'inherit', 'provider', 'authMode', 'baseUrl', 'model', 'apiKey', 'apiKeyEnv', 'timeoutMs', 'maxOutputTokens', 'maxInputChars', 'reasoningEffort', 'copySecretFrom']) {
+          if (args[key] !== undefined) draft[key] = args[key]
+        }
+        return testGateModelConnection(root, Object.keys(draft).length ? { draft } : {})
+      }
       if (args.action === 'analyze') return analyzeWithGateModel(root, { runId: args.runId, defectId: args.defectId, prompt: args.prompt })
       throw Error('未知 gate_model action：' + args.action)
     }
     if (name === 'project_resume') return resume(root, session, args.id)
-    if (name === 'baseline_prepare') return runGate(root, { prepare: true, session, requirement: args.requirement })
+    if (name === 'project_reset') {
+      clearBackgroundError(root)
+      const removed = reset(root).removed
+      let page
+      try { page = invoke('project_overview', { binding: project.binding, view: 'full' }) }
+      catch { /* keep reset result even if refresh fails */ }
+      return { project, removed, ...(page ? { page } : {}) }
+    }
+    if (name === 'baseline_prepare') {
+      if (args.background === true) {
+        const res = ensureAutoBaseline(root, { session, requirement: args.requirement, force: true })
+        const ab = readAutoBaselineState(root)
+        return {
+          decision: 'pass',
+          reason: res.status === 'ready' ? 'already-prepared' : res.triggered || res.status === 'running' ? 'auto-baseline-started' : res.reason || res.status,
+          autoBaseline: ab,
+          messages: [
+            res.status === 'ready' ? '已有保护基线，未覆盖。'
+              : res.triggered || res.status === 'running' ? '已启动后台基于干净 HEAD 建立保护基线。'
+              : '未能启动自动基线：' + (res.reason || res.status),
+          ],
+        }
+      }
+      if (args.fromHead === true) {
+        return prepareBaselineFromHead(root, {
+          session,
+          requirement: args.requirement,
+          trigger: 'prepare',
+          budgetMs: settingsFor(root, session).values.foregroundBudgetMs,
+        })
+      }
+      return runGate(root, { prepare: true, session, requirement: args.requirement })
+    }
     if (name === 'project_run') {
       if (args.feedbackOnly !== undefined && typeof args.feedbackOnly !== 'boolean') throw Error('feedbackOnly 必须是布尔值')
       if (args.delivery !== undefined && typeof args.delivery !== 'boolean') throw Error('delivery 必须是布尔值')
       if (args.delivery && args.feedbackOnly) throw Error('交付与局部反馈不能同时请求')
       const result = runGate(root, { force:true, full:!args.feedbackOnly, feedbackOnly:args.feedbackOnly, delivery:args.delivery, session, once:args.once })
-      return compact ? compactRun(result) : result
+      if (result.runId) clearBackgroundError(root)
+      // 非阻塞确定性盲区与目标偏离评估，绝不改判 result.decision。
+      let blindSpotBrief = null
+      try {
+        if (result.runId && !args.feedbackOnly) blindSpotBrief = shouldAutoDeliverBrief(root, { ...runDetail(root,result.runId), explicitDelivery: args.delivery === true })
+      } catch { /* 辅助模块异常不阻断主流程 */ }
+      if (args.view === 'panel') {
+        // A failed refresh must never cause the UI to repeat a completed run.
+        try { return { ...result, ...(blindSpotBrief ? { blindSpotBrief } : {}), page:invoke('project_overview',{binding:project.binding,view:'full'}) } }
+        catch { return { ...result, ...(blindSpotBrief ? { blindSpotBrief } : {}) } }
+      }
+      const out = compact ? compactRun(result) : result
+      return blindSpotBrief ? { ...out, blindSpotBrief: { digest: blindSpotBrief.digest, oneShotPrompt: blindSpotBrief.oneShotPrompt, count: blindSpotBrief.items.length } } : out
     }
 
     let change
@@ -274,34 +511,94 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
         operationId: randomUUID(), patch: { autoRepair: args.autoRepair } })
     }
     const brief = compact && name === 'project_overview'
+    const warnings = []
     const config = settingsFor(root, session, {}, !brief)
     const runner = detect(root)?.runner || null
-    const baseline = protectionFor(root)
+    let baseline = null
+    try { baseline = protectionFor(root) }
+    catch (e) { warnings.push('保护基线读取失败：' + e.message) }
     config.capabilities = capabilities(config.values, !!runner, !!baseline && baseline.runner === runner, config.layers)
     config.runner = runner
     if (name === 'settings_get') return { project, ...config, sessionAvailable: !!session }
-    const window = listRuns(root, { limit: brief ? 1 : 50 })
+    const observed=[]
+    const window = listRuns(root, { limit: brief ? 1 : 50 }, brief ? undefined : run=>observed.push(run))
     const runs = window.items.length > 10 ? listRuns(root) : window
     const protection = baseline && { id: baseline.id, at: baseline.at, commit: baseline.commit, requirement: baseline.requirement,
       total: baseline.total, failing: baseline.failing.length, skipped: baseline.skipped }
+    let task = null
+    try { task = recentTask(root, session) }
+    catch (e) { warnings.push('任务记录读取失败：' + e.message) }
+    if (!baseline && config.values.level > 0 && config.values.autoBaseline !== false &&
+        ['node-test', 'pytest', 'vitest', 'jest'].includes(runner)) {
+      try { ensureAutoBaseline(root, { session }) } catch {}
+    }
+    let autoBaseline = null
+    try { autoBaseline = readAutoBaselineState(root) } catch {}
+    const activeBackground = background.get(root) || (autoBaseline?.state === 'running'
+      ? { active: true, kind: 'auto-baseline', commit: autoBaseline.commit, isolated: autoBaseline.isolated, startedAt: autoBaseline.startedAt, budgetMs: autoBaseline.budgetMs || null }
+      : null)
     if (brief) {
-      const value = compactOverview({project,...config,protection,task:recentTask(root,session),
-        lastRun:runs.items[0] || legacy(root,'last-run.json'),background:background.get(root) || null,
-        message:runs.unreadable ? '部分历史记录无法读取。' : ''})
+      const value = compactOverview({project,...config,protection,task,
+        lastRun:runs.items[0] || legacy(root,'last-run.json'),background:activeBackground,
+        message:runs.unreadable ? '部分历史记录无法读取。' : warnings.join('；')})
       return conditional({...value,deliveryMode:config.values.deliveryMode},args,project.binding)
     }
     const old = !config.changes.project.length && legacy(root, 'preview.json')
-    return { project, ...config, change, runs, sessionAvailable: !!session, quality: qualitySummary(window), taskFlow: taskFlow(root),
-      l5: l5Summary(root), gateModel: gateModelConfig(root),
-      host: detectHost(process.env, { surface: 'mcp-stdio', session }),
-      protection, background: background.get(root) || null, task: recentTask(root, session),
+    let gateStatus = null
+    try {
+      const st = status(root)
+      gateStatus = {
+        dirty: st.dirty || [],
+        hasBaseline: !!st.baseline,
+        everGreen: st.everGreen || null,
+        quarantine: st.quarantine || null,
+        logTail: st.logTail || [],
+        changeSurface: st.changeSurface || null,
+      }
+    } catch { /* non-blocking diagnostics */ }
+    let family = null
+    try {
+      const allMembers = discoverFamily(root, { includeDisabled: true })
+      const activeMembers = allMembers.filter(m => m.enabled !== false)
+      const { plan, conflicts } = buildPlan(activeMembers)
+      family = {
+        plan,
+        conflicts,
+        members: allMembers.map(({ name, phase, tier, managed, catalog, hasContract, enabled, description, inputs, outputs, after, before }) => ({
+          name, phase, tier, managed, catalog, hasContract, enabled, description, inputs, outputs, after, before,
+        })),
+      }
+    } catch { /* non-blocking family discovery */ }
+    let modules = null
+    try { modules = modulesConfig(root) } catch { /* non-blocking */ }
+    let qa = null
+    try { qa = getQaStatus(root) } catch { /* non-blocking */ }
+    let l5 = null
+    try { l5 = l5Summary(root) }
+    catch (e) { warnings.push('L5 资产读取失败：' + e.message) }
+    let gateModel = null
+    try { gateModel = gateModelConfig(root) }
+    catch (e) { warnings.push('门禁模型配置读取失败：' + e.message) }
+    if (runs.unreadable) warnings.push('部分历史记录无法读取。')
+    const reasonCounts = new Map()
+    for (const r of window.items) {
+      if (!r.reason || r.reason === 'green' || r.reason === 'subset-green') continue
+      reasonCounts.set(r.reason, (reasonCounts.get(r.reason) || 0) + 1)
+    }
+    const reasonBreakdown = [...reasonCounts.entries()].map(([reason, count]) => ({ reason, count })).sort((a, b) => b.count - a.count)
+    return { project, ...config, change, runs, sessionAvailable: !!session, quality: qualitySummary(window),
+      reasonBreakdown,
+      timeline: window.items.map(({id,at,decision,testResult,pending,durationMs}) => ({id,at,decision,testResult,pending,durationMs})), taskFlow: taskFlow(root),
+      l5, gateModel, gateStatus, family, modules, qa,
+      host: hostInfo(), buildId:runtimeBuild(), recentFailures:recentFailures(observed,baseline?.id),
+      protection, background: activeBackground, autoBaseline, task,
       autoRepair: old?.autoRepair ?? config.values.autoRepair,
       lastRun: runs.items[0] || legacy(root, 'last-run.json'),
-      message: change ? '设置已保存，下次调度生效。' : runs.unreadable ? '部分历史记录无法读取。' : '' }
+      message: change ? '设置已保存，下次调度生效。' : warnings.join('；') }
   }
   function call(name, args = {}) {
-    const project = projects.find(p => p.binding === args.binding)
+    const project = byBinding.get(args.binding)
     return trackTask(project, session, name, args, () => invoke(name, args))
   }
-  return { bind, call }
+  return { bind, bindExact, resolveProject, call, clearBackgroundError, terminateBackground, getBackground: root => background.get(root) || null }
 }

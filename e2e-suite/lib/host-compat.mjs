@@ -1,27 +1,47 @@
+import fs from 'node:fs'
+
+function hasAntigravityHook() {
+  try {
+    const group = JSON.parse(fs.readFileSync(new URL('../hooks.json', import.meta.url),'utf8'))['e2e-suite']
+    return group?.enabled !== false && group.Stop.some(h=>h.command === 'node ./hooks/antigravity.mjs') &&
+      fs.existsSync(new URL('../hooks/antigravity.mjs', import.meta.url))
+  } catch { return false }
+}
+
 export function detectHost(env = process.env, opts = {}) {
   const surface = opts.surface || 'mcp-stdio'
   let host = 'mcp-stdio'
   if (typeof env.E2E_SUITE_HOST === 'string' && env.E2E_SUITE_HOST.trim()) host = env.E2E_SUITE_HOST.trim()
+  else if (opts.extensions?.['com.google.antigravity/ui'] || /antigravity/i.test(opts.clientName || '')) host = 'antigravity'
+  else if (/zcode/i.test(opts.clientName || '')) host = 'zcode-desktop'
+  else if (/codex/i.test(opts.clientName || '') || env.CODEX_CI || env.CODEX_SANDBOX) host = 'codex'
+  else if (opts.chatgptMode || /chatgpt|openai/i.test(opts.clientName || '')) host = 'chatgpt-apps'
   else if (env.ZCODE_PROJECT_DIR) host = 'zcode-desktop'
   else if (env.CLAUDE_PROJECT_DIR) host = 'claude-code'
-  else if (env.CODEX_CI || env.CODEX_SANDBOX) host = 'codex'
   else if (env.VSCODE_PID) host = 'vscode'
   else if (surface === 'cli') host = 'cli'
   else if (surface === 'hook') host = 'hook'
 
-  const environment = env.CI
+  const isCi = /^(1|true|yes)$/i.test(String(env.CI || '').trim())
+  const environment = isCi
     ? 'ci'
-    : (env.SSH_CONNECTION || env.REMOTE_CONTAINERS || env.CODESPACES)
-      ? 'remote'
-      : surface === 'cli'
-        ? 'local-cli'
-        : 'local-desktop'
+    : surface === 'mcp-http'
+      ? 'remote-bridge'
+      : (env.SSH_CONNECTION || env.REMOTE_CONTAINERS || env.CODESPACES)
+        ? 'remote'
+        : surface === 'cli'
+          ? 'local-cli'
+          : 'local-desktop'
 
   const sessionIsolation = Boolean(opts.session || env.E2E_SUITE_SESSION_ID)
   const surfaces = {
-    mcpTools: surface === 'mcp-stdio',
-    mcpAppsUi: host === 'zcode-desktop' && environment === 'local-desktop',
-    stopHook: host === 'zcode-desktop' || surface === 'hook',
+    mcpTools: surface === 'mcp-stdio' || surface === 'mcp-http',
+    mcpAppsUi: (environment === 'local-desktop' && host === 'zcode-desktop') ||
+      Boolean(opts.extensions?.['io.modelcontextprotocol/ui']) ||
+      Boolean(opts.extensions?.['com.google.antigravity/ui']) ||
+      host === 'chatgpt-apps' || host === 'chatgpt' || Boolean(opts.chatgptMode),
+    stopHook: host === 'zcode-desktop' || surface === 'hook' ||
+      (host === 'antigravity' && env.E2E_SUITE_HOST?.trim() === 'antigravity' && hasAntigravityHook()),
     sessionIsolation,
     rootsBinding: Boolean(opts.useRoots),
   }
@@ -65,6 +85,17 @@ export function hostCompatibilityMatrix() {
       degradation: '无 UI 的客户端通过文本工具完成等效读写',
     },
     {
+      id: 'antigravity',
+      client: 'Antigravity App',
+      environment: 'local-desktop / MCP Apps',
+      status: 'unverified-external',
+      entry: 'aux_pane / global / PostToolUse / Stop',
+      binding: 'MCP roots or explicit local folder selection',
+      settingsReadback: 'project_overview / settings_get',
+      isolation: 'workspace binding',
+      degradation: '无交互面板时使用文本工具，自动收工检查按会话挂载的工作区执行',
+    },
+    {
       id: 'zcode-desktop',
       client: 'ZCode Desktop 4.2.0',
       environment: 'local-desktop / windows',
@@ -98,11 +129,22 @@ export function hostCompatibilityMatrix() {
       degradation: '未在实机验证前不宣称支持侧栏 UI',
     },
     {
+      id: 'chatgpt-apps',
+      client: 'ChatGPT Web / Desktop Apps (Streamable HTTP + Skybridge)',
+      environment: 'remote-bridge / Node >= 20.11',
+      status: 'unverified-external',
+      entry: 'node e2e-suite/mcp/http-server.mjs --root <dir> (POST /mcp + text/html+skybridge)',
+      binding: 'explicit --root / E2E_SUITE_PROJECT_DIRS allowlist',
+      settingsReadback: 'project_overview / settings_get / Skybridge widget',
+      isolation: 'Mcp-Session-Id + workspace allowlist + optional Bearer token',
+      degradation: '无自动 Stop hook；本地目录通过 --root 白名单授权，经 HTTPS 隧道接入 ChatGPT',
+    },
+    {
       id: 'codex-app',
       client: 'Codex App / IDE',
       environment: 'desktop / unverified',
       status: 'unverified-external',
-      entry: 'MCP tools (composer UI unverified)',
+      entry: 'e2e-suite/.codex-plugin/plugin.json + MCP stdio (composer UI unverified)',
       binding: 'unverified',
       settingsReadback: 'unverified',
       isolation: 'unverified',

@@ -87,7 +87,10 @@ export function inspectIndependentTests(root, task, current, assets) {
     return { extra: null, diagnostic: { issue: 'ignored-test-file', file,
       detail: '新增测试文件 ' + file + ' 被 .gitignore 忽略，无法作为持久测试资产。' } }
   }
-  const nonTestRow = dirty.find(row => !row.slice(3).startsWith(prefix) ||
+  const prefixMatches = (rel, pref) => process.platform === 'win32'
+    ? rel.toLowerCase().startsWith(pref.toLowerCase())
+    : rel.startsWith(pref)
+  const nonTestRow = dirty.find(row => !prefixMatches(row.slice(3), prefix) ||
     !Object.hasOwn(current.hashes, row.slice(3 + prefix.length)))
   if (nonTestRow) {
     const file = nonTestRow.slice(3)
