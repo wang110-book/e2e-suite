@@ -720,7 +720,7 @@
           <div class="row heading"><h2 id="activityTitle">运行概况</h2><small id="sampleCount"></small></div>
           <div id="metrics"></div>
           <div id="timeline" role="group" aria-label="运行判定，按时间从早到晚"></div>
-          <div class="row"><small id="timelineHint"></small><button class="plain link sm" id="reviewQueue" type="button" hidden></button></div>
+          <div class="row"><small id="timelineHint"></small><button class="plain link sm" id="reviewQueue" type="button" hidden></button><button class="sm" id="bulkReview" type="button" hidden></button></div>
           <details id="failureHistory" hidden></details>
         </section>
         <div id="recent" class="card">
@@ -772,6 +772,7 @@
         <div class="inline">
           <select id="filter" aria-label="筛选判定"><option value="">全部判定</option><option value="unreviewed">待复核拦截</option><option value="block">已拦截</option><option value="unevaluated">无法评估</option><option value="pass">放行</option></select>
           <label id="sessionFilter" class="inline muted"><input type="checkbox" id="sessionOnly"> 仅本次会话</label>
+          <button type="button" id="bulkReviewHistory" class="sm" hidden>一键交给分析模型复核</button>
         </div>
         <button type="button" id="clearFilters" class="plain link sm" hidden>清除筛选</button>
       </div>
@@ -1594,6 +1595,13 @@
     const queue = $('reviewQueue')
     queue.hidden = !data.quality?.unreviewed
     queue.textContent = '待复核拦截 ' + (data.quality?.unreviewed || 0) + ' →'
+    const unreviewedCount = data.quality?.unreviewed || 0
+    for (const [id, label] of [['bulkReview', `一键交给分析模型复核（${unreviewedCount} 条）`], ['bulkReviewHistory', `一键交给分析模型复核（${unreviewedCount}）`]]) {
+      const btn = $(id)
+      if (!btn) continue
+      btn.hidden = !unreviewedCount
+      btn.textContent = label
+    }
     const track = $('timeline'), hint = $('timelineHint')
     track.replaceChildren()
     track.hidden = count < 2
@@ -5013,6 +5021,33 @@
     $('explainModes').setAttribute('aria-expanded', String(!$('modeHelp').hidden))
   }
   $('reviewQueue').onclick = () => reviewFilter('unreviewed')
+  async function bulkReviewRuns(btn) {
+    if (busy) return
+    const label = btn.textContent
+    btn.disabled = true
+    btn.textContent = '正在让分析模型复核…'
+    try {
+      await perform(async () => {
+        const res = await bound('qa_assist', { action: 'bulk_review' })
+        if (!res || res.ok === false) {
+          notify(res?.reason === 'disabled' ? '未启用分析模型，请先到「全局设置 → 分析模型」配置并启用' : '批量复核失败：' + (res?.reason || '未知原因'), true)
+          return
+        }
+        const parts = [`已让分析模型复核 ${res.applied} 条`]
+        if (res.skipped) parts.push(`未写入 ${res.skipped} 条`)
+        if (res.remaining) parts.push(`剩余未复核 ${res.remaining} 条`)
+        if (res.stopReason === 'daily-budget-exceeded') parts.push('每日模型额度已用完，可明天再试或到全局设置调高额度')
+        else if (res.stopReason === 'model-unavailable') parts.push('模型服务暂不可用，已停止后续复核')
+        notify(parts.join('；'), res.skipped && !res.applied ? true : 'ok')
+        await refreshOverview()
+      }, { trigger: btn })
+    } finally {
+      btn.disabled = false
+      btn.textContent = label
+    }
+  }
+  $('bulkReview').onclick = () => bulkReviewRuns($('bulkReview'))
+  $('bulkReviewHistory').onclick = () => bulkReviewRuns($('bulkReviewHistory'))
   $('latestDetail').onclick = () => inspectRun(current.lastRun.id)
   $('reloadSettings').onclick = async () => { if (await discard('检查策略')) editor(true) }
   $('discardPolicy').onclick = () => { editor(true); notify('已放弃未保存修改', 'ok') }

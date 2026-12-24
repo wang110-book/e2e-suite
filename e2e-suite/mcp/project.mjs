@@ -10,7 +10,7 @@ import { runGate, stateFor, detect, isProjectAnchor, status, reset } from '../li
 import { ensureAutoBaseline, prepareBaselineFromHead, readAutoBaselineState } from '../lib/auto-baseline.mjs'
 import { discoverFamily, buildPlan, importSkill, enableSkill, disableSkill, uninstallSkill, applySkillPreset } from '../lib/family.mjs'
 import { modulesConfig, updateModulesConfig } from '../lib/modules-store.mjs'
-import { diagnoseFailure, updateBlindSpots, shouldAutoDeliverBrief, consumeBlindSpotBrief, autoDraftL5, evaluateGoalDrift, resolveGoalDrift, reconcileGoalDrift, listGoalDriftAlerts, reviewSkillImport, getQaStatus, suggestRunReview, summarizeRunReasons } from '../lib/qa-assistant.mjs'
+import { diagnoseFailure, updateBlindSpots, shouldAutoDeliverBrief, consumeBlindSpotBrief, autoDraftL5, evaluateGoalDrift, resolveGoalDrift, reconcileGoalDrift, listGoalDriftAlerts, reviewSkillImport, getQaStatus, suggestRunReview, bulkReviewUnreviewed, summarizeRunReasons } from '../lib/qa-assistant.mjs'
 import { refuse } from '../lib/task-guidance.mjs'
 import { trackTask, taskFlow } from '../lib/task-flow.mjs'
 import { clearDeliveryCache } from '../lib/delivery.mjs'
@@ -165,7 +165,7 @@ export const projectAppTools = [
     _meta: { ui: { visibility: ['app'] } } },
   { ...tool('qa_assist', '执行失败归因、盲区策略包、L5 自动起草与设计目标偏离提醒（均含本地确定性兜底）。', {
     binding,
-    action: { enum: ['status', 'diagnose', 'refresh_blind_spots', 'consume_brief', 'dismiss_brief', 'auto_draft_l5', 'evaluate_drift', 'resolve_drift', 'suggest_review', 'summarize_runs', 'list_drift', 'reconcile_drift'] },
+    action: { enum: ['status', 'diagnose', 'refresh_blind_spots', 'consume_brief', 'dismiss_brief', 'auto_draft_l5', 'evaluate_drift', 'resolve_drift', 'suggest_review', 'bulk_review', 'summarize_runs', 'list_drift', 'reconcile_drift'] },
     runId: text, defectId: text, alertId: text,
     resolution: { enum: ['send_to_main', 'update_goal', 'ignore', 'start_review', 'dismiss_one', 'clear_resolved'] },
     newGoalText: text,
@@ -427,6 +427,7 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
       if (args.action === 'list_drift') return listGoalDriftAlerts(root)
       if (args.action === 'reconcile_drift') return reconcileGoalDrift(root, {})
       if (args.action === 'suggest_review') return suggestRunReview(root, args.runId)
+      if (args.action === 'bulk_review') return bulkReviewUnreviewed(root)
       if (args.action === 'summarize_runs') return summarizeRunReasons(root)
       throw Error('未知 qa_assist action：' + args.action)
     }

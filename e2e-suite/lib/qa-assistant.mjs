@@ -867,6 +867,52 @@ export async function maybeAutoReviewRun(root, runId, { fetchImpl, force = false
   return { applied: true, review }
 }
 
+// One-click bulk review for all unreviewed blocked runs (human can still override gate-model verdicts later).
+// Never writes missed / false-green automatically; stops on daily quota exhaustion or repeated model failures.
+export async function bulkReviewUnreviewed(root, { fetchImpl } = {}) {
+  const countRemaining = () => {
+    let offset = 0, count = 0
+    for (;;) {
+      const page = listRuns(root, { decision: 'block', unreviewed: true, offset, limit: 50 })
+      count += page.items.length
+      if (page.next === null || !page.items.length) break
+      offset = page.next
+    }
+    return count
+  }
+  const gm = gateModelConfig(root)
+  if (!gm.enabled) {
+    return { ok: false, reason: 'disabled', total: 0, applied: 0, skipped: 0, remaining: countRemaining(), stopReason: 'disabled', items: [] }
+  }
+  const all = []
+  let offset = 0
+  for (;;) {
+    const page = listRuns(root, { decision: 'block', unreviewed: true, offset, limit: 50 })
+    all.push(...page.items)
+    if (page.next === null || !page.items.length) break
+    offset = page.next
+  }
+  const items = []
+  let applied = 0, skipped = 0, stopReason = null, consecutiveFailures = 0
+  const fatalReasons = ['daily-budget-exceeded', 'disabled', 'incomplete-config', 'missing-credentials', 'disabled-trigger', 'skill-content-disabled']
+  for (const run of all) {
+    const res = await maybeAutoReviewRun(root, run.id, { fetchImpl, force: true })
+    if (res.applied) {
+      applied++
+      consecutiveFailures = 0
+      items.push({ runId: run.id, applied: true, verdict: res.review.verdict, note: res.review.note, source: res.review.source })
+    } else {
+      skipped++
+      const reason = res.reason || 'not-applied'
+      items.push({ runId: run.id, applied: false, reason })
+      if (fatalReasons.includes(reason)) { stopReason = reason; break }
+      consecutiveFailures++
+      if (consecutiveFailures >= 3) { stopReason = 'model-unavailable'; break }
+    }
+  }
+  return { ok: true, total: all.length, applied, skipped, remaining: countRemaining(), stopReason, items }
+}
+
 export async function summarizeRunReasons(root, { fetchImpl } = {}) {
   const window = listRuns(root, { limit: 50 })
   const counts = new Map()
