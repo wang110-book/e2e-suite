@@ -27,7 +27,11 @@ jobs:
         run: |
           TMP_DIR="$RUNNER_TEMP/e2e-test-tmp"
           mkdir -p "$TMP_DIR"
-          REAL_TMP="$(cd "$TMP_DIR" && pwd -P)"
+          if [ -n "${RUNNER_OS:-}" ] && [ "$RUNNER_OS" = "Windows" ]; then
+            REAL_TMP="$(cygpath -w "$TMP_DIR")"
+          else
+            REAL_TMP="$(cd "$TMP_DIR" && pwd -P)"
+          fi
           echo "TEMP=$REAL_TMP" >> "$GITHUB_ENV"
           echo "TMP=$REAL_TMP" >> "$GITHUB_ENV"
       - name: Node 回归测试
