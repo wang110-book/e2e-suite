@@ -146,3 +146,10 @@
 项目服务使用本地持久存储管理项目设置、运行证据、基线、缺陷关联、方法索引和资产变更历史。UI 只保留筛选器等视图状态。临时目录只放可重建数据。长期保留的用例和共享方法沿用[项目目录约定](configuration.md#目录和方法)。
 
 本期不建设总结服务、后台总结队列或模型供应商适配层。控制台、门禁和 L5 均可在没有独立模型凭据时工作。后续评估范围见[后期可选扩展](roadmap.md#后期可选扩展)。
+
+## 测试执行与运行器契约（v1.4.4 起强制）
+
+1. **唯一触发入口**：门禁检查与测试验收一律经由 `gate-core.mjs` 的 `runGate(root, options)` 进入，统一由其 `attempt()` 执行测试与解析证据。除 `gate-core.mjs` / `evidence.mjs` 执行层外，任何模块不得自行 `spawn` 跑测试并产出门禁判定。白名单例外仅限 `behavior-probe.mjs` 与 `test-safety.mjs` 的隔离诊断（不写基线/绿史，且必须套 `guardEnvironment`）。
+2. **运行器身份与入口形式解耦**：`detect()` 同时支持裸 `node --test`、`node tools/run-tests.mjs` 包装脚本（读取包装脚本内容或 `package.json` 的 `e2eSuite.runner` 声明识别内部运行器）。包装形式变化但底层运行器一致时，不视为 `runner-changed`。
+3. **`runner-changed` 处理契约**：真正更换运行器类型时，自动收工（非 force）返回 `unevaluated / runner-changed` 并附带完整 `messages`/`nextAction`；手动「运行全部测试」（force）允许实际运行一次但标记 `referenceOnly: true`、不更新保护基线，面板提供「重建保护基线并运行」动作。
+4. **快照解释字段完整落盘**：`runData.messages` 等面向用户的解释字段必须写入运行记录并在 `runDetail()` 原样返回，面板总览卡片直接展示 `messages`/`nextAction`，不在未执行测试时误显「验证未完成」。

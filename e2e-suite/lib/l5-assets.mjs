@@ -682,6 +682,17 @@ export function revertAsset(root, targetId) {
   return { reverted: applyEntry, audit: revertEntry, candidate }
 }
 
+export function dismissDefect(root, defectId, { reason = '用户标记为误登记' } = {}) {
+  const store = loadStore(root)
+  const d = store.defects.find(x => x.id === defectId)
+  if (!d) throw Error('找不到缺陷记录：' + defectId)
+  d.status = 'dismissed'
+  d.dismissedAt = nowIso()
+  d.dismissReason = String(reason || '误登记').slice(0, 200)
+  writeJson(root, 'defects.json', store.defects)
+  return { ok: true, defect: d }
+}
+
 export function l5Summary(root, candidateId) {
   const store = loadStore(root)
   if (candidateId !== undefined) {
@@ -709,7 +720,7 @@ export function l5Summary(root, candidateId) {
     regularDiscoveryRate: regressionCandidates.length ? discovered / regressionCandidates.length : null,
     avgVerifyDurationMs,
     extraSummaryCalls: store.stats.extraSummaryCalls || 0,
-    defects: store.defects,
+    defects: store.defects.filter(d => d.status !== 'dismissed'),
     candidates: store.candidates.map(c => ({
       id: c.id,
       kind: c.kind,

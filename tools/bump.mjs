@@ -81,6 +81,12 @@ const SITES = [
       /(export const SERVER = \{ name: 'e2e-suite', version: ')[^']+(' \})/,
       `$1${v}$2`),
   },
+  {
+    file: 'e2e-suite/mcp/project.mjs',
+    text: true,
+    read: (text) => text.match(/serverVersion: '([^']+)'/)?.[1],
+    write: (text, v) => text.replace(/(serverVersion: ')[^']+(')/, `$1${v}$2`),
+  },
 ];
 
 function load(site) {

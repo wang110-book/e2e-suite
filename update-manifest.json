@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
   "root": "e2e-suite",
-  "version": "1.4.3",
-  "tag": "v1.4.3",
-  "generatedAt": "2026-12-24T13:59:52.081Z",
-  "notes": "- **运行记录内联详情**：运行详情与复核表单改为展开在所选记录行下方的子折叠（「运行详情与复核」），不再跳到列表底部；记录被筛选出当前列表时仍回退显示详情。\n- **统一模型命名与辅助解读说明**：前端统一称「分析模型」（清理「门禁模型」等混用文案）；运行详情的分析入口改为「分析模型辅助解读（可选）」折叠区，明确说明它只生成排查建议、不修改门禁判定/保护基线/复核结论；不限次数时显示「不限次数」而非「剩 999999 次」。\n- **无法评估文案**：未执行测试且无法评估的运行统一显示为「无法评估 · 未执行测试」，替代含义模糊的「结果未知」。",
+  "version": "1.4.4",
+  "tag": "v1.4.4",
+  "generatedAt": "2026-12-24T18:02:01.547Z",
+  "notes": "### 测试入口与运行器契约\n- **包装测试脚本正确识别**：`detect()` 支持读取 `node tools/run-tests.mjs` 等包装脚本内部的 `node --test` 调用识别为 `node-test`（也可在 `package.json` 声明 `e2eSuite.runner` 显式指定），不再因包装形式变化把运行器误降级为 `generic` 触发 `runner-changed`。\n- **手动运行不再被 `runner-changed` 静默卡死**：主动点击「运行全部测试」遇到运行器变化时会实际执行一次（结果标记 `referenceOnly`、不更新保护基线并附说明）；自动收工保持保守拦截但返回完整原因与指引，面板总览卡片直接展示原因并提供「重建保护基线并运行」按钮。\n- **快照字段完整落盘与运行轮转**：运行记录完整保存 `messages`/`nextAction`；`appendRun` 默认保留最新 200 条运行详情（可配 `E2E_SUITE_MAX_RUNS`），不再无限堆积。\n- **唯一 `runGate` 触发入口规范**：`test-namespace` 技能、`gate-guide` 技能与架构文档补充测试入口脚本规范；新增静态守卫测试禁止绕过 `runGate` 裸跑测试命令（白名单隔离诊断除外）。\n\n### 面板体验改造\n- **折叠体系统一**：所有设置/资产区块统一为可折叠 `<details>`，使用统一一级 `.fold-main` 与二级 `.fold-sub` 样式；首次进入核心区块默认展开但均可自由折叠。\n- **运行记录真分页与内联详情**：取消无限追加的「加载更多」，改为每页 20 条分页栏，默认只展示最近 50 次记录（更早走日期筛选）；详情直接紧贴所选记录行展开（去掉重复外层标题框，内部子折叠全部统一 `.fold-sub` 样式）。\n- **总览交互**：柱状图改为最近 25 次自适应铺满、去掉横向滚动条；点击最近运行或柱子跳转到对应记录行、展开详情并高亮闪烁两次；L0–L5 按钮支持点击直接切换等级（缺条件一键补齐确认）；修复「一键启用 L5」因 runner 名称不一致被误判无基线而锁灰的问题（按钮始终可点，缺基线自动引导建基线）；总览新增进行中任务横幅。\n- **任务页收纳（方案 A）**：移除独立「任务」标签页（标签精简为 4 个），手动建任务与查找功能折叠收进「运行记录」页的「按条件验收任务（高级）」折叠框，后端 `task_*` 工具保留不变。\n- **基线历史与详情弹窗**：每次覆盖或重置保护基线自动归档旧版本（保留最近 20 份）；新增「查看基线详情」弹窗展示当前基线概要、可搜索用例列表（状态标注）与历史基线记录。\n- **资产页重构与用例资产**：新增「测试用例资产」默认展开区（合并保护基线用例、项目测试用例与 L5 已应用回归资产），每页 10 条分页，点击弹窗查看用例源码片段；「回归资产候选（L5）」折叠收纳候选草稿，去掉 4 宫格 KPI 和「手动登记缺陷」入口（已应用的回归测试并入用例资产展示），「已记录的缺陷」支持一键「忽略误登记」。\n- **模型与列表减负**：技能库改为搜索 + 每页 8 条分页；删除统计区「让分析模型汇总原因」、模型表单「输入问题快速测试分析」与「最近分析记录」（`gate_model analyze` 后端工具保留兼容）；「客户端与会话」升级为「运行环境与连接状态」卡，显示面板/后端版本一致性（不一致自动展开提醒重启）、宿主能力与设置保存位置；「设置历史」改为紧凑折叠 + 分页 5 条并直接概括改动字段。",
   "files": {
     ".antigravity-plugin/plugin.json": {
-      "sha256": "dafbcbf9aa622bcc4a47be2c4c496da909660ec84c1949c9ffa8d48e8fe0c717",
+      "sha256": "1be98f8c53858a2a4b535a7f3648de67a8c96b6bf442243b6f0ea5cfbe08c578",
       "size": 701
     },
     ".codex-plugin/mcp.json": {
@@ -15,7 +15,7 @@
       "size": 187
     },
     ".codex-plugin/plugin.json": {
-      "sha256": "528a95c8983fab67392221d99f1a6feb95da2aae6da543928032d7547c7d8728",
+      "sha256": "8179d9bf0624645ec99200ddfffd21d595f7b3b71cc972d7a25546152b1af304",
       "size": 1346
     },
     ".mcp.json": {
@@ -23,7 +23,7 @@
       "size": 324
     },
     ".zcode-plugin/plugin.json": {
-      "sha256": "7d547ad499c0276c8331eb39bd2789e5b9cf38ef4e0a5fd20e430afd7c8e6868",
+      "sha256": "c643400bdfa1e4b33501a6c7f111186e8ff4ce749d2e5150a79f3b608cf0996e",
       "size": 2366
     },
     "assets/project-tests.svg": {
@@ -263,12 +263,12 @@
       "size": 6324
     },
     "lib/gate-core.mjs": {
-      "sha256": "de67cf584c4d05ae759ae916cbf0ddc6db9c7267dd875b3605baefb0bdf67621",
-      "size": 85950
+      "sha256": "8e0990a2e8a735fd47394d26c36c91408ff385de57124bbcfedd64b0a5edf76b",
+      "size": 87484
     },
     "lib/gate-model.mjs": {
-      "sha256": "e9f150af0d49233925b5bc0aef4ffaadba0537b9f50d9c603a347e178da36fb0",
-      "size": 35562
+      "sha256": "b0102f0c4abf212446f1a553a1fbe4b67a14f1dadf6eb065d23e125b609e1700",
+      "size": 35534
     },
     "lib/git_guard/sitecustomize.py": {
       "sha256": "1c5fbabcb7eed134cfef888de77514092e21e19009688b6d9c4fa27d9aefd1f0",
@@ -287,8 +287,8 @@
       "size": 7364
     },
     "lib/l5-assets.mjs": {
-      "sha256": "e46a4926c4f3c36a278cd8ad26bbb5bbd3a5c54c0458efe4c4219595038ecce4",
-      "size": 31176
+      "sha256": "d14c67c2d85503eaf89f7649b26be67755b4416a6298234b0ab4ccd4a04e9865",
+      "size": 31657
     },
     "lib/managed.mjs": {
       "sha256": "07603cc439696cecc1537abdf740abcafbff3e7780175584c8fd726d68cf196a",
@@ -315,8 +315,8 @@
       "size": 14703
     },
     "lib/project-store.mjs": {
-      "sha256": "2ab835137d15e584223b47ca05c377c37a4ce675db795323dc3e963221564a44",
-      "size": 19012
+      "sha256": "cb121d36dceb02e906781ae46fc60b5ba4e66c9e03a141aebd78fdebfaa50921",
+      "size": 21198
     },
     "lib/qa-assistant.mjs": {
       "sha256": "52ca7e2d95e9471dbf834a1cfda3576c2df3ebbe086a2b931add9b60c554138d",
@@ -379,15 +379,15 @@
       "size": 16471
     },
     "mcp/project.html": {
-      "sha256": "a005e960e5c232b4e5fc4f375d52c85faf52e1daa2ebbff853e94d099a1d1841",
-      "size": 301195
+      "sha256": "3ec6444ec29b263aa9dd3f6b9bdea8c05c29cee533dcbdfcfa1a4451c5e85615",
+      "size": 319007
     },
     "mcp/project.mjs": {
-      "sha256": "5cc21ce71f0fbfc215d28aac40039563f2fec4cf153ccf452064fca8ea5ba4b8",
-      "size": 37511
+      "sha256": "2db8891ee1a8656c97da14b5be45c3dea79a16b68fbee6a0160d7d89d0a49cce",
+      "size": 41763
     },
     "mcp/runtime.mjs": {
-      "sha256": "0ba664ee48158bb749fd909c8de1e8671b5bc81dfaa9719fb7293ef16cfc3d5f",
+      "sha256": "cfd9d1e069be9e625f6ca0737614a22f158d9e8793e73083b70f2cc9694aa3ff",
       "size": 21345
     },
     "mcp/server.mjs": {
@@ -411,12 +411,12 @@
       "size": 7148
     },
     "skills/gate-guide/SKILL.md": {
-      "sha256": "3c59a0a0664ed1cafd8361e566ac0e811218b19d6c93bec8a4c4c603efde54f1",
-      "size": 15921
+      "sha256": "4e9fb6b26bccf1d262bfd7266f732b47d3991f7636398029a72aae705fd7397e",
+      "size": 16182
     },
     "skills/test-namespace/SKILL.md": {
-      "sha256": "f27de3d9da52e3d603934f60a3c7821a62ce0bd0a145e3946844ba9d5fe34f01",
-      "size": 5793
+      "sha256": "2f5020d00de7c9c400f4736de3a16ba2af7773549ab88f8693cd2ebe9a781998",
+      "size": 7196
     }
   }
 }

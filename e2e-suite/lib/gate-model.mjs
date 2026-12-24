@@ -454,7 +454,6 @@ export function gateModelConfig(root) {
     callsToday: usage.count,
     remainingCallsToday: merged.maxCallsPerDay > 0 ? Math.max(0, merged.maxCallsPerDay - usage.count) : 999999,
     health: readHealth(root),
-    recentAnalyses: recent,
   }
 }
 

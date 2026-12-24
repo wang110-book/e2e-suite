@@ -12,6 +12,8 @@ import { discoverFamily, buildPlan, importSkill, enableSkill, disableSkill, unin
 import { modulesConfig, updateModulesConfig } from '../lib/modules-store.mjs'
 import { diagnoseFailure, updateBlindSpots, shouldAutoDeliverBrief, consumeBlindSpotBrief, autoDraftL5, evaluateGoalDrift, resolveGoalDrift, reconcileGoalDrift, listGoalDriftAlerts, reviewSkillImport, getQaStatus, suggestRunReview, bulkReviewUnreviewed, summarizeRunReasons } from '../lib/qa-assistant.mjs'
 import { checkForPluginUpdate, applyPluginUpdate } from '../lib/plugin-update.mjs'
+import { inventory } from '../lib/task-assets.mjs'
+import { dismissDefect } from '../lib/l5-assets.mjs'
 import { refuse } from '../lib/task-guidance.mjs'
 import { trackTask, taskFlow } from '../lib/task-flow.mjs'
 import { clearDeliveryCache } from '../lib/delivery.mjs'
@@ -21,7 +23,7 @@ import { reportDefect, proposeCandidate, verifyCandidate, proposeAndVerifyCandid
 import { gateModelConfig, configureGateModel, testGateModelConnection, analyzeWithGateModel, resetGateModelHealth } from '../lib/gate-model.mjs'
 import { detectHost } from '../lib/host-compat.mjs'
 import { capabilities, settingsFor, changeSettings, fields, hostSession, listRuns, runDetail,
-  protectionFor, qualitySummary, reviewRun } from '../lib/project-store.mjs'
+  protectionFor, qualitySummary, reviewRun, listProtectionHistory, protectionDetail } from '../lib/project-store.mjs'
 
 export const resourceUri = 'ui://e2e-suite/project.html'
 export const mimeType = 'text/html;profile=mcp-app'
@@ -128,8 +130,8 @@ export const projectTools = [
   tool('project_settings', '旧版修复偏好', {
     binding, revision: { type: ['integer', 'string'] }, autoRepair: { type: 'boolean' },
   }, ['binding', 'revision', 'autoRepair']),
-  tool('l5_assets', 'L5 缺陷与资产', {
-    binding, action: { enum: ['summary', 'report_defect', 'propose', 'verify', 'propose_and_verify', 'apply', 'revert'] },
+  tool('l5_assets', 'L5', {
+    binding, action: { enum: ['summary', 'report_defect', 'dismiss_defect', 'propose', 'verify', 'propose_and_verify', 'apply', 'revert'] },
     runId: text, defectId: text, candidateId: text, auditId: text,
     kind: { enum: ['regression-test', 'selection-rule', 'shared-method'] },
     summary: text, behavior: text, module: text, failureSignature: text, source: text,
@@ -155,12 +157,12 @@ export const projectAppTools = [
     _meta: { ui: { visibility: ['app'] } } },
   { ...tool('modules_manage', '管理当前项目或全局的工具能力包、三层技能启停/导入/卸载与设计目标，并检查/应用插件增量更新。', {
     binding,
-    action: { enum: ['get', 'set_packs', 'set_goals', 'skill_enable', 'skill_disable', 'skill_uninstall', 'skill_preset', 'skill_review', 'skill_import', 'check_update', 'apply_update'] },
+    action: { enum: ['get', 'set_packs', 'set_goals', 'skill_enable', 'skill_disable', 'skill_uninstall', 'skill_preset', 'skill_review', 'skill_import', 'check_update', 'apply_update', 'baseline_history', 'baseline_detail', 'test_cases', 'test_case_detail'] },
     scope: { enum: ['project', 'global'] },
     toolPacks: { type: 'object' },
     designGoals: { type: 'object' },
     driftSensitivity: { enum: ['low', 'medium', 'high'] },
-    name: text, tier: { enum: ['project', 'global', 'builtin'] }, preset: { enum: ['all', 'backend', 'core'] },
+    name: text, file: text, tier: { enum: ['project', 'global', 'builtin'] }, preset: { enum: ['all', 'backend', 'core'] },
     content: text, contract: { type: 'object' }, sourceLabel: text, tag: text,
   }, ['binding', 'action']),
     _meta: { ui: { visibility: ['app'] } } },
@@ -173,6 +175,73 @@ export const projectAppTools = [
   }, ['binding', 'action']),
     _meta: { ui: { visibility: ['app'] } } },
 ]
+
+
+function safeProjectRel(root, rel) {
+  if (typeof rel !== 'string' || !rel || rel.includes('\0')) throw Error('文件路径无效')
+  const abs = path.resolve(root, rel)
+  const base = path.resolve(root)
+  if (!abs.startsWith(base + path.sep)) throw Error('文件路径必须在项目目录内')
+  return { abs, rel: path.relative(root, abs).replaceAll('\\', '/') }
+}
+
+export function listTestCases(root) {
+  const prot = protectionFor(root)
+  const protectedSet = new Set(prot?.cases || [])
+  const failingSet = new Set(prot?.failing || [])
+  const map = new Map()
+  for (const name of protectedSet) {
+    map.set(name + '\0', { name, file: '', protected: true, failing: failingSet.has(name), l5: false, source: '保护基线' })
+  }
+  try {
+    const assets = inventory(root)
+    for (const t of (assets.tests || [])) {
+      for (const name of (t.names || [])) {
+        const cleanName = String(name)
+        const hit = [...map.values()].find(x => x.name === cleanName && (!x.file || x.file === t.file))
+        if (hit) { hit.file = hit.file || t.file; continue }
+        map.set(cleanName + '\0' + t.file, { name: cleanName, file: t.file, protected: protectedSet.has(cleanName), failing: failingSet.has(cleanName), l5: false, source: '项目测试' })
+      }
+    }
+  } catch {}
+  try {
+    const summary = l5Summary(root)
+    for (const c of (summary.candidates || [])) {
+      if (c.status !== 'applied' || !c.testName) continue
+      const hit = map.get(c.testName + '\0' + (c.file || '')) || [...map.values()].find(x => x.name === c.testName)
+      if (hit) { hit.l5 = true; hit.source = 'L5 回归'; continue }
+      map.set(c.testName + '\0' + (c.file || ''), { name: c.testName, file: c.file || '', protected: protectedSet.has(c.testName), failing: failingSet.has(c.testName), l5: true, source: 'L5 回归' })
+    }
+  } catch {}
+  return [...map.values()].sort((a, b) => (b.protected - a.protected) || a.file.localeCompare(b.file) || a.name.localeCompare(b.name))
+}
+
+export function testCaseDetail(root, file, name) {
+  const prot = protectionFor(root)
+  let { abs, rel } = safeProjectRel(root, file || '')
+  let text = ''
+  if (!fs.existsSync(abs) && name) {
+    const found = listTestCases(root).find(x => x.name === name && x.file)
+    if (found) { ({ abs, rel } = safeProjectRel(root, found.file)) }
+  }
+  try { text = fs.readFileSync(abs, 'utf8') } catch { throw Error('找不到用例所在文件：' + rel) }
+  const lines = text.split('\n')
+  const isPy = /\.py$/i.test(rel)
+  let lineIdx = lines.findIndex(l => isPy
+    ? l.includes('def ' + String(name).split('::').pop() + '(')
+    : (l.includes(`('${name}'`) || l.includes(`("${name}"`) || l.includes(`'${name}'`) || l.includes(`"${name}"`)))
+  if (lineIdx < 0) lineIdx = 0
+  const start = Math.max(0, lineIdx - 3), end = Math.min(lines.length, lineIdx + 25)
+  const snippet = lines.slice(start, end).map((l, i) => `${start + i + 1}: ${l}`).join('\n')
+  return {
+    name, file: rel, protected: Boolean(prot?.cases?.includes(name)), failing: Boolean(prot?.failing?.includes(name)),
+    runner: prot?.runner || detectPlanRunner(root), startLine: start + 1, snippet,
+  }
+}
+
+function detectPlanRunner(root) {
+  try { return detect(root)?.runner || 'node-test' } catch { return 'node-test' }
+}
 
 export function fromRoots(roots) {
   return roots.flatMap(root => {
@@ -387,6 +456,7 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
     if (name === 'l5_assets') {
       if (args.action === 'summary') return l5Summary(root, args.candidateId)
       if (args.action === 'report_defect') return reportDefect(root, args)
+      if (args.action === 'dismiss_defect') return dismissDefect(root, args.defectId, { reason: args.note })
       if (args.action === 'propose') return proposeCandidate(root, args)
       if (args.action === 'verify') return verifyCandidate(root, args.candidateId)
       if (args.action === 'propose_and_verify') return proposeAndVerifyCandidate(root, args)
@@ -412,6 +482,10 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
       if (args.action === 'skill_import') return importSkill(root, { name: args.name, content: args.content, scope: args.scope || 'project', contract: args.contract || {}, sourceLabel: args.sourceLabel || 'panel' })
       if (args.action === 'check_update') return checkForPluginUpdate()
       if (args.action === 'apply_update') return applyPluginUpdate({ tag: args.tag })
+      if (args.action === 'baseline_history') return { history: listProtectionHistory(root).map(h => ({ historyId: h.historyId, id: h.id, commit: h.commit, runner: h.runner, total: h.total, failing: h.failing?.length || 0, skipped: h.skipped || 0, at: h.at, archivedAt: h.archivedAt, reason: h.reason, requirement: h.requirement || '' })) }
+      if (args.action === 'baseline_detail') return { detail: protectionDetail(root, args.id || null) }
+      if (args.action === 'test_cases') return { items: listTestCases(root) }
+      if (args.action === 'test_case_detail') return testCaseDetail(root, args.file, args.name)
       throw Error('未知 modules_manage action：' + args.action)
     }
     if (name === 'qa_assist') {
@@ -594,7 +668,7 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
       reasonBreakdown,
       timeline: window.items.map(({id,at,decision,testResult,pending,durationMs}) => ({id,at,decision,testResult,pending,durationMs})), taskFlow: taskFlow(root),
       l5, gateModel, gateStatus, family, modules, qa,
-      host: hostInfo(), buildId:runtimeBuild(), recentFailures:recentFailures(observed,baseline?.id),
+      host: hostInfo(), buildId:runtimeBuild(), serverVersion: '1.4.4', recentFailures:recentFailures(observed,baseline?.id),
       protection, background: activeBackground, autoBaseline, task,
       autoRepair: old?.autoRepair ?? config.values.autoRepair,
       lastRun: runs.items[0] || legacy(root, 'last-run.json'),

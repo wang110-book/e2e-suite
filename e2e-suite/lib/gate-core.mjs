@@ -387,13 +387,22 @@ export function detect(projectRoot, { allowEmpty = false } = {}) {
     } catch {}
     const pm = has('pnpm-lock.yaml') ? 'pnpm' : has('yarn.lock') ? 'yarn' : has('bun.lockb') ? 'bun' : 'npm'
     const script = pkg.scripts && typeof pkg.scripts.test === 'string' ? pkg.scripts.test : ''
+    const declared = pkg.e2eSuite && typeof pkg.e2eSuite.runner === 'string' ? pkg.e2eSuite.runner.trim() : ''
+    // 包装脚本（如 node tools/run-tests.mjs 内部调 node --test）：读取包装脚本内容识别其内部测试运行器
+    const wrapperScript = (() => {
+      const m = script.match(/(?:^|\s)node\s+([^\s]+\.m?js)(?:\s|$)/)
+      if (!m || /--test/.test(script)) return ''
+      try { return fs.readFileSync(path.resolve(projectRoot, m[1]), 'utf8') } catch { return '' }
+    })()
+    const probeText = script + '\n' + wrapperScript
     if (script && !/no tests? configured|no test specified|placeholder/i.test(script)) {
-      // 按 test 脚本实际使用的运行器选解析器（原先一律套 jest，导致 node --test/vitest/mocha 全部失效）
+      // 按 test 脚本实际使用的运行器选解析器（支持 e2eSuite.runner 显式声明与包装脚本）
       let runner = 'generic'
-      if (/\bnode\s+--test\b|\bnode\s+-t\b/.test(script)) runner = 'node-test'
-      else if (/\bjest\b/.test(script)) runner = 'jest'
-      else if (/\bvitest\b/.test(script)) runner = 'vitest'
-      else if (/\bmocha\b/.test(script)) runner = 'mocha'
+      if (['node-test', 'jest', 'vitest', 'mocha', 'pytest'].includes(declared)) runner = declared
+      else if (/\bnode\s+--test\b|\bnode\s+-t\b|'--test'|"--test"/.test(probeText)) runner = 'node-test'
+      else if (/\bjest\b/.test(probeText)) runner = 'jest'
+      else if (/\bvitest\b/.test(probeText)) runner = 'vitest'
+      else if (/\bmocha\b/.test(probeText)) runner = 'mocha'
       else if (has('jest.config.js') || has('jest.config.ts') || has('jest.config.cjs') || pkg.jest) runner = 'jest'
       else if (has('vitest.config.js') || has('vitest.config.ts') || has('vitest.config.mjs')) runner = 'vitest'
       else if (has('.mocharc.json') || has('.mocharc.js') || has('.mocharc.yml')) runner = 'mocha'
@@ -911,7 +920,7 @@ export function runGate(projectRoot, options = {}) {
         failing, fresh, policy, attempts, changedFiles: context.changedFiles, commit: context.commit,
         module, timeoutKey: context.timeoutKey, protection: result.protection, schedule: result.schedule, pending: result.pending,
         issue: result.issue, repeatOf: result.repeatOf, missingCases: result.missingCases, changedAssertions:result.changedAssertions, assetChanges:result.assetChanges, parentRunId: options.parentRunId,
-        reviewFiles:result.reviewFiles, nextAction:result.nextAction, hazards:result.hazards, nsWarnings:result.nsWarnings, taskId: options.taskId, passed: result.passed, methodEvidence: result.methodEvidence,
+        referenceOnly: Boolean(context.runnerChangedBypass), messages: context.runnerChangedBypass ? [context.runnerChangedMessage, ...(result.messages || [])] : result.messages, reviewFiles:result.reviewFiles, nextAction:result.nextAction, hazards:result.hazards, nsWarnings:result.nsWarnings, taskId: options.taskId, passed: result.passed, methodEvidence: result.methodEvidence,
         durationMs: Date.now() - started, trigger: options.taskId ? 'task' : options.parentRunId ? 'background' : options.prepare ? 'prepare'
           : options.ci ? 'ci' : options.force ? 'manual' : 'stop' }
       if (result.tail) runData.tail = redactDiagnostic(result.tail).slice(-3000)
@@ -921,6 +930,7 @@ export function runGate(projectRoot, options = {}) {
       }
       const run = measure('recordMs', () => appendRun(workspace, session, runData))
       result.runId = run.id
+      if (context.runnerChangedBypass) { result.referenceOnly = true; result.messages = [context.runnerChangedMessage, ...(result.messages || [])] }
       result.changedFiles = run.changedFiles
       result.trigger = run.trigger
       try { afterGate(workspace,run) }
@@ -1032,9 +1042,18 @@ function evaluateGate(projectRoot, context) {
   }
   if (protection && !hasAncestor(projectRoot, protection.commit, context.commit)) return R('unevaluated', 'unrelated-baseline',
     { messages: ['无法确认保护基线属于当前提交的历史，请核对分支和 Git 历史。'] })
-  if (protection && plan?.runner !== protection.runner) return R('unevaluated', 'runner-changed',
-    { messages: ['测试入口已变化，无法对照修改前证据。请核对 package.json 或测试入口配置是否被误改，确认有效入口后再重跑。'],
-      nextAction: { action: 'check-test-runner', hint: '检查 package.json 等测试入口配置并恢复有效测试命令。' } })
+  if (protection && plan?.runner !== protection.runner) {
+    const rcMsg = `测试入口与保护基线不一致（基线 ${protection.runner}，当前 ${plan?.runner || '未识别'}），本次结果仅作参考，不更新保护基线。`
+    const rcNext = { action: 'rebuild-baseline', hint: '若确认当前测试入口是合法变更，可点击「重建保护基线并运行」按当前入口重新记录基线；否则恢复 package.json 的原测试入口。' }
+    if (!force && !ci && !context.taskId && !context.delivery) {
+      return R('unevaluated', 'runner-changed', {
+        runner: plan?.runner, testResult: 'not-run', pending: false, messages: [rcMsg, rcNext.hint], nextAction: rcNext,
+      })
+    }
+    // 手动「运行全部测试」等主动验证：允许实际跑一次，但不更新保护基线（结果标记 referenceOnly）
+    context.runnerChangedBypass = true
+    context.runnerChangedMessage = rcMsg
+  }
   if (!plan) {
     if (!ci) clearMarker()
     return R(strict ? 'unevaluated' : 'pass', 'no-test-stack')

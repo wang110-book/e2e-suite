@@ -258,9 +258,9 @@
   #metrics button:first-child { border:0; padding-left:0 }
   #metrics strong { font-size:21px; font-weight:640; line-height:1.2; font-variant-numeric:tabular-nums }
   #metrics small { display:flex; align-items:center; gap:6px }
-  #timeline { display:flex; align-items:end; overflow-x:auto; gap:3px; margin:2px 0 8px; scrollbar-width:thin;
+  #timeline { display:flex; align-items:end; overflow:hidden; gap:2px; margin:2px 0 8px;
     border-block-end:1px solid var(--line); background:repeating-linear-gradient(0deg,transparent,transparent 19px,var(--line) 20px) }
-  #timeline button { padding:0; flex:1 0 9px; height:60px; border-radius:3px; border:0; align-items:end; background:transparent; color:var(--muted) }
+  #timeline button { padding:0; flex:1 1 0; min-width:0; max-width:100%; height:60px; border-radius:3px; border:0; align-items:end; background:transparent; color:var(--muted) }
   #timeline button::after { content:""; width:min(68%,38px); height:var(--bar); background:currentColor; border-radius:4px 4px 0 0 }
   #timeline button:is(:hover,:focus-visible) { background:var(--soft); outline-offset:-2px }
   #timeline button:hover::after { filter:brightness(1.15) }
@@ -296,7 +296,7 @@
   details.section-card { padding:0 clamp(14px,2.2vw,22px); border-top:1px solid var(--line) }
   details.section-card > summary { padding:15px 0; font-size:15px; font-weight:620 }
   details.section-card > summary:hover { background:transparent; color:var(--accent) }
-  details.section-card[open] { padding-bottom:18px }
+  details.section-card[open] { padding-bottom:16px }
   .section-sub { font-size:12px; color:var(--muted); margin:-2px 0 10px }
   .sub-heading {
     font-size:12px; font-weight:600; color:var(--muted);
@@ -362,33 +362,35 @@
   .kpi strong { font-size:16px; font-weight:640; font-variant-numeric:tabular-nums }
 
   /* Details / accordions */
-  details { margin:0; border-top:1px solid var(--line) }
-  summary {
-    display:flex; align-items:center; justify-content:space-between; gap:8px;
-    font-size:13px; font-weight:540; padding:11px 6px; border-radius:var(--radius-sm); list-style:none
-  }
-  summary::-webkit-details-marker { display:none }
-  summary::after { content:"▸"; color:var(--faint); font-size:12px; transition:transform .12s; flex:none }
-  details[open]>summary::after { transform:rotate(90deg) }
-  details[open] { padding-bottom:12px }
-  details > summary {
-    font-weight:620; font-size:14px; color:var(--ink); background:transparent;
-    border-left:3px solid transparent; padding:11px 10px; margin-left:-4px
-  }
-  details > summary:hover { background:var(--surface); color:var(--ink); border-left-color:var(--accent) }
-  details[open] > summary {
-    background:var(--surface); border-left-color:var(--accent); border-radius:var(--radius-sm);
-    margin-bottom:8px; font-weight:640; color:var(--ink)
-  }
-  details[open] > summary::after { transform:rotate(90deg); color:var(--accent) }
-  details > summary ~ * { margin-left:4px }
-  .tools-card details[open] > summary, details.section-card[open] > summary {
-    padding:12px 12px; margin-bottom:10px
-  }
-  details.section-card[open] > summary { background:var(--surface); border:1px solid var(--line); border-left:3px solid var(--accent) }
-  details.section-card > summary ~ * { margin-left:2px }
+  details.fold-main, details.section-card { background:var(--paper); border:1px solid var(--line); border-radius:var(--radius); padding:0 14px; margin-bottom:10px }
+  details.fold-main { margin-bottom:12px }
   details.boxed { border:1px solid var(--line); border-radius:var(--radius); padding:0 14px; margin-bottom:12px }
   details.boxed[open] { padding-bottom:14px }
+  details summary { list-style:none; display:flex; align-items:center; justify-content:space-between; gap:8px; cursor:pointer }
+  details summary::-webkit-details-marker { display:none }
+  details summary::after { content:"▸"; color:var(--faint); font-size:12px; transition:transform .12s; flex:none; margin-left:auto }
+  details[open] > summary::after { transform:rotate(90deg); color:var(--accent) }
+  details.fold-main > summary { padding:13px 2px; font-size:14px; font-weight:620 }
+  details.fold-main[open] > summary { border-bottom:1px solid var(--line); margin-bottom:10px }
+  details.section-card > summary { padding:15px 0; font-size:14px; font-weight:620 }
+  details.section-card[open] { padding-bottom:16px }
+  details.fold-sub { border:1px solid var(--line); border-radius:8px; padding:8px 10px; margin:8px 0; background:transparent }
+  details.fold-sub > summary { font-size:13px; font-weight:550; padding:0 }
+  details.fold-sub[open] > summary { margin-bottom:8px }
+  details.fold-sub > summary ~ * { margin-left:0 }
+  .fold-sub-body { border-top:1px solid var(--line); padding-top:8px; margin-top:8px }
+  details.fold-sub > summary ~ * { margin-top:6px }
+  .record-detail-inline {
+    margin:0 0 12px; padding:10px 12px 12px; background:var(--soft);
+    border-left:3px solid var(--accent); border-bottom:1px solid var(--line); border-radius:0 0 10px 10px;
+  }
+  .record-detail-head { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:8px }
+  .record-detail-head strong { font-size:13px; font-weight:620; color:var(--muted) }
+  @keyframes recordFlash { 0%,100% { box-shadow:inset 3px 0 0 var(--accent) } 50% { box-shadow:inset 3px 0 0 var(--accent), 0 0 0 3px var(--accent-bg) } }
+  .record.flash-highlight { animation:recordFlash .7s ease-in-out 2; background:var(--accent-bg) }
+  .pager-bar { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:10px 4px 2px; flex-wrap:wrap }
+  .pager-bar small { color:var(--muted); font-variant-numeric:tabular-nums }
+  .task-banner { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:9px 12px; margin-top:10px; border:1px solid var(--line); border-left:3px solid var(--accent); border-radius:var(--radius-sm); background:var(--soft); font-size:13px }
 
   /* Global settings & highlight guide */
   #globalSettings {
@@ -673,7 +675,6 @@
       <nav role="tablist" aria-label="测试门禁">
         <button type="button" role="tab" id="tab-overview" data-tab="overview" aria-controls="overview" aria-selected="true" tabindex="0">总览</button>
         <button type="button" role="tab" id="tab-history" data-tab="history" aria-controls="history" aria-selected="false" tabindex="-1">运行记录<span id="badge-history" class="badge badge-danger" hidden></span></button>
-        <button type="button" role="tab" id="tab-task" data-tab="task" aria-controls="task" aria-selected="false" tabindex="-1">任务<span id="dot-task" class="dot" hidden aria-hidden="true"></span></button>
         <button type="button" role="tab" id="tab-assetsTab" data-tab="assetsTab" aria-controls="assetsTab" aria-selected="false" tabindex="-1">资产与技能<span id="badge-assets" class="badge" hidden></span></button>
         <button type="button" role="tab" id="tab-settings" data-tab="settings" aria-controls="settings" aria-selected="false" tabindex="-1">设置<span id="dot-settings" class="dot dot-warn" hidden aria-hidden="true"></span></button>
       </nav>
@@ -682,6 +683,7 @@
     <section id="globalSettingsView" role="tabpanel" aria-labelledby="tab-settings" hidden></section>
     <section id="overview" role="tabpanel" aria-labelledby="tab-overview">
       <div>
+        <div id="taskBanner" class="task-banner" hidden></div>
         <article id="runCard">
           <div class="row">
             <small id="lastLabel">最近一次测试</small>
@@ -704,6 +706,7 @@
             <button type="button" class="primary" id="run"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 4 12 8-12 8Z"/></svg>运行全部测试</button>
             <button type="button" id="runDelivery" title="按当前 Git 改动运行轻量交付检查">交付检查</button>
             <button type="button" id="runFeedback" title="快速局部反馈测试">局部反馈</button>
+            <button type="button" id="rebuildBaseline" class="sm primary" hidden>重建保护基线并运行</button>
             <button type="button" id="lookInside" hidden>浏览子目录</button>
             <button type="button" id="askFailure" class="plain link" hidden>发到当前对话排查</button>
           </div>
@@ -766,12 +769,15 @@
             <div class="actions row"><input id="requirement" maxlength="500" placeholder="要保护的行为（可选）" aria-label="要保护的行为">
               <button type="button" id="prepare">运行并建立基线</button></div>
           </div>
+          <div class="actions row start">
+            <button type="button" id="openBaselineDetail" class="sm">查看基线详情</button>
+          </div>
           <div class="actions row start" id="resetGateWrap" hidden>
             <button type="button" id="resetGate" class="danger-btn sm">重置基线与门禁缓存</button>
           </div>
         </details>
         <details><summary>最近 50 次检查统计</summary><div id="quality"></div></details>
-        <details><summary>客户端与会话</summary><p id="hostInfo" class="muted"></p></details>
+        <details id="envStatusBox" class="fold-main"><summary>运行环境与连接状态</summary><div id="hostInfo"></div></details>
         </div>
       </div>
     </section>
@@ -791,20 +797,10 @@
         <label>模块相对路径<input id="module" placeholder="全部模块（Enter 应用）"></label>
         <div class="actions row start"><button type="button" id="applyFilter">应用筛选</button></div>
       </details>
-      <div id="activeFilters" hidden></div>
-      <div class="history-layout">
-        <div class="history-list">
-          <div id="records"></div>
-          <div class="actions"><button type="button" id="more" hidden>加载更多</button></div>
-        </div>
-        <div class="history-detail" id="detailHome" hidden>
-          <div id="detail" tabindex="-1"></div>
-        </div>
-      </div>
-    </section>
-
-    <section id="task" role="tabpanel" aria-labelledby="tab-task" hidden>
-      <div class="section-card">
+      <details id="taskFoldBox" class="fold-main" open>
+        <summary>按条件验收任务（高级）</summary>
+        <div id="taskBody">
+      <div class="task-section-inner">
       <div class="row heading block"><h2>开发任务</h2>
         <div class="inline">
         <button type="button" id="recentTasks" aria-expanded="false" aria-controls="taskList">切换任务</button>
@@ -837,7 +833,7 @@
         <button type="button" id="startTaskChat" hidden>发到当前对话创建任务</button>
       </div>
       </div>
-      <div class="section-card tools-card">
+      <div class="tools-card">
       <details><summary>最近 100 次任务操作</summary><div id="taskFlow"></div></details>
       <details id="assetsSearchBox" open><summary>查找测试和共享方法</summary>
         <div class="actions row">
@@ -848,11 +844,28 @@
         <div class="actions"><button type="button" id="moreAssets" hidden>加载更多</button></div>
       </details>
       </div>
+    </div>
+      </details>
+      <div id="activeFilters" hidden></div>
+      <div class="history-layout">
+        <div class="history-list">
+          <div id="records"></div>
+          <div id="historyPager" class="pager-bar"><button type="button" id="historyPrev" class="sm" disabled>上一页</button><small id="historyPageInfo">第 1 页</small><button type="button" id="historyNext" class="sm" disabled>下一页</button></div>
+        </div>
+        <div class="history-detail" id="detailHome" hidden>
+          <div id="detail" tabindex="-1"></div>
+        </div>
+      </div>
     </section>
 
     <section id="assetsTab" role="tabpanel" aria-labelledby="tab-assetsTab" hidden>
-      <div class="section-card">
-        <div class="row heading"><h2>回归资产</h2><button type="button" class="plain link sm" id="toggleReportDefect">手动登记缺陷</button></div>
+      <details id="testCasesBox" class="fold-main" open>
+        <summary>测试用例资产</summary>
+        <div id="testCasesPanel"></div>
+      </details>
+      <details id="l5PipelineBox" class="fold-main">
+        <summary>回归资产候选（L5）</summary>
+        <form id="proposal" class="card card-soft block" hidden>
         <form id="proposal" class="card card-soft block" hidden>
           <h3 id="proposalHeading"></h3>
           <div class="form-grid">
@@ -863,9 +876,10 @@
           <div class="actions row"><button id="cancelProposal" type="button">取消</button><button type="button" id="saveProposal" class="primary">登记候选</button></div>
         </form>
         <div id="l5Assets"></div>
-      </div>
-      <div class="section-card">
-        <div class="row heading"><h2>测试技能</h2><button type="button" class="plain link sm" id="sendFamilyChat" hidden>发到当前对话编排执行</button></div>
+      </details>
+      <details id="skillsLibBox" class="fold-main">
+        <summary>测试技能库</summary>
+        <div class="row heading" style="justify-content:flex-end"><button type="button" class="plain link sm" id="sendFamilyChat" hidden>发到当前对话编排执行</button></div>
         <details id="importSkillBox" class="boxed" style="margin-top:10px">
           <summary>导入自定义技能</summary>
           <div class="form-grid">
@@ -883,20 +897,22 @@
           <div id="importSkillReport" class="block" hidden></div>
         </details>
         <div id="familyPanel"></div>
-      </div>
+      </details>
     </section>
 
     <section id="settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
-      <div id="policySection" class="section-card">
-        <div id="settingsHeader" class="row">
-          <h2>检查策略</h2><div class="inline">
-          <button type="button" class="settings-jump" id="jumpPolicyGlobal">去全局设置 →</button>
+      <details id="policySection" class="fold-main" open>
+        <summary id="settingsHeader" class="row">
+          <span>检查策略</span>
+          <span class="inline"><button type="button" class="settings-jump sm" id="jumpPolicyGlobal">去全局设置 →</button></span>
+        </summary>
+        <div id="scopeBar" class="row" style="margin-bottom:8px">
           <label for="scope" class="muted" id="scopeLabel">应用范围</label>
           <select id="scope" title="默认只改当前项目的设置；个人全局默认请到顶栏「全局设置」修改">
             <option value="project">当前项目</option>
             <option value="session">仅本次对话</option>
             <option value="once">只用一次</option>
-          </select></div>
+          </select>
         </div>
         <p class="muted" id="hint"></p>
         <div id="fields"></div>
@@ -910,16 +926,16 @@
           <button type="button" class="primary" id="save">保存设置</button>
         </div>
         <div id="changes"></div>
-      </div>
-      <details id="toolPacksBox" class="section-card" open>
+      </details>
+      <details id="toolPacksBox" class="fold-main">
         <summary>功能模块</summary>
         <div id="toolPacksPanel"></div>
       </details>
-      <details id="designGoalsBox" class="section-card">
+      <details id="designGoalsBox" class="fold-main">
         <summary>目标守卫</summary>
         <div id="designGoalsPanel"></div>
       </details>
-      <details id="gateModelBox" class="section-card">
+      <details id="gateModelBox" class="fold-main">
         <summary id="gateModelSummary">分析模型</summary>
         <div id="gateModelPanel"></div>
       </details>
@@ -948,6 +964,16 @@
   </form>
 </dialog>
 
+<dialog id="baselineDialog" aria-labelledby="baselineTitle">
+  <div class="row heading"><h1 id="baselineTitle" style="margin:0;font-size:17px">测试基线详情</h1><button type="button" class="sm plain link" id="closeBaselineDialog">关闭</button></div>
+  <div id="baselineBody" style="max-height:70vh;overflow:auto;min-width:min(560px,84vw)"></div>
+</dialog>
+
+<dialog id="testCaseDialog" aria-labelledby="testCaseTitle">
+  <div class="row heading"><h1 id="testCaseTitle" style="margin:0;font-size:16px">测试用例详情</h1><button type="button" class="sm plain link" id="closeTestCaseDialog">关闭</button></div>
+  <div id="testCaseBody" style="max-height:70vh;overflow:auto;min-width:min(540px,84vw)"></div>
+</dialog>
+
 <dialog id="updateDialog" aria-labelledby="updateTitle">
   <h1 id="updateTitle">检查更新</h1>
   <div id="updateBody"></div>
@@ -960,11 +986,13 @@
 <script>
   const $ = id => document.getElementById(id)
   const requests = new Map()
-  const app = { appInfo: { name: 'e2e-suite', version: '1.4.3' } }
+  const app = { appInfo: { name: 'e2e-suite', version: '1.4.4' } }
   let sequence = 0, current, ready = false, busy = false, polling = false
   let hostCapabilities = {}, canToggleAuxPane = true
   let selectedTab = 'overview', selectedRunId = null, pollTimer = null, pollCount = 0
   let settingsDirty = false, draftId, next, appliedFilters = {}
+  const HISTORY_PAGE_SIZE = 20, HISTORY_WINDOW = 50
+  let historyOffset = 0, historyWindowUntil = undefined, historyTotalLoaded = 0
   let pinnedTask = null
   let modelDirty = false, editorScope = 'project', editorRevision, taskDirty = false, proposalDefect, proposalDirty = false
   let assetOffset = 0, assetNext = null, lastAssetQuery = '', assetTotals = { methods: 0, tests: 0 }
@@ -1453,6 +1481,7 @@
   }
   function tab(name, focusTab = false) {
     selectedTab = name
+    if (name === 'assetsTab') setTimeout(() => { tcCache = []; renderTestCasesPanel() }, 0)
     for (const button of document.querySelectorAll('[data-tab]')) {
       const active = button.dataset.tab === name
       button.setAttribute('aria-selected', String(active))
@@ -1574,23 +1603,36 @@
     loadRecords(0)
   }
 
-  function inspectRun(id) {
-    // Overview links must not leave a different project's or filter's selection visible.
-    $('filter').value = $('day').value = $('module').value = ''
-    $('sessionOnly').checked = false
-    appliedFilters = {}
+  async function inspectRun(id) {
+    // 点击总览最近运行或柱子：切到运行记录页、定位该记录行、展开详情子层并高亮闪烁两次。
+    $('filter').value = ''; $('day').value = ''; $('module').value = ''; $('sessionOnly').checked = false
+    appliedFilters = {}; appliedReason = null
     renderFilterChips()
-    records(current.runs)
     tab('history')
-    openRunDetail(id)
+    // 拉取详情并确保目标记录可见：若不在第一页，先直接构造该记录条目并高亮展示
+    const run = await bound('run_detail', { id })
+    const inList = current.runs.items.find(x => x.id === id)
+    const page = inList ? current.runs : { items: [run, ...current.runs.items.slice(0, HISTORY_PAGE_SIZE - 1)], next: current.runs.next }
+    renderHistoryPage(page, false)
+    openRunDetail(id).then(() => {
+      const row = [...$('records').querySelectorAll('.record')].find(b => b.dataset.runId === id)
+      if (row) {
+        row.scrollIntoView({ block: 'center', behavior: 'smooth' })
+        row.classList.remove('flash-highlight')
+        void row.offsetWidth
+        row.classList.add('flash-highlight')
+        setTimeout(() => row.classList.remove('flash-highlight'), 1700)
+      }
+      notify('已定位到所选运行记录', 'ok')
+    })
   }
 
   function renderActivity(data) {
-    const runs = data.timeline || data.runs.items
+    const runs = (data.timeline || data.runs.items).slice(0, 25)
     const count = runs.length
     $('activity').hidden = !count
     if (!count) return
-    $('sampleCount').textContent = '最近 ' + count + ' 次 · 点击指标筛选全部历史'
+    $('sampleCount').textContent = '最近 25 次 · 点击指标筛选全部历史'
     const failures = $('failureHistory')
     failures.hidden = !data.recentFailures?.length
     failures.replaceChildren(el('summary','当前基线 · 近期失败与恢复'))
@@ -1657,7 +1699,6 @@
     const hBadge = $('badge-history')
     if (q?.unreviewed > 0) { hBadge.textContent = String(q.unreviewed); hBadge.hidden = false }
     else hBadge.hidden = true
-    $('dot-task').hidden = !current?.task
     const l5 = current?.l5
     const pendingAssets = (l5?.candidates || []).filter(c => c.status === 'candidate' || c.status === 'verified').length
     const aBadge = $('badge-assets')
@@ -1802,8 +1843,16 @@
     $('changes').replaceChildren()
     const changes = current.changes[scope] || []
     if (!changes.length) return
-    const undo = el('button','撤销最近变更')
-    undo.type = 'button'
+    const changeSummary = c => {
+      const keys = [...new Set([...Object.keys(c.before || {}), ...Object.keys(c.after || {})])]
+        .filter(k => JSON.stringify(c.before?.[k]) !== JSON.stringify(c.after?.[k]))
+      const parts = keys.slice(0, 2).map(k => `${fields[k]?.[0] || k}：${valueText(k, c.before?.[k])} → ${valueText(k, c.after?.[k])}`)
+      return (c.reverts ? '撤销 · ' : '') + (parts.join('；') || '设置更新') + (keys.length > 2 ? ` 等 ${keys.length} 项` : '')
+    }
+    const fold = el('details'); fold.className = 'fold-sub'; fold.id = 'settingsHistoryFold'
+    fold.append(el('summary', `设置历史（共 ${changes.length} 次）`))
+    const bar = el('div'); bar.className = 'row'; bar.style.margin = '4px 0 6px'
+    const undo = el('button', '撤销最近一次变更'); undo.type = 'button'; undo.className = 'sm plain link'
     undo.onclick = async () => {
       const latest = changes[0]
       const lines = []
@@ -1811,23 +1860,38 @@
         if (latest.before[key] === latest.after[key]) continue
         lines.push((fields[key]?.[0] || key) + '：' + valueText(key, latest.after[key]) + ' → ' + valueText(key, latest.before[key]))
       }
-      const ok = await confirmAction({
-        title: '撤销最近一次设置变更？',
-        body: (lines.length ? lines.join('\n') : '将恢复上一版本的设置。'),
-        confirmLabel: '确认撤销',
-      })
+      const ok = await confirmAction({ title: '撤销最近一次设置变更？', body: (lines.length ? lines.join('\n') : '将恢复上一版本的设置。'), confirmLabel: '确认撤销' })
       if (ok) change('settings_revert', { changeId: latest.id }, operationId())
     }
-    $('changes').append(undo, el('h2','设置变更'))
-    for (const c of changes) {
-      const item = el('details')
-      item.append(el('summary', when(c.at) + (c.reverts ? ' · 撤销' : ' · 更新')))
-      for (const key of new Set([...Object.keys(c.before), ...Object.keys(c.after)])) {
-        if (c.before[key] === c.after[key]) continue
-        item.append(stat(fields[key]?.[0] || '自动修复偏好', valueText(key, c.before[key]) + ' → ' + valueText(key, c.after[key])))
+    bar.append(undo)
+    fold.append(bar)
+    $('changes').append(fold)
+    let cPage = 1
+    const perPage = 5
+    const renderPage = () => {
+      fold.querySelectorAll('.c-item, .c-pager').forEach(n => n.remove())
+      const pages = Math.max(1, Math.ceil(changes.length / perPage))
+      const items = changes.slice((cPage - 1) * perPage, cPage * perPage)
+      for (const c of items) {
+        const item = el('details'); item.className = 'fold-sub c-item'
+        item.append(el('summary', `${when(c.at).slice(5)} · ${changeSummary(c)}`))
+        for (const key of new Set([...Object.keys(c.before || {}), ...Object.keys(c.after || {})])) {
+          if (c.before[key] === c.after[key]) continue
+          item.append(stat(fields[key]?.[0] || key, valueText(key, c.before[key]) + ' → ' + valueText(key, c.after[key])))
+        }
+        fold.append(item)
       }
-      $('changes').append(item)
+      if (pages > 1) {
+        const pager = el('div'); pager.className = 'pager-bar c-pager'
+        const prev = el('button', '上一页'); prev.type = 'button'; prev.className = 'sm'; prev.disabled = cPage <= 1
+        prev.onclick = () => { cPage--; renderPage() }
+        const nextB = el('button', '下一页'); nextB.type = 'button'; nextB.className = 'sm'; nextB.disabled = cPage >= pages
+        nextB.onclick = () => { cPage++; renderPage() }
+        pager.append(prev, el('small', `第 ${cPage} / ${pages} 页`), nextB)
+        fold.append(pager)
+      }
     }
+    renderPage()
   }
   function preview() {
     const scope = $('scope').value
@@ -2263,6 +2327,33 @@
     loadRecords(0)
   }
 
+
+  async function clickLevelStep(targetLevel) {
+    if (busy) return
+    const v = current.values
+    const LEVEL_LABELS = ['关闭门禁（不自动检查）', '建议提示（仅提醒不拦截）', '自动测试（自动跑测试）', '主动补测（自动补充测试）', '自主修复（允许任务内修代码）', '维护回归资产（L5）']
+    const patch = { level: targetLevel }
+    let needsBase = false
+    if (targetLevel >= 3) {
+      if (v.mode !== 'autonomous' || targetLevel >= 4) patch.mode = targetLevel >= 4 ? 'autonomous' : v.mode === 'assisted' ? 'automatic' : v.mode
+      if (targetLevel >= 4 && !v.taskRepair) patch.taskRepair = true
+      if (targetLevel >= 4 && !(Number(v.repairLimit) > 0)) patch.repairLimit = Math.max(3, Number(v.repairLimit) || 0)
+      needsBase = !(current.protection)
+    }
+    const bodyLines = [`将当前项目目标自主等级设为 L${targetLevel}（${LEVEL_LABELS[targetLevel]}）。`]
+    if (Object.keys(patch).length > 1) bodyLines.push('同时调整：' + Object.entries(patch).filter(([k]) => k !== 'level').map(([k, val]) => ({ mode: '运行模式', taskRepair: '任务内修复', repairLimit: '修复上限' }[k] || k) + ' → ' + val).join('、'))
+    if (needsBase) bodyLines.push('提示：当前还没有保护基线，切换后将立即尝试基于干净 HEAD 建立保护基线。')
+    if (!await confirmAction({ title: `切换到 L${targetLevel} 等级？`, body: bodyLines.join('\n'), confirmLabel: '确认切换' })) return
+    await perform(async () => {
+      await bound('settings_update', { scope: 'project', revision: current.revision, operationId: operationId(), patch })
+      if (needsBase) {
+        try { await bound('baseline_prepare', { fromHead: true }) } catch {}
+      }
+      await refreshOverview()
+      notify(`已将当前项目目标等级切换为 L${targetLevel}`, 'ok')
+    })
+  }
+
   function renderLevelUnlock(value, protection) {
     const card = $('levelBar')?.parentElement
     if (!card) return
@@ -2275,9 +2366,10 @@
     box.replaceChildren()
     const v = value.values || {}
     const hasRunner = Boolean(value.runner)
-    const hasBaseline = Boolean(protection) && protection.runner === value.runner
+    // 只要存在保护基线就视为有基线；runner 名称不一致属于「基线入口不同」的提示，不能误报为无基线
+    const hasBaseline = Boolean(protection)
     const items = [
-      { ok: hasBaseline, text: hasBaseline ? '已建立保护基线' : '尚未建立保护基线（需要先记录改动前的测试表现）', action: !hasBaseline && ['node-test','pytest','vitest','jest'].includes(value.runner) ? 'go-baseline' : null },
+      { ok: hasBaseline, text: hasBaseline ? ('已建立保护基线（' + protection.total + ' 项用例）') : '尚未建立保护基线（需要先记录改动前的测试表现）', action: !hasBaseline && ['node-test','pytest','vitest','jest'].includes(value.runner) ? 'go-baseline' : null },
       { ok: v.mode === 'autonomous', text: v.mode === 'autonomous' ? '运行模式：自主' : '运行模式：当前是「' + (modeShortNames[v.mode] || v.mode) + '」，需切到「自主」（自动只跑测试，自主才允许改代码）' },
       { ok: Boolean(v.taskRepair), text: v.taskRepair ? '任务内代码修复：已开启' : '任务内代码修复：未开启' },
       { ok: Number(v.repairLimit) > 0, text: Number(v.repairLimit) > 0 ? '每个任务修复上限：' + v.repairLimit + ' 次' : '每个任务修复上限：当前为 0 次（不能修复）' },
@@ -2304,11 +2396,25 @@
     if (!unlockedAll && (wants5 || v.level < 5)) {
       const btn = el('button', wants5 ? '一键补齐条件并启用 L5' : '一键启用 L5（补齐前置条件）')
       btn.type = 'button'; btn.className = 'sm primary'
-      btn.disabled = !hasBaseline || !value.capabilities
+      btn.disabled = false
       btn.title = hasBaseline
         ? '只修改「本机当前项目」的运行模式为自主、开启任务内修复（至少 3 次）并设为 L5；基线保持原有记录'
         : '还没有保护基线，需先建立保护基线后才能启用 L5'
       btn.onclick = async () => {
+        if (!hasBaseline) {
+          const okB = await confirmAction({
+            title: '需要先建立保护基线',
+            body: '启用 L5 前需要先记录修改前的测试表现（保护基线）。是否立即基于干净 HEAD 自动建立保护基线？建立完成后可再次点击启用 L5。',
+            confirmLabel: '立即建立基线',
+          })
+          if (okB) await perform(async () => {
+            const res = await bound('baseline_prepare', { fromHead: true })
+            await refreshOverview()
+            if (res?.decision === 'pass' || current?.protection) notify('保护基线建立完成，可再次点击「一键启用 L5」', 'ok')
+            else notify('保护基线未建立：' + ((res?.messages || []).join(' ') || reasons[res?.reason] || res?.reason || '未知原因'), true)
+          })
+          return
+        }
         if (!await confirmAction({
           title: '为当前项目启用 L5？',
           body: '将在「当前项目」作用域自动设置：\n1. 运行模式 → 自主（允许在授权文件内改代码）\n2. 任务内修复 → 开启\n3. 每个任务修复上限 → ' + Math.max(3, Number(v.repairLimit) || 0) + ' 次\n4. 自主等级 → L5\n\n不会修改其他项目或全局默认，也不会覆盖已有保护基线。原测试文件仍受冻结保护。',
@@ -2345,6 +2451,167 @@
       else $('console').hidden = false
     }
     globalViewReturn = null
+  }
+
+
+  function openTaskFold() {
+    tab('history')
+    const box = $('taskFoldBox')
+    if (box) { box.open = true; box.scrollIntoView({ block: 'start' }) }
+  }
+
+  function renderTaskBanner(task) {
+    const banner = $('taskBanner')
+    if (!banner) return
+    const show = task && task.status && !['verified', 'completed'].includes(task.status)
+    banner.hidden = !show
+    banner.replaceChildren()
+    if (!show) return
+    banner.append(el('span', `进行中的验收任务：${task.title || task.id}`))
+    const btn = el('button', '查看'); btn.type = 'button'; btn.className = 'sm plain link'
+    btn.onclick = () => openTaskFold()
+    banner.append(btn)
+  }
+
+  let tcCache = [], tcFilter = 'all', tcQuery = '', tcPage = 1
+  async function renderTestCasesPanel() {
+    const box = $('testCasesPanel')
+    if (!box || selectedTab !== 'assetsTab') return
+    if (!tcCache.length) {
+      try { tcCache = (await bound('modules_manage', { action: 'test_cases' })).items || [] } catch { tcCache = [] }
+    }
+    box.replaceChildren()
+    const search = el('input'); search.placeholder = '搜索用例名或文件…'; search.value = tcQuery; search.style.flex = '1'
+    const chips = el('div'); chips.className = 'chip-row'
+    for (const [key, label] of [['all', '全部'], ['protected', '保护基线内'], ['l5', 'L5 回归']]) {
+      const b = el('button', label); b.type = 'button'; b.className = 'sm'
+      b.setAttribute('aria-pressed', String(tcFilter === key))
+      b.onclick = () => { tcFilter = key; tcPage = 1; renderTestCasesPanel() }
+      chips.append(b)
+    }
+    const filterBar = el('div'); filterBar.className = 'row'; filterBar.style.margin = '6px 0'
+    filterBar.append(chips)
+    box.append(search, filterBar)
+    const filtered = tcCache.filter(x => {
+      if (tcFilter === 'protected' && !x.protected) return false
+      if (tcFilter === 'l5' && !x.l5) return false
+      if (tcQuery && !(x.name + ' ' + x.file).toLowerCase().includes(tcQuery.toLowerCase())) return false
+      return true
+    })
+    const protCount = tcCache.filter(x => x.protected).length
+    const l5Count = tcCache.filter(x => x.l5).length
+    box.append(el('p', `共 ${tcCache.length} 个用例 · 保护基线 ${protCount} 个 · L5 回归 ${l5Count} 个`, 'muted'))
+
+    const PAGE = 10
+    const pages = Math.max(1, Math.ceil(filtered.length / PAGE))
+    tcPage = Math.min(Math.max(1, tcPage), pages)
+    const rows = el('div'); rows.className = 'skill-list'
+    for (const item of filtered.slice((tcPage - 1) * PAGE, tcPage * PAGE)) {
+      const row = el('button'); row.type = 'button'; row.className = 'record'
+      const head = el('div'); head.className = 'record-head'
+      head.append(el('strong', item.name), el('span', item.l5 ? pill('L5 回归', 'accent') : item.protected ? pill('保护基线', 'ok') : pill('普通用例')))
+      row.append(head, el('small', item.file || '保护基线用例（路径未知）'))
+      row.onclick = () => openTestCaseDetail(item)
+      rows.append(row)
+    }
+    if (!rows.children.length) rows.append(el('p', '没有匹配的用例', 'muted'))
+    box.append(rows)
+    const pager = el('div'); pager.className = 'pager-bar'
+    const prev = el('button', '上一页'); prev.type = 'button'; prev.className = 'sm'; prev.disabled = tcPage <= 1
+    prev.onclick = () => { tcPage--; renderTestCasesPanel() }
+    const nxt = el('button', '下一页'); nxt.type = 'button'; nxt.className = 'sm'; nxt.disabled = tcPage >= pages
+    nxt.onclick = () => { tcPage++; renderTestCasesPanel() }
+    pager.append(prev, el('small', `第 ${tcPage} / ${pages} 页`), nxt)
+    box.append(pager)
+    search.addEventListener('input', () => { tcQuery = search.value; tcPage = 1; renderTestCasesPanel(); const el2 = $('testCasesPanel')?.querySelector('input'); if (el2) { el2.focus(); el2.setSelectionRange(el2.value.length, el2.value.length) } })
+  }
+
+  async function openTestCaseDetail(item) {
+    const body = $('testCaseBody')
+    body.replaceChildren(el('p', '正在加载用例源码…', 'muted'))
+    $('testCaseTitle').textContent = item.name.slice(0, 60)
+    $('testCaseDialog').showModal?.() || ($('testCaseDialog').open = true)
+    try {
+      const d = await bound('modules_manage', { action: 'test_case_detail', file: item.file, name: item.name })
+      body.replaceChildren(
+        stat('所在文件', d.file),
+        stat('保护状态', d.protected ? (d.failing ? '保护基线内（历史失败）' : '保护基线保护中') : '未加入保护基线'),
+        stat('测试运行器', d.runner || 'node-test'),
+      )
+      const pre = el('pre'); pre.className = 'mono code-block'; pre.style.maxHeight = '360px'; pre.style.overflow = 'auto'
+      pre.textContent = d.snippet || ''
+      const cp = el('button', '复制文件路径'); cp.type = 'button'; cp.className = 'sm plain link'
+      cp.onclick = () => copyText(d.file, '已复制文件路径', cp)
+      body.append(pre, cp)
+    } catch (e) {
+      body.replaceChildren(el('p', '无法读取用例源码：' + e.message, 'muted'))
+    }
+  }
+
+  async function openBaselineDetailModal() {
+    const body = $('baselineBody')
+    body.replaceChildren(el('p', '正在加载基线信息…', 'muted'))
+    $('baselineDialog').showModal?.() || ($('baselineDialog').open = true)
+    try {
+      const [{ detail: cur }, { history }] = await Promise.all([
+        bound('modules_manage', { action: 'baseline_detail' }),
+        bound('modules_manage', { action: 'baseline_history' }),
+      ])
+      body.replaceChildren()
+      if (!cur) {
+        body.append(el('p', '当前尚未建立保护基线。', 'muted'))
+      } else {
+        body.append(el('h3', '当前使用中的保护基线'),
+          stat('来源提交', String(cur.commit || '').slice(0, 12) + (cur.at ? ' · ' + when(cur.at) : '')),
+          stat('运行器 / 范围', (cur.runner || '') + ' · ' + cur.total + ' 项 · 跳过 ' + (cur.skipped || 0)),
+          stat('保护失败 / 已恢复', `${cur.failing.length} 项历史失败未恢复 · 已恢复 ${cur.recoveredCount || 0} 项`),
+          cur.requirement ? stat('保护说明', cur.requirement) : el('span'))
+        renderCaseList(body, cur.caseDetails || [])
+      }
+      const hFold = el('details'); hFold.className = 'fold-sub'
+      hFold.append(el('summary', `历史保护基线（${history.length}）`))
+      if (!history.length) hFold.append(el('small', '暂无历史基线记录', 'muted'))
+      for (const h of history) {
+        const hb = el('button', `${when(h.archivedAt || h.at).slice(0, 16)} · ${String(h.commit || '').slice(0, 8)} · ${h.total} 项 / ${h.failing} 失败 · ${h.reason === 'reset' ? '已重置' : '已替换'}`)
+        hb.type = 'button'; hb.className = 'sm plain link'; hb.style.display = 'block'; hb.style.textAlign = 'left'; hb.style.marginTop = '4px'
+        hb.onclick = async () => {
+          const { detail: old } = await bound('modules_manage', { action: 'baseline_detail', id: h.historyId })
+          if (old) {
+            body.replaceChildren(el('h3', '历史保护基线（已归档，仅供参考）'),
+              stat('来源提交', String(old.commit || '').slice(0, 12) + ' · 建立于 ' + when(old.at)),
+              stat('运行器 / 规模', `${old.runner} · ${old.total} 项`))
+            renderCaseList(body, old.caseDetails || [])
+            const back = el('button', '← 返回当前基线'); back.type = 'button'; back.className = 'sm'
+            back.onclick = () => openBaselineDetailModal()
+            body.prepend(back)
+          }
+        }
+        hFold.append(hb)
+      }
+      body.append(hFold)
+    } catch (e) {
+      body.replaceChildren(el('p', '读取基线信息失败：' + e.message, 'muted'))
+    }
+  }
+
+  function renderCaseList(container, caseDetails) {
+    const wrap = el('details'); wrap.className = 'fold-sub'
+    wrap.append(el('summary', `基线用例列表（${caseDetails.length}）`))
+    const listBox = el('div')
+    const renderRows = q => {
+      listBox.replaceChildren()
+      const list = caseDetails.filter(x => !q || x.name.toLowerCase().includes(q.toLowerCase()))
+      for (const x of list.slice(0, 200)) {
+        const row = el('div'); row.className = 'row'; row.style.padding = '4px 0'; row.style.fontSize = '12px'
+        row.append(el('span', x.name.slice(0, 80)), pill(x.status === 'failing' ? '历史失败' : x.status === 'recovered' ? '已恢复' : '通过', x.status === 'failing' ? 'warn' : 'ok'))
+        listBox.append(row)
+      }
+    }
+    const search = el('input'); search.placeholder = '搜索基线用例…'; search.style.width = '100%'; search.style.marginBottom = '6px'
+    search.oninput = () => renderRows(search.value)
+    wrap.append(search, listBox)
+    renderRows('')
+    container.append(wrap)
   }
 
   async function openGlobalSettingsView(focusKey = '') {
@@ -2498,8 +2765,8 @@
       closeTaskForm()
       closeProposal()
       defectFormOpen = false
-      $('toggleReportDefect').textContent = '手动登记缺陷'
-      $('toggleReportDefect').setAttribute('aria-expanded', 'false')
+      if ($('toggleReportDefect')) $('toggleReportDefect').textContent = '手动登记缺陷'
+      if ($('toggleReportDefect')) $('toggleReportDefect').setAttribute('aria-expanded', 'false')
       activeFamilyPhase = ''
       pendingSkillReview = null
       lastDiagnosedRunId = null
@@ -2509,10 +2776,15 @@
       $('importSkillReport').hidden = true
       $('importSkillReport').replaceChildren()
       $('confirmImportSkill').hidden = true
-      for (const item of $('console').querySelectorAll('details')) {
-        if (!['assetsSearchBox', 'toolPacksBox'].includes(item.id)) item.open = false
+      for (const item of $('console').querySelectorAll('details.fold-sub')) {
+        item.open = false
       }
-      $('gateModelBox').open = false
+      for (const id of ['policySection', 'testCasesBox', 'taskFoldBox']) {
+        if ($(id)) $(id).open = true
+      }
+      for (const id of ['gateModelBox', 'toolPacksBox', 'designGoalsBox', 'l5PipelineBox', 'skillsLibBox']) {
+        if ($(id)) $(id).open = false
+      }
     }
     if (!value.project) { resetChooser(value); current = undefined; return }
     current = value
@@ -2530,6 +2802,8 @@
 
     if (value.task?.id === pinnedTask?.id) pinnedTask = null
     taskInfo(pinnedTask || value.task)
+    renderTaskBanner(value.task)
+    if (selectedTab === 'assetsTab') { tcCache = []; renderTestCasesPanel() }
     $('recentTasks').hidden = !value.task
     $('startTaskChat').hidden = !!value.task || !hostCapabilities?.message
 
@@ -2573,6 +2847,10 @@
     $('run').hidden = !value.runner
     $('lookInside').className = 'primary'
     if (!value.runner && r) $('details').textContent += '。当前未识别测试入口，请浏览子目录。'
+    // 展示后端返回的具体原因 messages（如入口与保护基线不一致）及下一步建议
+    if (r?.messages?.length) $('details').textContent = info(r) + ' — ' + r.messages.slice(0, 2).join(' ')
+    const rebuildBtn = $('rebuildBaseline')
+    if (rebuildBtn) rebuildBtn.hidden = !(r?.reason === 'runner-changed' || r?.referenceOnly)
     $('lastLabel').textContent = r ? '最近一次测试' : '测试状态'
     $('custom').textContent = '单次设置 · ' + (v.foregroundBudgetMs / 1000) + ' 秒'
     if (r?.pending && /timeout/.test(r.reason)) $('details').textContent += '。可在「单次设置」中延长等待时间。'
@@ -2624,21 +2902,6 @@
         }
         qNodes.push(label, list)
       }
-      if (value.gateModel?.enabled && value.reasonBreakdown?.length) {
-        const sumBtn = el('button', '让分析模型汇总原因与处理建议'); sumBtn.type = 'button'; sumBtn.className = 'plain link sm'
-        sumBtn.style.marginTop = '6px'
-        sumBtn.onclick = () => {
-          sumBtn.disabled = true
-          perform(async () => {
-            const r = await bound('qa_assist', { action: 'summarize_runs' })
-            let box = $('quality').querySelector('.model-reason-summary')
-            if (!box) { box = el('div'); box.className = 'banner model-reason-summary'; $('quality').append(box) }
-            box.textContent = r.summary || '已完成分析。'
-            notify(r.source === 'model' ? '已生成模型汇总（不改变门禁结论）' : '当前未启用模型，已给出本地规则汇总', 'ok')
-          }).finally(() => { if (sumBtn.isConnected) sumBtn.disabled = false })
-        }
-        qNodes.push(sumBtn)
-      }
       $('quality').replaceChildren(...qNodes)
     }
 
@@ -2657,22 +2920,15 @@
     renderLevelUnlock(value, b)
     const lb = $('levelBar')
     lb.replaceChildren()
+    const summaryLevelText = `目标 L${v.level} · 当前生效 L${c.level}` + (v.level !== c.level ? `（${!b && c.level < 3 ? '缺保护基线' : (c.reasons?.[0] || '差解锁条件')}）` : '')
+    const lvSpan = [...lb.parentElement.querySelectorAll('.field > span')].find(sp => sp.textContent === '可用能力')?.nextElementSibling || [...lb.parentElement.querySelectorAll('.field')].pop()?.lastElementChild
+    if (lvSpan) lvSpan.textContent = summaryLevelText
     for (let i = 0; i <= 5; i++) {
       const s = el('button', 'L' + i)
       s.type = 'button'
-      s.setAttribute('aria-label',fields.level[1][i] + '，查看等级说明')
-      s.onclick = () => {
-        const desc = $('levelHelp')
-        desc.hidden = desc.dataset.level === String(i) && !desc.hidden
-        desc.dataset.level = i
-        desc.textContent = fields.level[1][i] + ' · ' + [
-          '关闭自动检查，仍可手动运行。','提供建议，手动决定是否执行。','运行原有测试，自动检查取决于宿主和运行模式。',
-          '在保护基线和验收条件明确时补充测试。','在授权实现文件内修复，需要自主模式和修复预算。',
-          '管理验证过的回归资产，应用前需要确认。'
-        ][i]
-      }
+      s.onclick = () => clickLevelStep(i)
       s.className = 'level-step' + (i < c.level ? ' active' : '') + (i === c.level ? ' current' : '') + (i === v.level && v.level > c.level ? ' target' : '')
-      s.title = fields.level[1][i]
+      s.title = fields.level[1][i] + '（点击切换到该等级）'
       lb.append(s)
     }
     const workspaceHint = agUnknownRoot
@@ -2701,12 +2957,18 @@
     }
     qa.hidden = !qa.childElementCount
 
-    $('hostInfo').textContent = [
-      'e2e-suite ' + app.appInfo.version + (value.buildId?' · 构建 '+value.buildId:'') + ' · ' + hostLabel(value.host) + '。 ',
-      value.sessionAvailable ? '可为本次会话单独设置。' : '本次会话未提供独立标识，请使用项目设置或单次设置。',
-      value.host?.surfaces?.stopHook ? '' : '此客户端未接入会话结束时的自动检查。',
-      value.host?.surfaces?.rootsBinding ? '项目来自客户端工作区。' : ''
-    ].join('')
+    const hv = $('hostInfo')
+    hv.replaceChildren()
+    const srvVer = value.serverVersion || app.appInfo.version
+    const verMismatch = srvVer !== app.appInfo.version
+    $('envStatusBox').open = verMismatch
+    hv.append(
+      stat('版本一致性', verMismatch ? `面板 v${app.appInfo.version} / 后端 v${srvVer} 不一致，请重启宿主` : `v${srvVer} · 面板与后端一致`),
+      stat('客户端', `${hostLabel(value.host)}${value.host?.surfaces?.mcpAppsUi ? ' · 支持面板' : ''}`),
+      stat('自动收工检查', value.host?.surfaces?.stopHook ? '已接入 Stop 钩子' : '未接入（手动或按需运行）'),
+      stat('项目来源', value.project.workspaceBound ? '当前工作区目录' : '手动选择目录'),
+      stat('设置保存位置', value.sessionAvailable ? '支持按本次会话单独设置' : '当前项目设置（此客户端不支持单独会话设置）'),
+    )
     $('scope').querySelector('[value=session]').disabled = !value.sessionAvailable
     $('scope').querySelector('[value=session]').hidden = !value.sessionAvailable
     if (!value.sessionAvailable && $('scope').value === 'session') $('scope').value = 'project'
@@ -2737,7 +2999,7 @@
     syncTaskModuleState()
     if (!fromPoll || (!document.activeElement?.closest?.('#designGoalsPanel') && !$('designGoalsPanel')?.querySelector?.('input')?.value?.trim())) renderDesignGoals(value.modules)
     renderQaPanels(value.qa)
-    if (!modelDirty && (!fromPoll || !document.activeElement?.closest?.('#gateModelPanel'))) renderGateModel(value.gateModel)
+        if (!modelDirty && (!fromPoll || !document.activeElement?.closest?.('#gateModelPanel'))) renderGateModel(value.gateModel)
     editor(switchingProject)
     updateTabIndicators()
     if (!fromPoll) tab(selectedTab)
@@ -2797,7 +3059,7 @@
     const box = $('l5Assets')
     if (!box) return
     const l5Enabled = current?.modules?.toolPacks?.l5Assets !== false
-    if ($('toggleReportDefect')) $('toggleReportDefect').disabled = !l5Enabled
+    
     if ($('saveProposal')) $('saveProposal').disabled = !l5Enabled
     const draft = box.querySelector('#defectDraft')
     box.replaceChildren()
@@ -2815,7 +3077,7 @@
       warn.append(msg, enableBtn)
       box.append(warn)
     }
-    if (defectFormOpen && l5Enabled) box.append(draft || buildDefectForm())
+    
     if (!data) {
       const empty = el('p', '暂无回归用例记录')
       empty.className = 'empty-state'
@@ -2823,21 +3085,6 @@
       return
     }
     const pct = v => v === null || v === undefined ? '暂无' : Math.round(v * 100) + '%'
-    const grid = el('div'); grid.className = 'kpi-grid'
-    for (const [label, val] of [
-      ['重放捕获率', pct(data.replayCaptureRate)],
-      ['常规发现率', pct(data.regularDiscoveryRate)],
-      ['候选 / 已应用 / 撤销', `${data.candidatesTotal} / ${data.appliedAssets} / ${data.revertedAssets}`],
-      ['活跃规则 / 模型调用', `${data.activeSelectionRules} / ${data.extraSummaryCalls}`],
-    ]) {
-      const kpi = el('div'); kpi.className = 'kpi'
-      kpi.append(el('small', label), el('strong', val))
-      grid.append(kpi)
-    }
-    box.append(grid)
-    if (data.duplicateReportsMerged || data.unreproducibleDefects) {
-      box.append(el('small', `重复缺陷已归并 ${data.duplicateReportsMerged} 次 · 未能重放 ${data.unreproducibleDefects} 项`))
-    }
 
     const kindMap = { 'regression-test':'回归测试', 'selection-rule':'选测规则', 'shared-method':'共享方法' }
     const verificationReasons = {
@@ -2848,9 +3095,10 @@
     }
     const statusMap = { candidate:['待验证','warn'], verified:['已验证','accent'], applied:['已应用','ok'], rejected:['未通过','danger'], reverted:['已撤销',''] }
 
-    if (data.candidates?.length) {
-      box.append(el('h3', '候选资产 · ' + data.candidates.length))
-      for (const c of data.candidates) {
+    const draftCandidates = (data.candidates || []).filter(c => c.status !== 'applied')
+    if (draftCandidates.length) {
+      box.append(el('h3', '待验证草稿（过程状态，非正式资产） · ' + draftCandidates.length))
+      for (const c of draftCandidates) {
         const card = el('div'); card.className = 'candidate-card'
         const [stText, stTone] = statusMap[c.status] || [c.status, '']
         const head = el('div'); head.className = 'row'
@@ -2936,13 +3184,16 @@
         box.append(card)
       }
     } else {
-      const empty = el('p', '当前没有候选资产。在运行复核中标记「漏测 / 假绿」或手动登记缺陷后即可进入闭环。')
+      const empty = el('p', '当前没有待验证的草稿。在运行复核中标记「漏测 / 假绿」可由流程自动生成候选草稿；已验证应用的资产展示在上方「测试用例资产」中。')
       empty.className = 'empty-state'
       box.append(empty)
     }
+    const l5Note = el('small', `流水线统计 · 累计已应用 ${data.appliedAssets || 0} 项 · 已撤销 ${data.revertedAssets || 0} 项 · 活跃选测规则 ${data.activeSelectionRules || 0} 条（重放捕获率 ${pct(data.replayCaptureRate)}）`); l5Note.className = 'muted'; box.append(l5Note)
 
     if (data.defects?.length) {
-      box.append(el('h3', '缺陷记录 · ' + data.defects.length))
+      const defFold = el('details'); defFold.className = 'fold-sub'; defFold.id = 'defectsFold'
+      defFold.append(el('summary', '已记录的缺陷（' + data.defects.length + '）'))
+      box.append(defFold)
       for (const d of data.defects) {
         const card = el('div'); card.className = 'defect-card'
         const head = el('div'); head.className = 'row'
@@ -2953,14 +3204,6 @@
         if (meta) card.append(el('small', meta))
         if (d.behavior && d.behavior !== d.summary) card.append(el('p','预期行为 · ' + d.behavior))
         const anaOut = el('div')
-        if (current?.gateModel?.enabled) {
-          const ab = el('button', '用分析模型分析此缺陷')
-          ab.type = 'button'; ab.className = 'sm plain link'
-          ab.dataset.analysis = '用分析模型分析此缺陷'
-          ab.disabled = current.gateModel.remainingCallsToday <= 0
-          ab.onclick = () => runModelAnalysis({ defectId: d.id }, anaOut)
-          card.append(ab)
-        }
         const propose = el('button','登记候选')
         propose.type = 'button'
         propose.className = 'sm'
@@ -2968,9 +3211,15 @@
         propose.onclick = () => openProposal(d)
         const controls = el('div')
         controls.className = 'actions row start'
-        controls.append(propose)
+        const ignoreBtn = el('button', '忽略误登记'); ignoreBtn.type = 'button'; ignoreBtn.className = 'sm plain'
+        ignoreBtn.onclick = () => perform(async () => {
+          await bound('l5_assets', { action: 'dismiss_defect', defectId: d.id, note: '用户在面板标记为误登记' })
+          await refreshOverview()
+          notify('已忽略该条误登记缺陷', 'ok')
+        })
+        controls.append(propose, ignoreBtn)
         card.append(controls,anaOut)
-        box.append(card)
+        defFold.append(card)
       }
     }
 
@@ -3007,8 +3256,8 @@
     cancel.onclick = async () => {
       if (defectHasInput() && !await discard('缺陷')) return
       defectFormOpen = false
-      $('toggleReportDefect').textContent = '手动登记缺陷'
-      $('toggleReportDefect').setAttribute('aria-expanded', 'false')
+      if ($('toggleReportDefect')) $('toggleReportDefect').textContent = '手动登记缺陷'
+      if ($('toggleReportDefect')) $('toggleReportDefect').setAttribute('aria-expanded', 'false')
       renderL5(current?.l5)
     }
     const submit = el('button', '提交缺陷'); submit.type = 'button'; submit.className = 'primary'
@@ -3024,8 +3273,8 @@
           ...(fixedCommit.value.trim() ? { fixedCommit: fixedCommit.value.trim() } : {}),
         })
         defectFormOpen = false
-        $('toggleReportDefect').textContent = '手动登记缺陷'
-        $('toggleReportDefect').setAttribute('aria-expanded', 'false')
+        if ($('toggleReportDefect')) $('toggleReportDefect').textContent = '手动登记缺陷'
+        if ($('toggleReportDefect')) $('toggleReportDefect').setAttribute('aria-expanded', 'false')
         populate(await bound('project_overview', {}), { preserveFilters: true })
         notify('缺陷已登记', 'ok')
       })
@@ -3040,7 +3289,7 @@
   let pendingSkillReview = null
 
   function syncTaskModuleState() {
-    const taskSection = $('task')?.querySelector?.('.section-card')
+    const taskSection = document.querySelector('#taskBody .task-section-inner') || $('taskFoldBox')
     if (!taskSection) return
     const taskEnabled = current?.modules?.toolPacks?.taskL3 !== false
     let banner = $('taskDisabledBanner')
@@ -3484,71 +3733,72 @@
       warn.append(el('span', '编排提示：' + family.conflicts.join('；')))
       box.append(warn)
     }
-    const list = activeFamilyPhase ? family.members.filter(m => m.phase === activeFamilyPhase) : family.members
-    if (!list.length) { box.append(el('small', '该阶段暂无成员。')); return }
+    const searchRow = el('div'); searchRow.className = 'row'; searchRow.style.margin = '8px 0'
+    const searchInput = el('input'); searchInput.placeholder = '搜索技能名称或描述…'; searchInput.id = 'skillSearchInput'
+    searchInput.style.flex = '1'; searchInput.value = window.__skillSearch || ''
+    searchRow.append(searchInput)
+    box.append(searchRow)
+    const list = (activeFamilyPhase ? family.members.filter(m => m.phase === activeFamilyPhase) : family.members)
+      .filter(m => !window.__skillSearch || (m.name + ' ' + (m.description || '')).toLowerCase().includes(window.__skillSearch.toLowerCase()))
+    if (!list.length) { box.append(el('small', '没有匹配的成员。')); return }
 
-    for (const tier of ['project', 'global', 'builtin']) {
-      const group = list.filter(m => (m.tier || 'builtin') === tier)
-      if (!group.length) continue
-      const heading = el('div', `${tierLabels[tier]}（${group.length}）`)
-      heading.className = 'skill-group-title'
-      box.append(heading)
-      const listWrap = el('div'); listWrap.className = 'skill-list'
-      for (const m of group) {
-        const row = el('div'); row.className = 'skill-row' + (m.enabled === false ? ' is-disabled' : '')
-        const main = el('div'); main.className = 'skill-main'
-        const titleWrap = el('div'); titleWrap.className = 'skill-title'
-        titleWrap.append(
-          el('strong', m.name),
-          pill(phaseLabels[m.phase] || m.phase, m.phase === 'exec' ? 'accent' : ''),
-        )
-        main.append(titleWrap)
-        const metaParts = [m.description, m.after && '依赖 ' + m.after, m.before && '先于 ' + m.before].filter(Boolean)
-        if (metaParts.length) {
-          const meta = el('div', metaParts.join(' · '))
-          meta.className = 'skill-meta'
-          meta.title = metaParts.join(' · ')
-          main.append(meta)
-        }
-        const ctrl = el('div'); ctrl.className = 'inline'
-        if (m.managed) {
-          const rm = el('button', '卸载'); rm.type = 'button'; rm.className = 'sm plain danger-btn'
-          rm.onclick = async () => {
-            const ok = await confirmAction({
-              title: `卸载「${m.name}」？`,
-              body: '将删除该托管副本的技能文件与家族契约，此操作不可撤销。',
-              confirmLabel: '确认卸载',
-            })
-            if (!ok) return
-            perform(async () => {
-              await bound('modules_manage', { action: 'skill_uninstall', name: m.name, tier: m.tier })
-              await refreshOverview()
-              notify(`已卸载技能「${m.name}」`, 'ok')
-            })
-          }
-          ctrl.append(rm)
-        }
-        const toggle = el('input'); toggle.type = 'checkbox'; toggle.className = 'switch'
-        toggle.checked = m.enabled !== false
-        toggle.setAttribute('aria-label', `${m.enabled === false ? '启用' : '停用'} ${m.name}`)
-        if (m.managed && m.enabled !== false) toggle.title = '停用将移除家族契约块并保留原文件'
-        toggle.onchange = async () => {
-          const ok = await perform(async () => {
-            await bound('modules_manage', {
-              action: toggle.checked ? 'skill_enable' : 'skill_disable',
-              name: m.name, tier: m.tier || 'builtin', scope: 'project',
-            })
-            await refreshOverview()
-            notify(`已${toggle.checked ? '启用' : '停用'}「${m.name}」`, 'ok')
-          })
-          if (!ok) toggle.checked = m.enabled !== false
-        }
-        ctrl.append(toggle)
-        row.append(main, ctrl)
-        listWrap.append(row)
+    // 按当前页扁平切分每页 8 条，跨 tier 分页显示但每行保留 tier 标识
+    const PAGE_SIZE = 8
+    const totalPages = Math.max(1, Math.ceil(list.length / PAGE_SIZE))
+    window.__skillPage = Math.min(Math.max(1, window.__skillPage || 1), totalPages)
+    const pageItems = list.slice((window.__skillPage - 1) * PAGE_SIZE, window.__skillPage * PAGE_SIZE)
+
+    const listWrap = el('div'); listWrap.className = 'skill-list'
+    for (const m of pageItems) {
+      const row = el('div'); row.className = 'skill-row' + (m.enabled === false ? ' is-disabled' : '')
+      const main = el('div'); main.className = 'skill-main'
+      const titleWrap = el('div'); titleWrap.className = 'skill-title'
+      titleWrap.append(el('strong', m.name), pill(phaseLabels[m.phase] || m.phase, m.phase === 'exec' ? 'accent' : ''))
+      main.append(titleWrap)
+      const metaParts = [m.description].filter(Boolean)
+      if (metaParts.length) {
+        const meta = el('div', metaParts.join(' · '))
+        meta.className = 'skill-meta'; meta.title = metaParts.join(' · ')
+        main.append(meta)
       }
-      box.append(listWrap)
+      const ctrl = el('div'); ctrl.className = 'inline'
+      if (m.managed) {
+        const rm = el('button', '卸载'); rm.type = 'button'; rm.className = 'sm plain danger-btn'
+        rm.onclick = async () => {
+          const ok = await confirmAction({ title: `卸载「${m.name}」？`, body: '将删除该托管副本的技能文件与家族契约，此操作不可撤销。', confirmLabel: '确认卸载' })
+          if (!ok) return
+          perform(async () => {
+            await bound('modules_manage', { action: 'skill_uninstall', name: m.name, tier: m.tier })
+            await refreshOverview()
+            notify(`已卸载技能「${m.name}」`, 'ok')
+          })
+        }
+        ctrl.append(rm)
+      }
+      const toggle = el('input'); toggle.type = 'checkbox'; toggle.className = 'switch'
+      toggle.checked = m.enabled !== false
+      toggle.setAttribute('aria-label', `${m.enabled === false ? '启用' : '停用'} ${m.name}`)
+      toggle.onchange = async () => {
+        const ok = await perform(async () => {
+          await bound('modules_manage', { action: toggle.checked ? 'skill_enable' : 'skill_disable', name: m.name, tier: m.tier || 'builtin', scope: 'project' })
+          await refreshOverview()
+          notify(`已${toggle.checked ? '启用' : '停用'}「${m.name}」`, 'ok')
+        })
+        if (!ok) toggle.checked = m.enabled !== false
+      }
+      ctrl.append(toggle)
+      row.append(main, ctrl)
+      listWrap.append(row)
     }
+    box.append(listWrap)
+    const pager = el('div'); pager.className = 'pager-bar'
+    const prevB = el('button', '上一页'); prevB.type = 'button'; prevB.className = 'sm'; prevB.disabled = window.__skillPage <= 1
+    prevB.onclick = () => { window.__skillPage--; renderFamily(family) }
+    const nextB = el('button', '下一页'); nextB.type = 'button'; nextB.className = 'sm'; nextB.disabled = window.__skillPage >= totalPages
+    nextB.onclick = () => { window.__skillPage++; renderFamily(family) }
+    pager.append(prevB, el('small', `第 ${window.__skillPage} / ${totalPages} 页（共 ${list.length} 项）`), nextB)
+    box.append(pager)
+    searchInput.addEventListener('input', () => { window.__skillSearch = searchInput.value; window.__skillPage = 1; renderFamily(family); const elInp = $('skillSearchInput'); if (elInp) { elInp.focus(); elInp.setSelectionRange(elInp.value.length, elInp.value.length) } })
   }
 
   function wireSkillImport() {
@@ -4263,36 +4513,6 @@
     if (resetScopeBtn) actions.append(resetScopeBtn)
     actions.append(saveBtn)
     box.append(actions, testHint, testResultBox)
-
-    if (cfg.enabled) {
-      const tryWrap = el('div'); tryWrap.className = 'block'
-      const promptInput = el('input'); promptInput.placeholder = '输入问题快速测试分析（不改变门禁判定）'
-      const out = el('div'); out.id = 'modelOutput'
-      const tryBtn = el('button', '测试分析'); tryBtn.type = 'button'
-      tryBtn.disabled = !packEnabled || cfg.remainingCallsToday <= 0
-      tryBtn.onclick = () => runModelAnalysis({ prompt: promptInput.value.trim() || '给出简短的门禁测试建议。' }, out)
-      promptInput.addEventListener('keydown', e => { if (e.key === 'Enter' && !tryBtn.disabled) { e.preventDefault(); tryBtn.click() } })
-      const row = el('div'); row.className = 'actions row'
-      promptInput.style.flex = '1'
-      row.append(promptInput, tryBtn)
-      tryWrap.append(row, out)
-      box.append(tryWrap)
-    }
-
-    if (cfg.recentAnalyses?.length) {
-      const hist = el('details')
-      hist.append(el('summary', '最近分析记录 · ' + cfg.recentAnalyses.length))
-      for (const a of [...cfg.recentAnalyses].reverse()) {
-        const d = el('details')
-        d.append(el('summary', when(a.at) + (a.latencyMs ? ` · ${a.latencyMs} ms` : '')))
-        if (a.runId || a.defectId) d.append(el('small', [a.runId && '运行 ' + a.runId, a.defectId && '缺陷 ' + a.defectId].filter(Boolean).join(' · ')))
-        const pre = el('pre', a.analysis || a.text || '')
-        pre.className = 'mono code-block'
-        d.append(pre)
-        hist.append(d)
-      }
-      box.append(hist)
-    }
   }
 
   function buildRecordButton(r) {
@@ -4325,15 +4545,13 @@
     }
     const panel = $('detail')
     panel.replaceChildren()
-    const backBtn = el('button', '收起详情')
-    backBtn.type = 'button'; backBtn.className = 'plain link sm back-list'
-    backBtn.onclick = () => collapseRunDetail()
-    panel.append(backBtn)
 
     const head = el('div'); head.className = 'row'
     const titleWrap = el('div'); titleWrap.className = 'inline'
-    const h2 = el('h2', '运行详情'); h2.style.margin = '0'
-    titleWrap.append(h2, pill(outcome(run), runTone(run)))
+    const h2 = el('strong', '运行详情'); h2.className = 'detail-title'
+    const closeDetailBtn = el('button', '收起'); closeDetailBtn.type = 'button'; closeDetailBtn.className = 'plain link sm'
+    closeDetailBtn.onclick = (e) => { e.stopPropagation(); collapseRunDetail() }
+    titleWrap.append(h2, pill(outcome(run), runTone(run)), closeDetailBtn)
     const toolBtns = el('div'); toolBtns.className = 'inline'
     const copyId = el('button', '复制 ID'); copyId.type = 'button'; copyId.className = 'plain link sm'
     copyId.onclick = () => copyText(run.id, '已复制运行 ID', copyId)
@@ -4371,6 +4589,8 @@
       stat('触发方式', triggers[run.trigger] || run.trigger || '未知'),
       stat('耗时', formatDuration(run.durationMs)),
       stat('模块', run.module === '.' || !run.module ? '项目根目录' : run.module))
+    if (run.messages?.length) panel.append(el('p', run.messages.join(' '), 'muted'))
+    if (run.referenceOnly) panel.append(el('p', '注意：本次运行入口与保护基线不一致，结果仅供参考，未修改保护基线。', 'muted'))
     if (run.schedule) panel.append(stat('选择依据', ({
       prepare:'采集修改前基线', strict:'严格全量', affected:'受影响目标', unmapped:'无法完整映射，检查全部',
       'full-requested':'指定全量', 'shared-config':'配置或依赖变化', 'shared-code':'公共代码变化',
@@ -4514,24 +4734,6 @@
       panel.append(review)
     }
 
-    // Optional analysis-model assist: clearly explain what it does and that it is read-only advice.
-    if (current?.gateModel?.enabled) {
-      const mOut = el('div')
-      const assist = el('details'); assist.className = 'model-assist'
-      assist.append(el('summary', '分析模型辅助解读（可选）'))
-      const mHint = el('p', '把本次运行的判定、失败用例和错误尾部发送给你在「全局设置 → 分析模型」里配置的模型，生成排查建议；结果仅供参考，不会修改门禁判定、保护基线或复核结论。')
-      mHint.className = 'muted'
-      assist.append(mHint)
-      const mWrap = el('div'); mWrap.className = 'actions row start'
-      const mBtn = el('button', `让分析模型解读此次运行（${quotaText(current.gateModel)}）`)
-      mBtn.type = 'button'
-      mBtn.dataset.analysis = '让分析模型解读此次运行'
-      mBtn.disabled = current.gateModel.remainingCallsToday <= 0
-      mBtn.onclick = () => runModelAnalysis({ runId: run.id }, mOut)
-      mWrap.append(mBtn)
-      assist.append(mWrap, mOut)
-      panel.append(assist)
-    }
 
     // Collapsible diagnostic details
     if (run.attempts?.length) {
@@ -4571,6 +4773,7 @@
       for (const file of run.changedFiles) files.append(fileLink(file))
       panel.append(files)
     }
+    for (const d of panel.querySelectorAll('details')) d.classList.add('fold-sub')
     mountDetailUnderRecord(run.id)
   }
 
@@ -4588,11 +4791,10 @@
       if (old.contains(panel)) home.append(panel)
       old.remove()
     }
-    const wrap = document.createElement('details')
-    wrap.className = 'record-detail'
-    wrap.open = true
+    const wrap = document.createElement('div')
+    wrap.className = 'record-detail record-detail-inline'
     wrap.dataset.forRun = runId
-    wrap.append(el('summary', '运行详情与复核'), panel)
+    wrap.append(panel)
     record.insertAdjacentElement('afterend', wrap)
   }
 
@@ -4639,6 +4841,11 @@
     $('clearFilters').hidden = !items.length
   }
 
+  function renderHistoryPage(page, fromOffset) {
+    historyTotalLoaded = fromOffset + page.items.length
+    records(page, false)
+  }
+
   function records(page, append = false) {
     const panel = $('detail'), home = $('detailHome')
     if (!append) {
@@ -4655,13 +4862,15 @@
     }
     for (const r of page.items) {
       const item = buildRecordButton(r)
-      item.onclick = () => openRunDetail(r.id)
+      item.onclick = () => {
+        if (selectedRunId === r.id && $('records').querySelector('.record-detail')) collapseRunDetail()
+        else openRunDetail(r.id)
+      }
       $('records').append(item)
     }
     if (!$('records').children.length) $('records').append(el('p', '没有匹配的运行记录'))
     if (!append && selectedRunId && $('detail').querySelector('h2')) mountDetailUnderRecord(selectedRunId)
     next = page.next
-    $('more').hidden = next == null
   }
 
   function readUiFlag(key) {
@@ -4722,7 +4931,7 @@
         if ($(id)) $(id).disabled = !taskEnabled
       }
       const l5Enabled = current.modules?.toolPacks?.l5Assets !== false
-      if ($('toggleReportDefect')) $('toggleReportDefect').disabled = !l5Enabled
+      
       if ($('saveProposal')) $('saveProposal').disabled = !l5Enabled
     }
   }
@@ -4741,6 +4950,7 @@
     $('dismissMsg').hidden = true
     try { await action(); return true }
     catch (e) {
+      
       if (/绑定已失效|路径已变化|ENOENT/.test(e.message)) {
         added.clear()
         current = undefined
@@ -4805,9 +5015,12 @@
       else notify('')
     })
   }
-  function loadRecords(offset) {
-    perform(async () => {
-      if (offset === 0) {
+  async function loadRecords(offset, opts = {}) {
+    return perform(async () => {
+      const resetting = offset === 0
+      if (resetting) {
+        historyOffset = 0
+        historyWindowUntil = undefined
         appliedFilters = { sessionOnly: $('sessionOnly').checked }
         if ($('filter').value === 'unreviewed') appliedFilters.unreviewed = true
         else if ($('filter').value) appliedFilters.decision = $('filter').value
@@ -4822,9 +5035,25 @@
           }
         }
         renderFilterChips()
+      } else {
+        historyOffset = offset
       }
-      const page = await bound('runs_list', { offset, ...appliedFilters, ...(appliedReason ? { reason: appliedReason } : {}) })
-      records(page, offset > 0)
+      const args = { offset: historyOffset, ...appliedFilters, ...(appliedReason ? { reason: appliedReason } : {}) }
+      // 未做日期/条件筛选时默认只展示最新 50 条窗口
+      if (!opts.fullHistory && args.from === undefined && args.until === undefined && !appliedReason) {
+        if (historyWindowUntil === undefined) {
+          const first = await bound('runs_list', { offset: 0, limit: 50, ...appliedFilters })
+          if (first.items.length === 50 && first.next !== null) {
+            const lastAt = Date.parse(first.items[first.items.length - 1].at)
+            if (Number.isFinite(lastAt)) { historyWindowUntil = lastAt; args.until = lastAt }
+          }
+        } else {
+          args.until = historyWindowUntil
+        }
+      }
+      const page = await bound('runs_list', { ...args, limit: HISTORY_PAGE_SIZE })
+      renderHistoryPage(page, historyOffset)
+      syncHistoryPager()
       notify(page.unreadable ? '部分历史记录无法读取。' : '')
     })
   }
@@ -5238,14 +5467,6 @@
   $('searchAssets').onclick = () => searchAssetsPage(false)
   $('moreAssets').onclick = () => searchAssetsPage(true)
   $('assetQuery').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); searchAssetsPage(false) } })
-  $('toggleReportDefect').onclick = async () => {
-    if (defectFormOpen && defectHasInput() && !await discard('缺陷')) return
-    defectFormOpen = !defectFormOpen
-    $('toggleReportDefect').textContent = defectFormOpen ? '收起登记表单' : '手动登记缺陷'
-    $('toggleReportDefect').setAttribute('aria-expanded', String(defectFormOpen))
-    renderL5(current?.l5)
-    if (defectFormOpen) $('defectDraft')?.querySelector('input')?.focus()
-  }
   $('sendFamilyChat').onclick = () => {
     const fam = current?.family
     if (!fam) return
@@ -5271,6 +5492,20 @@
       notify('已重置项目门禁基线与缓存', 'ok')
     })
   }
+  $('rebuildBaseline').onclick = async () => {
+    const ok = await confirmAction({
+      title: '按当前测试入口重建保护基线？',
+      body: '将重置当前保护基线，并按当前测试入口重新运行建立新的保护基线。代码文件不会被修改。',
+      confirmLabel: '确认重建并运行',
+    })
+    if (!ok) return
+    await perform(async () => {
+      await bound('project_reset', {})
+      const res = await bound('project_run', { once: undefined })
+      populate(await bound('project_overview', { view: 'full' }), { preserveFilters: true })
+      notify(res?.decision === 'pass' ? '保护基线已按当前入口重建并运行通过' : '已重新运行，请查看结果详情', res?.decision === 'pass' ? 'ok' : true)
+    })
+  }
   $('resume').onclick = () => perform(async () => {
     const job = await bound('project_resume', { id: current.lastRun.id })
     $('resume').hidden = true
@@ -5282,7 +5517,18 @@
   })
   $('configure').onclick = () => { editScope('project'); tab('settings'); highlightElement($('policySection')) }
   $('custom').onclick = () => editScope('once')
-  $('more').onclick = () => loadRecords(next)
+  function syncHistoryPager() {
+    const info = $('historyPageInfo'), prev = $('historyPrev'), nxt = $('historyNext')
+    if (!info || !prev || !nxt) return
+    const curPage = Math.floor(historyOffset / HISTORY_PAGE_SIZE) + 1
+    info.textContent = historyWindowUntil
+      ? `第 ${curPage} 页（最近 50 次内）`
+      : `第 ${curPage} 页（已显示 ${historyTotalLoaded} 条）`
+    prev.disabled = historyOffset === 0
+    nxt.disabled = next == null
+  }
+  $('historyPrev').onclick = () => { if (historyOffset > 0) loadRecords(Math.max(0, historyOffset - HISTORY_PAGE_SIZE)) }
+  $('historyNext').onclick = () => { if (next != null) loadRecords(next) }
   $('filter').onchange = $('sessionOnly').onchange = $('day').onchange = () => loadRecords(0)
   $('applyFilter').onclick = () => loadRecords(0)
   $('day').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); loadRecords(0) } })
@@ -5379,7 +5625,10 @@
   }
   $('checkUpdate').onclick = () => checkPluginUpdate()
   $('updateLater').onclick = () => $('updateDialog').close()
-  $('jumpPolicyGlobal').onclick = () => openGlobalSettingsView('policy')
+  $('closeBaselineDialog').onclick = () => $('baselineDialog').close()
+  $('closeTestCaseDialog').onclick = () => $('testCaseDialog').close()
+  $('openBaselineDetail').onclick = () => openBaselineDetailModal()
+  $('jumpPolicyGlobal').onclick = (e) => { e.preventDefault(); e.stopPropagation(); openGlobalSettingsView('policy') }
   $('settings').addEventListener('click', e => {
     const sum = e.target.closest('summary')
     if (!sum) return
