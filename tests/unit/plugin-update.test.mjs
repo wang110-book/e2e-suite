@@ -23,7 +23,7 @@ function makeFetch({ tags, manifests, files }) {
     if (/\/tags\?/.test(url)) return ok(JSON.stringify(tags))
     const m = String(url).match(/raw\.githubusercontent\.com\/[^/]+\/[^/]+\/([^/]+)\/update-manifest\.json$/)
     if (m && manifests[m[1]]) return ok(JSON.stringify(manifests[m[1]]))
-    const f = String(url).match(/raw\.githubusercontent\.com\/[^/]+\/[^/]+\/([^/]+)\/(.+)$/)
+    const f = String(url).match(/raw\.githubusercontent\.com\/[^/]+\/[^/]+\/([^/]+)\/(?:e2e-suite\/)?(.+)$/)
     if (f) {
       const key = f[1] + '/' + decodeURIComponent(f[2])
       if (files[key] !== undefined) return ok(files[key])
@@ -42,6 +42,8 @@ function write(root, rel, content) {
 test('更新清单：update-manifest.json 与当前插件文件一致', () => {
   const r = spawnSync(process.execPath, [path.join(REPO, 'tools/update-manifest.mjs'), '--check'], { encoding: 'utf8', windowsHide: true })
   assert.equal(r.status, 0, `清单校验失败：\n${r.stdout}\n${r.stderr}`)
+  const manifest = JSON.parse(fs.readFileSync(path.join(REPO, 'update-manifest.json'), 'utf8'))
+  assert.equal(manifest.root, 'e2e-suite', '清单应声明仓库内插件目录前缀，供 raw URL 拼接')
 })
 
 test('换行兼容：本地 CRLF 文本文件与 LF 清单哈希视为一致，不误报更新', async t => {
