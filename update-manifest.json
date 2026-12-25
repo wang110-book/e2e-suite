@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
   "root": "e2e-suite",
-  "version": "1.4.5",
-  "tag": "v1.4.5",
-  "generatedAt": "2026-12-25T01:49:56.911Z",
-  "notes": "- **开发版与正式版双升级通道（代码包独立、数据全平台共享）**：面板「检查更新」改为三步商业级向导（1 选择通道 → 2 检测更新并展示更新说明 → 3 更新与生效提示）；支持「正式版（GitHub tag 增量更新，sha256 校验与回滚）」与「开发版（本机仓库精准差异同步，只写差异托管文件）」。新增 `tools/install-dev.mjs` 一键安装独立开发轨道（ZCode 独立缓存目录 `e2e-suite-dev`、反重力独立目录 `e2e-suite-dev`），绝不覆盖正式版目录；项目基线、测试用例、项目设置与运行历史统一存放在共享的 `~/.e2e-suite` 目录，跨开发版/正式版、跨 ZCode / 反重力 / GPT 完全一致。\n- **修复 ZCode 官方安装目录被误判为源码仓库**：`detectPluginLayout` 结合 `.git` / 上级市场结构判断源码仓库，官方缓存目录（含多宿主清单目录）正确识别为 `zcode` 支持增量更新。\n- **明确的生效与重启说明**：更新完成后区分「立即刷新面板界面」（重新拉取最新 `project.html` 即时生效）与「重启宿主平台」（后端常驻进程与 hooks 需重启宿主加载，明确告知平台名称且不丢数据）。",
+  "version": "1.4.6",
+  "tag": "v1.4.6",
+  "generatedAt": "2026-12-25T02:10:41.963Z",
+  "notes": "### 修复\n- **开发版差异同步保护轨道身份（plugin.json name）**：开发版插件清单的 `name`（如 `e2e-suite-dev`）决定轨道独立身份（反重力硬性要求目录名 == 插件名 == config.json 键名）。此前开发版差异同步直接用仓库原版 `plugin.json` 覆盖，会把开发版插件名改回 `e2e-suite` 导致轨道混淆或反重力插件失效，且每次检查都误报 1 个文件待更新。现改为以源清单为基础合并保留本地 `name`：其余字段（版本、hooks 等）照常增量同步，仅 `name` 不同不再误报差异。",
   "files": {
     ".antigravity-plugin/plugin.json": {
-      "sha256": "aea1804a223768729c74c52d0d9915924c5de94dfcb71d404d315023177b387e",
+      "sha256": "f6055f26cc61dfcc84f396d0370f645a79517cbde4e41f8f1cd3dc494e65ee95",
       "size": 701
     },
     ".codex-plugin/mcp.json": {
@@ -15,7 +15,7 @@
       "size": 187
     },
     ".codex-plugin/plugin.json": {
-      "sha256": "6a99f4ad39a7da4c70fe4d99b42bf4c87b267527b205a7b7be86352f7a3fc13a",
+      "sha256": "d4e40150ba6650bc4ac67da571a3730472b7120fad86d358b91b29b91afb267e",
       "size": 1346
     },
     ".mcp.json": {
@@ -23,7 +23,7 @@
       "size": 324
     },
     ".zcode-plugin/plugin.json": {
-      "sha256": "32de1729271bdd548d721c00c35c2dfb76a7f2dc5967ce6a5c3d020f9a9ba2c5",
+      "sha256": "826b71e5a0582bc9b9e218eb788593cd5c8ac27900a89ac8ba7bfa45899c8dab",
       "size": 2366
     },
     "assets/project-tests.svg": {
@@ -319,8 +319,8 @@
       "size": 6350
     },
     "lib/plugin-update.mjs": {
-      "sha256": "7818c7beba18868ebd74ca37fcdbed741d74170beb039aa4a36528399a51f0a4",
-      "size": 24188
+      "sha256": "bb849cc397a995947f48363aed6a962034f50189a0264c0170d8984aeb8394c7",
+      "size": 25417
     },
     "lib/project-store.mjs": {
       "sha256": "31f38a440fb2861150c9aeac065610ab58f48c00d91a97aab8190686687ce5df",
@@ -387,15 +387,15 @@
       "size": 16471
     },
     "mcp/project.html": {
-      "sha256": "6545d801b1ff48ac97ffe89f4526cb7bc344635b3f1e9e8824f7ae0e33989ae8",
+      "sha256": "b21991488f04161aae51b1ea6f92e453d5de1b007851b094ab3b524a7a5b8fae",
       "size": 323780
     },
     "mcp/project.mjs": {
-      "sha256": "38c81feeedd90ceec1e1a2f61842645981c498ca73cbe164ec79766e48f9bd3a",
+      "sha256": "d1ca9e566078577874a8e2b64180f01afd0791577a1f38f6530e28a2febdb930",
       "size": 43030
     },
     "mcp/runtime.mjs": {
-      "sha256": "7e879a7c7d3e7cb7f807b4efb0f57bac99e3f9088447aad847777b2b12e20597",
+      "sha256": "9a8ebc1640350e85627f892dfb4697757dc4e13ee2c974dc611c854edbe971aa",
       "size": 21345
     },
     "mcp/server.mjs": {

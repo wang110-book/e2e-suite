@@ -17,7 +17,7 @@ import { detectHost } from '../lib/host-compat.mjs'
 import { pickFolder } from './folder-picker.mjs'
 import { recentChoices } from './antigravity-projects.mjs'
 
-export const SERVER = { name: 'e2e-suite', version: '1.4.5' }
+export const SERVER = { name: 'e2e-suite', version: '1.4.6' }
 export const CHATGPT_MIME_TYPE = 'text/html+skybridge'
 
 const EXTRA_TOOLS = [
