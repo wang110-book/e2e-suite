@@ -176,21 +176,25 @@
 
   /* Dialog */
   dialog {
-    width:min(460px,calc(100vw - 28px)); padding:22px 24px; border:1px solid var(--line-strong);
+    width:min(460px,calc(100vw - 28px)); padding:20px 24px; border:1px solid var(--line-strong);
     border-radius:var(--radius-lg); background:var(--paper); color:var(--ink); box-shadow:var(--shadow-lg)
   }
   dialog.dialog-wide { width:min(640px,calc(100vw - 32px)) }
   dialog[open] { display:flex; flex-direction:column; gap:14px }
   dialog h1 { font-size:16px; font-weight:600; letter-spacing:-.015em; line-height:1.35 }
   .dialog-head {
-    display:flex; align-items:flex-start; justify-content:space-between; gap:12px;
-    flex-wrap:nowrap; padding-bottom:12px; border-bottom:1px solid var(--line)
+    position:relative; display:block;
+    padding-block-end:12px; padding-inline-end:44px;
+    border-bottom:1px solid var(--line)
   }
-  .dialog-head h1 { margin:0; flex:1; min-width:0; overflow-wrap:anywhere }
+  .dialog-head h1 { margin:0; font-size:16px; font-weight:600; line-height:1.4; overflow-wrap:anywhere }
   .dialog-close {
-    flex:none; width:30px; height:30px; min-height:30px; padding:0;
-    border-radius:var(--radius-sm); border:1px solid transparent;
-    background:transparent; color:var(--muted); box-shadow:none
+    position:absolute; inset-block-start:-4px; inset-inline-end:-6px;
+    width:32px; height:32px; min-height:32px; padding:0;
+    display:inline-flex; align-items:center; justify-content:center;
+    border-radius:8px; border:1px solid transparent;
+    background:transparent; color:var(--muted); box-shadow:none; cursor:pointer;
+    transition:background .14s ease, color .14s ease, border-color .14s ease
   }
   .dialog-close:hover:enabled { background:var(--soft); color:var(--ink); border-color:var(--line) }
   .dialog-close svg { width:16px; height:16px; stroke-width:2 }
@@ -678,56 +682,110 @@
   .progress-track { height:6px; border-radius:999px; background:var(--soft); overflow:hidden; margin:8px 0 4px }
   .progress-fill { height:100%; background:var(--ok); border-radius:999px; transition:width .2s ease }
   .run-progress {
-    margin:10px 0 6px; padding:10px 12px; border-radius:var(--radius-sm);
-    background:var(--accent-bg); border:1px solid color-mix(in srgb,var(--accent) 28%,var(--line));
-    display:flex; flex-direction:column; gap:7px
+    margin:12px 0 8px; padding:12px 14px; border-radius:var(--radius);
+    background:var(--soft); border:1px solid var(--line-strong);
+    display:flex; flex-direction:column; gap:8px
   }
-  .run-progress-head { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; font-size:12px }
-  .run-progress-label { display:inline-flex; align-items:center; gap:7px; font-weight:560; color:var(--ink) }
-  .run-progress-dot {
-    width:7px; height:7px; flex:none; border-radius:50%; background:var(--accent);
-    animation:pulseDot 1.2s ease-in-out infinite
+  .run-progress-head {
+    display:flex; align-items:center; justify-content:space-between;
+    gap:10px; flex-wrap:wrap; min-height:26px
   }
-  .run-progress-meta { color:var(--muted); font-variant-numeric:tabular-nums; white-space:nowrap }
-  @keyframes pulseDot { 0%,100% { opacity:1; transform:scale(1) } 50% { opacity:.35; transform:scale(.78) } }
-  @media (prefers-reduced-motion: reduce) { .run-progress-dot { animation:none } }
-  progress.run-bar {
-    appearance:none; border:0 solid; overflow:clip; display:block; width:100%; height:6px;
-    container-type:inline-size;
-    --progress-bar-radius:1e5px;
-    --progress-bar-indeterminate-size:32%;
-    --progress-bar-indeterminate-animation-duration:1.4s;
-    border-radius:var(--progress-bar-radius);
-    background:color-mix(in srgb,var(--accent) 18%,var(--soft));
-    box-shadow:inset 0 1px 2px rgb(0 0 0 / .08)
+  .run-progress-label {
+    display:inline-flex; align-items:center; gap:8px;
+    font-size:13px; font-weight:600; color:var(--ink); min-width:0
+  }
+  .run-spinner {
+    width:14px; height:14px; flex:none; color:var(--accent);
+    animation:spin .85s linear infinite
+  }
+  .run-progress-pct {
+    font-size:11px; font-weight:600; font-variant-numeric:tabular-nums;
+    padding:1px 6px; border-radius:999px; line-height:1.45;
+    background:var(--paper); border:1px solid var(--line); color:var(--ink)
+  }
+  .run-progress-right {
+    display:inline-flex; align-items:center; gap:8px; flex:none; margin-left:auto
+  }
+  .run-progress-meta {
+    font-size:12px; color:var(--muted); font-variant-numeric:tabular-nums; white-space:nowrap
+  }
+  .run-stop-btn {
+    display:inline-flex; align-items:center; gap:5px;
+    height:26px; min-height:26px; padding:0 9px;
+    font-size:12px; font-weight:500; border-radius:6px;
+    border:1px solid var(--line-strong); background:var(--paper);
+    color:var(--ink); box-shadow:none; cursor:pointer;
+    transition:background .14s ease, border-color .14s ease, color .14s ease
+  }
+  .run-stop-btn svg { width:10px; height:10px; fill:var(--danger); stroke:none; flex:none }
+  .run-stop-btn:hover:enabled {
+    background:var(--danger-bg);
+    border-color:color-mix(in oklab,var(--danger) 45%,var(--line));
+    color:var(--danger)
+  }
+  .primer-progress {
+    position:relative; display:flex; align-items:stretch; gap:2px;
+    width:100%; height:8px; border-radius:999px; overflow:hidden;
+    background:color-mix(in oklab,var(--ink) 9%,transparent);
+    box-shadow:inset 0 1px 1px rgb(0 0 0 / .06)
+  }
+  .primer-seg {
+    height:100%; width:0%; position:relative; overflow:hidden;
+    transition:width .28s cubic-bezier(.22,1,.36,1)
+  }
+  .primer-seg[data-zero="1"] { display:none }
+  .primer-seg-pass { background:var(--ok) }
+  .primer-seg-fail { background:var(--danger) }
+  .primer-progress:not(.is-indeterminate) .primer-seg-pass::after {
+    content:""; position:absolute; inset:0;
+    background:linear-gradient(90deg,transparent,rgb(255 255 255 / .28),transparent);
+    animation:primerSheen 1.8s ease-in-out infinite
+  }
+  .primer-progress.is-indeterminate .primer-seg { display:none }
+  .primer-indet {
+    display:none; position:absolute; top:0; bottom:0; left:0;
+    border-radius:999px; background:var(--accent); will-change:left,right
+  }
+  .primer-progress.is-indeterminate .primer-indet { display:block }
+  .primer-indet-1 { animation:m3Indet1 2.1s cubic-bezier(.65,.815,.735,.395) infinite }
+  .primer-indet-2 { animation:m3Indet2 2.1s cubic-bezier(.165,.84,.44,1) 1.15s infinite }
+  @keyframes primerSheen {
+    0% { transform:translateX(-100%) }
+    100% { transform:translateX(100%) }
+  }
+  @keyframes m3Indet1 {
+    0% { left:-35%; right:100% }
+    60% { left:100%; right:-90% }
+    100% { left:100%; right:-90% }
+  }
+  @keyframes m3Indet2 {
+    0% { left:-200%; right:100% }
+    60% { left:107%; right:-8% }
+    100% { left:107%; right:-8% }
   }
   @media (prefers-reduced-motion: reduce) {
-    progress.run-bar { --progress-bar-indeterminate-animation-duration:10s }
+    .run-spinner { animation:none }
+    .primer-progress:not(.is-indeterminate) .primer-seg-pass::after { animation:none; display:none }
+    .primer-indet-1 { animation:none; left:0; right:70%; opacity:.72 }
+    .primer-indet-2 { animation:none; display:none }
   }
-  progress.run-bar:dir(rtl) {
-    --progress-bar-indeterminate-animation:progress-bar-indeterminate var(--progress-bar-indeterminate-animation-duration) infinite linear reverse
+  .run-progress-foot {
+    display:flex; align-items:center; justify-content:space-between;
+    gap:10px; flex-wrap:wrap; font-size:12px; color:var(--muted);
+    font-variant-numeric:tabular-nums
   }
-  progress.run-bar:indeterminate {
-    --progress-bar-animation:var(
-      --progress-bar-indeterminate-animation,
-      progress-bar-indeterminate var(--progress-bar-indeterminate-animation-duration) infinite linear
-    )
+  .run-progress-stats { display:inline-flex; align-items:center; gap:10px; flex-wrap:wrap }
+  .stat-dot {
+    width:6px; height:6px; border-radius:50%; display:inline-block;
+    margin-right:4px; vertical-align:1px
   }
-  progress.run-bar::-webkit-progress-bar { background:transparent }
-  progress.run-bar::-webkit-progress-value {
-    background:var(--accent); border-radius:var(--progress-bar-radius);
-    transition:inline-size .3s;
-    animation:var(--progress-bar-animation, revert-rule)
-  }
-  progress.run-bar::-moz-progress-bar {
-    background:var(--accent); border-radius:var(--progress-bar-radius);
-    transition:inline-size .3s;
-    animation:var(--progress-bar-animation, revert-rule)
-  }
-  @keyframes progress-bar-indeterminate {
-    from, to { inline-size:var(--progress-bar-indeterminate-size); margin-right:auto }
-    from { translate:-100% }
-    to { translate:100cqi }
+  .stat-ok { color:var(--ok); font-weight:500 }
+  .stat-ok .stat-dot { background:var(--ok) }
+  .stat-fail { color:var(--danger); font-weight:500 }
+  .stat-fail .stat-dot { background:var(--danger) }
+  .run-progress-file {
+    font-family:var(--mono); font-size:11px; color:var(--muted);
+    overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:48%
   }
   .check-item { padding:10px 0; border-bottom:1px solid var(--line); display:flex; flex-direction:column; gap:4px }
   .check-item:last-child { border-bottom:0 }
@@ -920,11 +978,26 @@
           <p class="muted" id="details"></p>
           <div id="runProgress" class="run-progress" hidden>
             <div class="run-progress-head">
-              <span class="run-progress-label"><span class="run-progress-dot" aria-hidden="true"></span><span id="runProgressLabel">正在运行测试</span></span>
-              <span class="inline" style="gap:8px"><span id="runProgressMeta" class="run-progress-meta"></span><button type="button" id="cancelRun" class="danger-btn sm" hidden>停止运行</button></span>
+              <span class="run-progress-label">
+                <svg class="run-spinner" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="6" stroke="currentColor" stroke-opacity=".22" stroke-width="2"/><path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+                <span id="runProgressLabel">正在运行测试</span>
+                <span id="runProgressPct" class="run-progress-pct" hidden></span>
+              </span>
+              <span class="run-progress-right">
+                <span id="runProgressMeta" class="run-progress-meta"></span>
+                <button type="button" id="cancelRun" class="run-stop-btn" hidden><svg viewBox="0 0 12 12" aria-hidden="true"><rect x="2" y="2" width="8" height="8" rx="1.5"/></svg><span id="cancelRunLabel">停止</span></button>
+              </span>
             </div>
-            <progress id="runProgressBar" class="run-bar" aria-labelledby="runProgressLabel"></progress>
-            <small id="runProgressSub" class="muted" hidden></small>
+            <div id="runProgressBar" class="primer-progress is-indeterminate" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-labelledby="runProgressLabel">
+              <span id="runProgPass" class="primer-seg primer-seg-pass" data-zero="1"></span>
+              <span id="runProgFail" class="primer-seg primer-seg-fail" data-zero="1"></span>
+              <span class="primer-indet primer-indet-1" aria-hidden="true"></span>
+              <span class="primer-indet primer-indet-2" aria-hidden="true"></span>
+            </div>
+            <div id="runProgressFoot" class="run-progress-foot">
+              <span id="runProgressStats" class="run-progress-stats">正在启动测试运行器并收集用例事件…</span>
+              <span id="runProgressFile" class="run-progress-file" hidden></span>
+            </div>
           </div>
           <p id="pending" role="status"></p>
           <button type="button" id="resume" hidden>在后台重新运行</button>
@@ -984,10 +1057,18 @@
           <p id="protection"></p>
           <div id="baselineProgress" class="run-progress" hidden>
             <div class="run-progress-head">
-              <span class="run-progress-label"><span class="run-progress-dot" aria-hidden="true"></span><span id="baselineProgressLabel">正在建立保护基线</span></span>
+              <span class="run-progress-label">
+                <svg class="run-spinner" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="6" stroke="currentColor" stroke-opacity=".22" stroke-width="2"/><path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+                <span id="baselineProgressLabel">正在建立保护基线</span>
+              </span>
               <span id="baselineProgressMeta" class="run-progress-meta"></span>
             </div>
-            <progress id="baselineProgressBar" class="run-bar" aria-labelledby="baselineProgressLabel"></progress>
+            <div id="baselineProgressBar" class="primer-progress is-indeterminate" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-labelledby="baselineProgressLabel">
+              <span id="baseProgPass" class="primer-seg primer-seg-pass" data-zero="1"></span>
+              <span id="baseProgFail" class="primer-seg primer-seg-fail" data-zero="1"></span>
+              <span class="primer-indet primer-indet-1" aria-hidden="true"></span>
+              <span class="primer-indet primer-indet-2" aria-hidden="true"></span>
+            </div>
           </div>
           <div id="prepareOptions">
             <p class="muted">开启自动建立基线时，编辑或打开面板会自动在后台基于干净 HEAD 建立基线；也可在此手动立即建立（支持含未提交改动的项目）。</p>
@@ -1265,12 +1346,42 @@
     }
     return null
   }
+  function applyPrimerBar(barEl, passEl, failEl, lp) {
+    if (!barEl) return
+    if (lp && lp.completed > 0 && lp.total > 0) {
+      barEl.classList.remove('is-indeterminate')
+      barEl.setAttribute('aria-valuenow', String(lp.percent))
+      let passPct = lp.passed > 0 ? Math.max(0.8, Math.min(100, (lp.passed / lp.total) * 100)) : 0
+      let failPct = lp.failed > 0 ? Math.max(0.8, Math.min(100 - passPct, (lp.failed / lp.total) * 100)) : 0
+      if (passPct + failPct > 100) passPct = Math.max(0, 100 - failPct)
+      if (passEl) {
+        passEl.style.width = passPct.toFixed(2) + '%'
+        passEl.dataset.zero = lp.passed > 0 ? '0' : '1'
+      }
+      if (failEl) {
+        failEl.style.width = failPct.toFixed(2) + '%'
+        failEl.dataset.zero = lp.failed > 0 ? '0' : '1'
+      }
+    } else {
+      barEl.classList.add('is-indeterminate')
+      barEl.removeAttribute('aria-valuenow')
+      if (passEl) { passEl.style.width = '0%'; passEl.dataset.zero = '1' }
+      if (failEl) { failEl.style.width = '0%'; failEl.dataset.zero = '1' }
+    }
+  }
+  function renderProgressStatItem(cls, text) {
+    const wrap = el('span'); wrap.className = cls
+    const dot = el('span'); dot.className = 'stat-dot'; dot.setAttribute('aria-hidden', 'true')
+    wrap.append(dot, document.createTextNode(text))
+    return wrap
+  }
   function renderRunProgressTick() {
     const run = !$('console').hidden ? resolveActiveRun() : null
     if (!run) {
       if (runProgressTimer) { clearInterval(runProgressTimer); runProgressTimer = null }
       if ($('runProgress')) $('runProgress').hidden = true
-      if ($('runProgressSub')) $('runProgressSub').hidden = true
+      if ($('runProgressPct')) $('runProgressPct').hidden = true
+      if ($('runProgressFile')) $('runProgressFile').hidden = true
       if ($('cancelRun')) $('cancelRun').hidden = true
       if ($('baselineProgress')) $('baselineProgress').hidden = true
       if ($('taskProgress')) $('taskProgress').hidden = true
@@ -1278,29 +1389,39 @@
       return false
     }
     const lp = liveProgressData && liveProgressData.active ? liveProgressData : null
-    const bar = $('runProgressBar')
-    const sub = $('runProgressSub')
     const elapsed = formatElapsed(Date.now() - run.startedAt)
-    let meta = elapsed + (run.budgetMs ? ' · 上限 ' + Math.round(run.budgetMs / 1000) + ' 秒' : '')
+    const meta = elapsed + (run.budgetMs ? ' · 上限 ' + Math.round(run.budgetMs / 1000) + ' 秒' : '')
+    applyPrimerBar($('runProgressBar'), $('runProgPass'), $('runProgFail'), lp)
+    const pctEl = $('runProgressPct')
+    const statsEl = $('runProgressStats')
+    const fileEl = $('runProgressFile')
     if (lp && lp.completed > 0 && lp.total > 0) {
-      bar.max = 100
-      bar.value = lp.percent
-      meta = `${lp.percent}% · ${elapsed}`
-      if (sub) {
-        sub.textContent = `已完成 ${lp.completed} / ${lp.total}（通过 ${lp.passed}${lp.failed ? ' · 失败 ' + lp.failed : ''}）` + (lp.currentFile ? ' · ' + lp.currentFile : '')
-        sub.hidden = false
+      if (pctEl) { pctEl.textContent = lp.percent + '%'; pctEl.hidden = false }
+      if (statsEl) {
+        const nodes = [el('span', `已完成 ${lp.completed} / ${lp.total}`), renderProgressStatItem('stat-ok', `通过 ${lp.passed}`)]
+        if (lp.failed > 0) nodes.push(renderProgressStatItem('stat-fail', `失败 ${lp.failed}`))
+        statsEl.replaceChildren(...nodes)
       }
     } else if (lp && lp.completed > 0) {
-      bar.removeAttribute('value')
-      if (sub) {
-        sub.textContent = `已完成 ${lp.completed} 项（通过 ${lp.passed}${lp.failed ? ' · 失败 ' + lp.failed : ''}）` + (lp.currentFile ? ' · ' + lp.currentFile : '')
-        sub.hidden = false
+      if (pctEl) pctEl.hidden = true
+      if (statsEl) {
+        const nodes = [el('span', `已完成 ${lp.completed} 项`), renderProgressStatItem('stat-ok', `通过 ${lp.passed}`)]
+        if (lp.failed > 0) nodes.push(renderProgressStatItem('stat-fail', `失败 ${lp.failed}`))
+        statsEl.replaceChildren(...nodes)
       }
     } else {
-      bar.removeAttribute('value')
-      if (sub) {
-        sub.textContent = '正在准备测试进程…'
-        sub.hidden = false
+      if (pctEl) pctEl.hidden = true
+      if (statsEl) statsEl.textContent = '正在启动测试运行器并收集用例事件…'
+    }
+    if (fileEl) {
+      if (lp?.currentFile) {
+        fileEl.textContent = lp.currentFile
+        fileEl.title = lp.currentFile
+        fileEl.hidden = false
+      } else {
+        fileEl.textContent = ''
+        fileEl.removeAttribute('title')
+        fileEl.hidden = true
       }
     }
     $('runProgress').hidden = false
@@ -1318,6 +1439,7 @@
       if (showBaseline) {
         $('baselineProgressLabel').textContent = run.kind === 'baseline' ? run.label : '正在后台建立自动保护基线'
         $('baselineProgressMeta').textContent = meta
+        applyPrimerBar($('baselineProgressBar'), $('baseProgPass'), $('baseProgFail'), lp)
       }
     }
     const showTask = run.kind === 'task'
@@ -1359,7 +1481,10 @@
     const cancelBtn = $('cancelRun')
     if (cancelBtn) {
       cancelBtn.hidden = !running
-      if (!running) { cancelBtn.disabled = false; cancelBtn.textContent = '停止运行' }
+      if (!running) {
+        cancelBtn.disabled = false
+        if ($('cancelRunLabel')) $('cancelRunLabel').textContent = '停止'
+      }
     }
   }
   function syncRunProgress() {
@@ -5908,15 +6033,16 @@
   }
   if ($('cancelRun')) $('cancelRun').onclick = async () => {
     const btn = $('cancelRun')
+    const lbl = $('cancelRunLabel')
     btn.disabled = true
-    btn.textContent = '正在停止…'
+    if (lbl) lbl.textContent = '正在停止…'
     try {
       const res = await bound('modules_manage', { action: 'cancel_run' })
       notify(res?.message || (res?.cancelled ? '已发送停止指令' : '当前没有正在运行的测试'))
     } catch (e) {
       notify('停止失败：' + e.message, true)
       btn.disabled = false
-      btn.textContent = '停止运行'
+      if (lbl) lbl.textContent = '停止'
     }
   }
   $('resetGate').onclick = async () => {
