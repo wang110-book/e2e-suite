@@ -124,7 +124,7 @@ test('商业级统一服务端入口：客户端只传 channel，服务端自动
   )
   // dev 通道不传任何路径参数，服务端后台自动解析
   const devPlan = await SVC.preparePluginUpdate({ channel: 'dev' })
-  assert.ok(devPlan.ok || devPlan.status === 'not-installed')
+  assert.ok(devPlan.ok || devPlan.status === 'not-installed' || devPlan.status === 'source-self')
   if (devPlan.ok) assert.equal(devPlan.mode, 'diff-sync')
   // stable 通道服务端自动选增量更新
   const stPlan = await SVC.preparePluginUpdate({ channel: 'stable' })

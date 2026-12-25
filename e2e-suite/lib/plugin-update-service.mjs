@@ -70,7 +70,8 @@ export async function preparePluginUpdate({ channel = 'stable', pluginRoot, fetc
       }
     }
   }
-  const effectiveRoot = pluginRoot || path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^/(?:[A-Za-z]:)/, m => m.slice(1))), "..")
+  const { fileURLToPath } = await import('node:url')
+  const effectiveRoot = pluginRoot || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
   if (ch === 'dev') {
     const relA = path.resolve(effectiveRoot).toLowerCase(), relB = path.resolve(devSourceDir).toLowerCase()
     if (relA === relB) {
