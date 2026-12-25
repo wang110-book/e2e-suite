@@ -1,3 +1,4 @@
+import { readChannelMarker, CHANNEL_MARKER } from './plugin-channel.mjs'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -32,11 +33,20 @@ function readJson(file, fallback = null) {
 
 export function detectPluginLayout(pluginRoot) {
   const has = rel => fs.existsSync(path.join(pluginRoot, rel))
-  // 源码仓库的 e2e-suite/ 同时包含 .antigravity-plugin（安装后该目录会被映射成根 plugin.json）
-  if (has('.antigravity-plugin/plugin.json')) return 'source'
+  // 只有「源码仓库工作区」才是 source：.git 位于本目录或上级仓库根（且上级有 marketplace 清单）。
+  // 注意：ZCode 官方安装缓存目录也会同时包含 .zcode-plugin/.antigravity-plugin 目录，不能仅因有 .antigravity-plugin 就判为 source。
+  const hasGitHere = has('.git')
+  const hasGitAbove = fs.existsSync(path.join(pluginRoot, '..', '.git'))
+  const hasMarketAbove = fs.existsSync(path.join(pluginRoot, '..', '.claude-plugin', 'marketplace.json'))
+  if (has('.antigravity-plugin/plugin.json') && (hasGitHere || hasGitAbove || hasMarketAbove)) return 'source'
   if (has('.zcode-plugin/plugin.json')) return 'zcode'
   if (has('.codex-plugin/plugin.json')) return 'codex'
   if (has('plugin.json')) return 'antigravity'
+  // 回退读取已安装清单记录的布局
+  try {
+    const saved = JSON.parse(fs.readFileSync(path.join(pluginRoot, INSTALLED_MANIFEST), 'utf8'))
+    if (['zcode', 'antigravity', 'codex'].includes(saved?.layout)) return saved.layout
+  } catch {}
   return 'unknown'
 }
 
@@ -304,5 +314,154 @@ export async function applyPluginUpdate({ pluginRoot = DEFAULT_PLUGIN_ROOT, tag,
     }
   } finally {
     applying = false
+  }
+}
+
+// 开发版通道：从本机仓库源码目录同步托管文件（只同步托管代码与官方技能，不触碰数据目录、用户自定义文件和 channel 标记）
+const DEV_EXCLUDE_DIRS = new Set(['node_modules', '.git'])
+function collectDevFiles(devSourceDir) {
+  const files = {}
+  function walk(dir, base) {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (DEV_EXCLUDE_DIRS.has(e.name)) continue
+      const full = path.join(dir, e.name)
+      if (e.isDirectory()) walk(full, base)
+      else if (e.isFile()) {
+        const rel = path.relative(base, full).replaceAll('\\', '/')
+        if (rel === CHANNEL_MARKER || rel === INSTALLED_MANIFEST) continue
+        const buf = normalizedContent(fs.readFileSync(full), rel)
+        files[rel] = { sha256: sha256(buf), size: buf.length }
+      }
+    }
+  }
+  // 源目录若是仓库根（含 e2e-suite/ 子目录），取 e2e-suite/ 作为插件源根
+  const srcRoot = fs.existsSync(path.join(devSourceDir, 'e2e-suite', 'mcp', 'project.html'))
+    ? path.join(devSourceDir, 'e2e-suite') : devSourceDir
+  // 只收集托管目录与托管清单文件（不收集用户自定义插件配置目录下非官方文件，但收集 skills/ 顶层入口与 catalog/skills 官方目录）
+  walk(srcRoot, srcRoot)
+  const allowedTop = new Set(['lib', 'mcp', 'hooks', 'assets', 'skills', 'catalog', '.zcode-plugin', '.antigravity-plugin', '.codex-plugin'])
+  const filtered = {}
+  for (const [rel, meta] of Object.entries(files)) {
+    const top = rel.split('/')[0]
+    if (allowedTop.has(top)) filtered[rel] = meta
+    else if (['hooks.json', '.mcp.json', 'mcp_config.json'].includes(rel)) filtered[rel] = meta
+  }
+  return { srcRoot, files: Object.fromEntries(Object.entries(filtered).sort(([a], [b]) => a.localeCompare(b))) }
+}
+
+function planDevUpdate(pluginRoot, layout, srcRoot, files) {
+  // 把源文件按当前宿主布局映射到目标路径（复用 mapTarget，源本身若已是 zcode 布局直接按 layout 过滤）
+  const sourceTargets = []
+  for (const [source, meta] of Object.entries(files)) {
+    const target = mapTarget(layout, source)
+    if (target) sourceTargets.push({ source, target, meta })
+  }
+  const targetSet = new Set(sourceTargets.map(x => x.target))
+  const added = [], updated = [], deleted = []
+  for (const { source, target, meta } of sourceTargets) {
+    const abs = safeJoin(pluginRoot, target)
+    if (!fs.existsSync(abs)) added.push({ path: target, source, sha256: meta.sha256, size: meta.size })
+    else {
+      const buf = normalizedContent(fs.readFileSync(abs), target)
+      if (sha256(buf) !== meta.sha256 || buf.length !== meta.size) updated.push({ path: target, source, sha256: meta.sha256, size: meta.size })
+    }
+  }
+  const old = readInstalledManifest(pluginRoot)
+  if (old && old.files) {
+    for (const oldPath of Object.keys(old.files)) {
+      const rel = safeRel(oldPath)
+      if (!rel || targetSet.has(rel)) continue
+      const abs = safeJoin(pluginRoot, rel)
+      if (!fs.existsSync(abs)) continue
+      // 只删除上次托管清单中记录过的文件；用户后来自己放进去的文件（不在旧清单里）绝不删
+      deleted.push({ path: rel })
+    }
+  }
+  return { added, updated, deleted, sourceTargets }
+}
+
+export async function checkChannelUpdate({ pluginRoot = DEFAULT_PLUGIN_ROOT, channel, devSourceDir, fetchImpl = globalThis.fetch, repo = DEFAULT_REPO } = {}) {
+  const resolvedChannel = channel || readChannelMarker(pluginRoot).channel || 'stable'
+  if (resolvedChannel === 'dev') {
+    const source = devSourceDir || readChannelMarker(pluginRoot).devSourceDir || null
+    const currentVersion = readInstalledVersion(pluginRoot)
+    if (!source || !fs.existsSync(source)) return { ok: false, reason: 'dev-source-missing', channel: 'dev', currentVersion }
+    const layout = detectPluginLayout(pluginRoot)
+    if (layout === 'source' || layout === 'unknown') return { ok: true, updatable: false, reason: 'source-repo', channel: 'dev', layout, currentVersion, hasUpdate: false }
+    const { srcRoot, files } = collectDevFiles(source)
+    const diff = planDevUpdate(pluginRoot, layout, srcRoot, files)
+    const hasUpdate = diff.added.length + diff.updated.length + diff.deleted.length > 0
+    let headCommit = ''
+    try { headCommit = crypto.createHash('sha256').update(JSON.stringify(files)).digest('hex').slice(0, 12) } catch {}
+    return {
+      ok: true, updatable: true, channel: 'dev', layout, currentVersion,
+      latestVersion: currentVersion, latestTag: 'dev-' + headCommit, buildHash: headCommit,
+      hasUpdate, notes: `本机开发版同步（源码：${srcRoot}）`,
+      diff: { added: diff.added, updated: diff.updated, deleted: diff.deleted, keptLocal: [] },
+    }
+  }
+  const res = await checkForPluginUpdate({ pluginRoot, fetchImpl, repo })
+  return { ...res, channel: 'stable' }
+}
+
+export async function applyChannelUpdate({ pluginRoot = DEFAULT_PLUGIN_ROOT, channel, devSourceDir, tag, fetchImpl = globalThis.fetch, repo = DEFAULT_REPO } = {}) {
+  const marker = readChannelMarker(pluginRoot)
+  const resolvedChannel = channel || marker.channel || 'stable'
+  if (resolvedChannel === 'stable') {
+    const res = await applyPluginUpdate({ pluginRoot, tag, fetchImpl, repo })
+    return { ...res, channel: 'stable' }
+  }
+  const layout = detectPluginLayout(pluginRoot)
+  const currentVersion = readInstalledVersion(pluginRoot, layout)
+  const source = devSourceDir || marker.devSourceDir
+  if (!source || !fs.existsSync(source)) return { ok: false, reason: 'dev-source-missing', channel: 'dev', currentVersion }
+  const { srcRoot, files } = collectDevFiles(source)
+  const diff = planDevUpdate(pluginRoot, layout, srcRoot, files)
+  if (!diff.added.length && !diff.updated.length && !diff.deleted.length) {
+    return { ok: true, applied: false, reason: 'up-to-date', channel: 'dev', layout, currentVersion, added: 0, updated: 0, deleted: 0, restartRequired: false }
+  }
+  // 备份被覆盖/删除的文件用于失败回滚；写前计算文件哈希以便后续增量检查准确
+  const backupDir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-dev-update-'))
+  const existed = new Set(), created = []
+  const backup = rel => {
+    const abs = safeJoin(pluginRoot, rel)
+    if (!fs.existsSync(abs)) return
+    existed.add(rel)
+    const dst = path.join(backupDir, ...rel.split('/'))
+    fs.mkdirSync(path.dirname(dst), { recursive: true })
+    fs.copyFileSync(abs, dst)
+  }
+  for (const item of [...diff.updated, ...diff.deleted]) backup(item.path)
+  try {
+    for (const item of [...diff.added, ...diff.updated]) {
+      const { target } = diff.sourceTargets.find(x => x.target === item.path)
+      const sourceFile = safeJoin(srcRoot, item.source)
+      const data = normalizedContent(fs.readFileSync(sourceFile), target)
+      if (sha256(data) !== item.sha256) throw Error('checksum-mismatch: ' + target)
+      if (!existed.has(item.path)) created.push(item.path)
+      atomicWrite(safeJoin(pluginRoot, item.path), data)
+    }
+    for (const item of diff.deleted) {
+      const abs = safeJoin(pluginRoot, item.path)
+      if (fs.existsSync(abs)) fs.unlinkSync(abs)
+    }
+    // 记录本次托管文件清单（只含本次同步的托管文件；旧托管文件中已删除的不再记录）
+    const mappedFiles = {}
+    for (const { source: s, target, meta } of diff.sourceTargets) mappedFiles[target] = { source: s, sha256: meta.sha256, size: meta.size }
+    const buildHash = crypto.createHash('sha256').update(JSON.stringify(mappedFiles)).digest('hex').slice(0, 12)
+    atomicWrite(path.join(pluginRoot, INSTALLED_MANIFEST), JSON.stringify({
+      schemaVersion: 1, version: currentVersion, tag: 'dev-' + buildHash, channel: 'dev', layout, updatedAt: new Date().toISOString(), files: mappedFiles,
+    }, null, 2) + '\n')
+    // 同步更新插件清单中声明的 build/version 标记文件（不改版本号，仅保留版本）
+    fs.rmSync(backupDir, { recursive: true, force: true })
+    return { ok: true, applied: true, channel: 'dev', layout, version: currentVersion, buildHash, added: diff.added.length, updated: diff.updated.length, deleted: diff.deleted.length, restartRequired: true }
+  } catch (e) {
+    for (const rel of existed) {
+      const src = path.join(backupDir, ...rel.split('/'))
+      try { atomicWrite(safeJoin(pluginRoot, rel), fs.readFileSync(src)) } catch {}
+    }
+    for (const rel of created) if (!existed.has(rel)) { try { fs.rmSync(safeJoin(pluginRoot, rel), { force: true }) } catch {} }
+    fs.rmSync(backupDir, { recursive: true, force: true })
+    return { ok: false, reason: 'apply-failed', error: String(e.message || e), rolledBack: true, channel: 'dev', currentVersion }
   }
 }

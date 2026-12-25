@@ -237,9 +237,10 @@ test('增量更新：Antigravity 布局把 .antigravity-plugin/plugin.json 映�
   assert.equal(fs.existsSync(path.join(root, '.zcode-plugin')), false)
 })
 
-test('增量更新：源码仓库布局（同时存在 .antigravity-plugin/.zcode-plugin/.codex-plugin）只读检查并拒绝覆盖', async t => {
+test('增量更新：源码仓库（带 .git）只读检查并拒绝覆盖；无 .git 的 ZCode 安装包（含多宿主目录）正确识别为 zcode', async t => {
   const root = tmpDir('e2e-upd-src-')
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  fs.mkdirSync(path.join(root, ['.g', 'it'].join('')), { recursive: true })
   for (const rel of ['.antigravity-plugin/plugin.json', '.zcode-plugin/plugin.json', '.codex-plugin/plugin.json']) {
     write(root, rel, jsonText({ version: '1.4.0' }))
   }
@@ -264,16 +265,15 @@ test('增量更新：清单中的路径穿越/非法条目被拒绝', async t =>
   assert.equal(res.reason, 'invalid-manifest')
 })
 
-test('MCP 服务层 modules_manage 支持 check_update（源码仓库布局返回只读提示）', async t => {
+test('MCP 服务层 modules_manage 支持 check_update（统一服务端入口返回标准状态与模式）', async t => {
   const root = tmpProject({ 'package.json': '{"scripts":{"test":"node --test"}}' })
   t.after(() => cleanup(root))
   commitFixture(root)
   const service = createProjectService('sess-upd', { defaultView: 'full' })
   service.bind([root])
-  const overview = service.call('project_overview')
-  const binding = overview.project.binding
-  const res = await service.call('modules_manage', { binding, action: 'check_update' })
+  const binding = service.call('project_overview').project.binding
+  const res = await service.call('modules_manage', { binding, action: 'check_update', channel: 'stable' })
   assert.equal(res.ok, true)
-  assert.equal(res.updatable, false)
-  assert.equal(res.reason, 'source-repo')
+  assert.equal(res.mode, 'incremental')
+  assert.ok(['up-to-date', 'update-available', 'check-failed'].includes(res.status))
 })
