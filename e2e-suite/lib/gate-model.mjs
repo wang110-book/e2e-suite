@@ -29,8 +29,8 @@ const DEFAULTS = {
   dataScope: 'summary-only',
   allowSkillContent: false,
   maxCallsPerDay: 20,
-  timeoutMs: 15000,
-  maxOutputTokens: 1024,
+  timeoutMs: 25000,
+  maxOutputTokens: 2048,
   maxInputChars: 24000,
   reasoningEffort: '',
   autoTriggers: { ...DEFAULT_AUTO_TRIGGERS },
@@ -152,7 +152,7 @@ function validatePatch(patch) {
   }
   intField('maxCallsPerDay', 0, 500)
   intField('timeoutMs', 1000, 60000)
-  intField('maxOutputTokens', 64, 4096)
+  intField('maxOutputTokens', 64, 8192)
   intField('maxInputChars', 500, 128000)
   if (patch.reasoningEffort !== undefined) {
     if (!REASONING_EFFORTS.includes(patch.reasoningEffort)) throw Error('reasoningEffort 可选 low、medium、high，留空表示默认')
@@ -533,9 +533,10 @@ function buildRequest(cfg, apiKey, prompt, systemText) {
   const effortBudget = effort === 'low' ? 1024 : effort === 'medium' ? 2048 : 4096
   if (cfg.provider === 'openai-compatible') {
     if (apiKey) headers.authorization = 'Bearer ' + apiKey
+    const maxTokens = effort ? Math.min(8192, Math.max(cfg.maxOutputTokens, effortBudget + 512)) : cfg.maxOutputTokens
     const body = {
       model: cfg.model,
-      max_tokens: cfg.maxOutputTokens,
+      max_tokens: maxTokens,
       messages: [
         { role: 'system', content: systemText },
         { role: 'user', content: prompt },
@@ -599,7 +600,8 @@ async function sendModelRequest(root, cfg, apiKey, prompt, systemText, fetchImpl
   if (purpose === 'skill') parts.push('技能内容：'+String(inputs.skill || '').slice(0,14000))
   if (cfg.dataScope === 'diff-and-errors') {
     if (inputs.stat) parts.push('变更统计：'+String(inputs.stat).slice(0,2000))
-    if (inputs.tail) parts.push('错误尾部：'+redactDiagnostic(String(inputs.tail)).slice(-3000))
+    const rawTail = inputs.tail || inputs.attempts?.at(-1)?.tail
+    if (rawTail) parts.push('错误尾部：'+redactDiagnostic(String(rawTail)).slice(-3000))
     if (inputs.goals) parts.push('目标关键词匹配：'+JSON.stringify(inputs.goals))
   }
   const finish = reserveCall(root,cfg,purpose)
@@ -657,7 +659,18 @@ async function requestProvider(cfg, apiKey, prompt, systemText, fetchImpl = glob
   }
   let data = null
   try { data = JSON.parse(rawText) } catch { throw Error('模型响应不是合法 JSON') }
-  return { status: res.status, latencyMs, text: String(req.extract(data) || '').slice(0, 8000) }
+  const choice0 = data?.choices?.[0]
+  const finishReason = choice0?.finish_reason || data?.stop_reason || data?.candidates?.[0]?.finishReason || null
+  const reasoningText = choice0?.message?.reasoning_content || choice0?.message?.reasoning || ''
+  const reasoningTokens = data?.usage?.completion_tokens_details?.reasoning_tokens || 0
+  const text = String(req.extract(data) || '').slice(0, 8000)
+  return {
+    status: res.status,
+    latencyMs,
+    text,
+    finishReason,
+    reasoningExhausted: !text.trim() && finishReason === 'length' && Boolean(reasoningText || reasoningTokens > 0),
+  }
 }
 
 function buildPayload(root, cfg, { runId, defectId, prompt }) {
@@ -716,6 +729,18 @@ export async function invokeStructuredModel(root, { prompt, systemText, schemaSp
   try {
     const out = await sendModelRequest(root,effectiveCfg,activeKey,String(prompt || ''),systemText,fetchImpl,purpose,inputs)
     if (recordAsExtra) recordExtraSummaryCall(root)
+    if (out.reasoningExhausted) {
+      recordHealthOutcome(root, { ok: true, schemaOk: false, latencyMs: out.latencyMs })
+      return {
+        ok: false,
+        usedModel: true,
+        partial: null,
+        errors: ['思考链耗尽了 maxOutputTokens 预算，未输出正文，请调高最大输出 Token（建议 ≥ 2048）'],
+        rawText: '',
+        latencyMs: out.latencyMs,
+        reason: 'reasoning-token-exhausted',
+      }
+    }
     const parsed = parseTolerantJson(out.text, schemaSpec)
     recordHealthOutcome(root, { ok: true, schemaOk: parsed.ok, latencyMs: out.latencyMs })
     if (parsed.ok) {

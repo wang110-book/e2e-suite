@@ -232,3 +232,71 @@ test('MCP 层支持 reason 过滤运行记录与 qa_assist 复核建议/原因�
   const summary = await service.call('qa_assist', { binding, action: 'summarize_runs' })
   assert.ok(summary && (summary.summary || Array.isArray(summary.groups)), JSON.stringify(summary))
 })
+
+test('分析模型默认值、推理截断诊断与 suggestRunReview 上下文/提示词分流', async t => {
+  const root = tmpProject({
+    'package.json': '{"scripts":{"test":"node --test"}}',
+    'tests/a.test.mjs': "import test from 'node:test'; test('a', () => {})\n",
+  })
+  t.after(() => cleanup(root))
+  commitFixture(root)
+
+  const defaults = gateModelConfig(root)
+  assert.equal(defaults.maxOutputTokens, 2048)
+  assert.equal(defaults.timeoutMs, 25000)
+
+  configureGateModel(root, {
+    scope: 'project', enabled: true, provider: 'openai-compatible', authMode: 'api-key',
+    baseUrl: 'https://api.example.com/v1', model: 'm-reason', apiKey: 'sk-test-1234567890',
+    dataScope: 'diff-and-errors', reasoningEffort: 'medium',
+  })
+
+  const captured = []
+  const run = appendRun(root, 's1', {
+    decision: 'unevaluated',
+    reason: 'coverage-reduced',
+    testResult: 'unknown',
+    scope: 'full',
+    trigger: 'manual',
+    durationMs: 12000,
+    module: '.',
+    runner: 'node-test',
+    changedFiles: ['e2e-suite/lib/gate-model.mjs'],
+    protection: { total: 384, failing: [] },
+    messages: ['受保护用例缺失或跳过：repair-handoff.test.mjs'],
+    attempts: [{ stage: 'test', status: 1, timing: { elapsedMs: 11800 }, tail: 'AssertionError: boom-from-attempt-tail' }],
+  })
+
+  // 1. 推理链耗尽 max_tokens 时明确返回 reasoning-token-exhausted，同时验证请求体与上下文
+  const exhausted = await QA.suggestRunReview(root, run.id, {
+    fetchImpl: async (_url, init) => {
+      captured.push(JSON.parse(init.body))
+      return jsonResponse({
+        choices: [{ finish_reason: 'length', message: { content: '', reasoning_content: '思考中...' } }],
+        usage: { completion_tokens: 2048, completion_tokens_details: { reasoning_tokens: 2048 } },
+      })
+    },
+  })
+  assert.equal(exhausted.ok, false)
+  assert.equal(exhausted.reason, 'reasoning-token-exhausted')
+  assert.ok(captured[0].max_tokens >= 2560, 'reasoningEffort=medium 应抬高 openai-compatible max_tokens')
+  const sysMsg = captured[0].messages[0].content
+  const userMsg = captured[0].messages[1].content
+  assert.doesNotMatch(sysMsg, /false-block/, 'unevaluated 场景 systemText 不应提 false-block')
+  assert.match(userMsg, /手动运行/)
+  assert.match(userMsg, /repair-handoff\.test\.mjs/)
+  assert.match(userMsg, /e2e-suite\/lib\/gate-model\.mjs/)
+  assert.match(userMsg, /384/)
+  assert.match(userMsg, /status=1/)
+  assert.match(userMsg, /boom-from-attempt-tail/)
+
+  // 2. 空 reasoningEffort 不得下发 reasoning_effort 字段
+  configureGateModel(root, { reasoningEffort: '' })
+  await QA.suggestRunReview(root, run.id, {
+    fetchImpl: async (_url, init) => {
+      captured.push(JSON.parse(init.body))
+      return jsonResponse({ choices: [{ finish_reason: 'stop', message: { content: '{"verdict":"confirmed","note":"受保护用例缺失，验证未完成。"}' } }] })
+    },
+  })
+  assert.equal(captured.at(-1).reasoning_effort, undefined)
+})

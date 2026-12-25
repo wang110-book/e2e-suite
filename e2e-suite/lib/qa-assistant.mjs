@@ -815,6 +815,14 @@ export function reasonLabel(code) {
   return REASON_LABELS[code] || String(code || '其他原因').replaceAll('-', ' ')
 }
 
+const TRIGGER_LABELS = {
+  manual: '手动运行',
+  prepare: '建立保护基线',
+  stop: '自动收工检查',
+  background: '后台运行',
+  'auto-baseline': '自动建立基线',
+}
+
 // Human-verifiable prefill: model suggests a verdict for manual confirmation, never writes automatically.
 export async function suggestRunReview(root, runId, { fetchImpl, preferModel = true } = {}) {
   const run = runDetail(root, runId)
@@ -831,16 +839,29 @@ export async function suggestRunReview(root, runId, { fetchImpl, preferModel = t
   if (!preferModel || !gm.enabled || gm.autoTriggers?.failureDiagnosis === false) {
     return { ...deterministic, reason: gm.enabled ? 'disabled-trigger' : 'disabled' }
   }
+  const changedFiles = Array.isArray(run.changedFiles) ? run.changedFiles : []
+  const failing = Array.isArray(run.failing) ? run.failing : []
+  const tail = run.tail || run.attempts?.at(-1)?.tail || ''
   const contextLines = [
     `判定：${run.decision}，原因：${reasonLabel(run.reason)} (${run.reason || ''})，测试状态：${run.testResult}`,
-    `范围：${run.scope}，失败用例：${(run.failing || []).slice(0, 8).join('、') || '无'}`,
-    run.tail ? `错误尾部节选：\n${String(run.tail).slice(-1800)}` : '',
+    `触发方式：${TRIGGER_LABELS[run.trigger] || run.trigger || '未知'} (${run.trigger || ''})，范围：${run.scope}，耗时：${Number.isFinite(run.durationMs) ? Math.round(run.durationMs / 1000) + ' 秒' : '未知'}`,
+    `改动文件（${changedFiles.length} 个）：${changedFiles.length ? changedFiles.slice(0, 12).join('、') : '无待检改动'}`,
+    run.protection ? `保护基线：共 ${run.protection.total ?? '未知'} 项用例（基线已知失败 ${Array.isArray(run.protection.failing) ? run.protection.failing.length : 0} 项）` : '',
+    Array.isArray(run.messages) && run.messages.length ? `门禁说明：${run.messages.map(m => String(m).trim()).filter(Boolean).join('；').slice(0, 800)}` : '',
+    `失败用例（共 ${failing.length} 项）：${failing.slice(0, 8).join('、') || '无'}`,
+    Array.isArray(run.attempts) && run.attempts.length ? `执行步骤：${run.attempts.map(a => `${a.stage || 'test'}(status=${a.status ?? '?'}, elapsed=${Math.round((a.timing?.elapsedMs || 0) / 1000)}s${a.problem ? ', problem=' + a.problem : ''})`).join('；')}` : '',
+    tail ? `错误尾部节选：\n${redactDiagnostic(String(tail)).slice(-1800)}` : '',
     `可选结论：${run.decision === 'block' ? 'confirmed（确认真拦截） 或 false-block（误拦）' : run.testResult === 'passed' ? 'confirmed（确认结果正常）、missed（漏测） 或 false-green（假绿）' : 'confirmed（确认属实） 或 missed（漏测）'}`,
   ].filter(Boolean).join('\n')
+  const systemText = run.decision === 'block'
+    ? '你是测试门禁复核助手。当前运行被门禁拦截（block）。仅在证据明确支持环境/工具误判时建议 false-block；证据不足或为真实失败时建议 confirmed。绝不建议跳过真实失败。只输出一行严格 JSON。'
+    : run.testResult === 'passed'
+      ? '你是测试门禁复核助手。当前运行测试全绿通过。仅依据给定运行证据判断：未见漏测或假绿证据时建议 confirmed；不要凭空猜测漏测，不要提及误拦。只输出一行严格 JSON。'
+      : '你是测试门禁复核助手。当前运行属于未完成验证或基线/已知失败放行，并非拦截。请结合触发方式、门禁说明与退出码判断原判定是否属实（confirmed），仅在有明确漏测证据时建议 missed，不要提及误拦。只输出一行严格 JSON。'
   const res = await invokeStructuredModel(root, {
-    prompt: '请为这次门禁运行建议复核结论，只输出 JSON：{"verdict":"结论key","note":"50字以内的中文判断理由，给普通用户看"}\n\n' + contextLines,
+    prompt: '请为这次门禁运行建议复核结论，只输出一行 JSON：{"verdict":"结论key","note":"50字以内的中文判断理由，给普通用户看"}\n\n' + contextLines,
     purpose: 'review-suggestion',
-    systemText: '你是测试复核助手。仅在证据明确支持误拦时建议 false-block；证据不足或看起来是真失败时建议 confirmed。绝不建议跳过真实失败。只输出 JSON。',
+    systemText,
     schemaSpec: {
       fields: {
         verdict: { type: 'string', enum: ['confirmed', 'false-block', 'missed', 'false-green'], required: true },

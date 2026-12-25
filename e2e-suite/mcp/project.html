@@ -4436,9 +4436,9 @@
     const timeoutMs = el('input'); timeoutMs.type = 'number'; timeoutMs.min = '1000'; timeoutMs.max = '60000'
     timeoutMs.value = draft ? draft.timeoutMs : (layer.timeoutMs !== undefined ? String(layer.timeoutMs) : '')
     timeoutMs.placeholder = `${fallbackPrefix('timeoutMs')}：${inherited.timeoutMs ?? 15000}`
-    const maxOutputTokens = el('input'); maxOutputTokens.type = 'number'; maxOutputTokens.min = '64'; maxOutputTokens.max = '4096'
+    const maxOutputTokens = el('input'); maxOutputTokens.type = 'number'; maxOutputTokens.min = '64'; maxOutputTokens.max = '8192'
     maxOutputTokens.value = draft ? draft.maxOutputTokens : (layer.maxOutputTokens !== undefined ? String(layer.maxOutputTokens) : '')
-    maxOutputTokens.placeholder = `${fallbackPrefix('maxOutputTokens')}：${inherited.maxOutputTokens ?? 1024}`
+    maxOutputTokens.placeholder = `${fallbackPrefix('maxOutputTokens')}：${inherited.maxOutputTokens ?? 2048}`
     const maxInputChars = el('input'); maxInputChars.type = 'number'; maxInputChars.min = '500'; maxInputChars.max = '128000'
     maxInputChars.value = draft ? (draft.maxInputChars ?? '') : (layer.maxInputChars !== undefined ? String(layer.maxInputChars) : '')
     maxInputChars.placeholder = `${fallbackPrefix('maxInputChars')}：${inherited.maxInputChars ?? 24000} 字`
@@ -5195,7 +5195,14 @@
             const s = await bound('qa_assist', { action: 'suggest_review', runId: run.id })
             if (s.verdict && options.includes(s.verdict)) { verdict.value = s.verdict; verdict.dispatchEvent(new Event('change')) }
             if (s.note) { note.value = s.note; note.dispatchEvent(new Event('input')) }
-            notify(s.source === 'model' ? '已填入分析模型建议，请核对后点击提交' : '模型未给出建议，已按本地规则预填，可自行修改', s.source === 'model' ? 'ok' : undefined)
+            notify(
+            s.source === 'model'
+              ? '已填入分析模型建议，请核对后点击提交'
+              : s.reason === 'reasoning-token-exhausted'
+                ? '模型思考耗尽了最大输出 Token，已按本地规则预填（可在设置调高最大输出 Token）'
+                : '模型未给出建议，已按本地规则预填，可自行修改',
+            s.source === 'model' ? 'ok' : undefined,
+          )
           }).finally(() => { if (suggestBtn.isConnected) { suggestBtn.disabled = false; suggestBtn.textContent = '让分析模型建议结论' } })
         }
         box.append(verdict, note, noteRow, suggestBtn, submit)
