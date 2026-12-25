@@ -3,8 +3,8 @@
   "root": "e2e-suite",
   "version": "1.4.8",
   "tag": "v1.4.8",
-  "generatedAt": "2026-12-25T05:58:07.425Z",
-  "notes": "### 重要修复（门禁自建基线/跑测误报根因）\n- **嵌套 node --test 继承证据 reporter 与 NODE_TEST_CONTEXT 导致内部测试假失败（182 条失败根因）**：门禁证据探针 `node-evidence.cjs` 原先剥离孙进程 `NODE_OPTIONS` 时漏删了 `--test-reporter-destination`，且保留了 `NODE_TEST_CONTEXT`，导致测试内部再调用 `node --test`（跑临时子项目）时，内层测试被 Node 判为「递归调用」直接跳过，或把输出写进外层采集流造成 `unparsable`。现改为在 `node-evidence.cjs` 中拦截当前进程的孙进程派生（`spawn`/`exec`/`fork` 等），仅从孙进程 `env` 中剥离证据 reporter 和 `NODE_TEST_CONTEXT`，不影响当前测试进程自身的 runner 状态。\n- **等待上限（foregroundBudgetMs）放宽与交互整改**：上限由 20 分钟（1200000ms）放宽到 **1 小时（3600000ms）**；支持专属「不限时」档位（内部标记 `2147483647`，`0` 仍按原契约拒绝），仅对**手动运行、建基线、后台任务**生效，自动收工自动回落安全上限防止无限卡死。前端三处等待上限控件统一改为**预设档位下拉**（跟随上级 / 1 / 5 / 15 / 20 / 30 / 60 分钟 / 不限时），彻底移除「0.001–1200 秒」的 1 毫秒级输入框，杜绝误设 0.001 秒导致测试秒退。\n- **git 写守卫误拦测试临时仓库（导致全量建基线 221 条假失败）**：此前 `git-write-guard.cjs` 与 Python `sitecustomize.py` 拦截 `git` 写子命令时不区分目标仓库，把测试在系统临时目录自建的夹具 git 仓库（`git init/add/commit`）也全部拦截（报 `E2E_GIT_WRITE_GUARD`）。这就是「裸跑 npm test 全绿、门禁 runGate / 建基线必报 200+ 用例失败」的真正原因（并非磁盘并发）。现改为按 `cwd` 与 `-C` 参数解析目标仓库路径，只拦截落在被保护仓库（含向上定位的仓库根）内的写操作，测试在外部临时目录自建 git 仓库正常放行；同时保留对被测仓库 `.git` 元数据的文件系统级写保护。\n- **修补子目录/父目录逃逸绕过**：从子目录（如 `sub/`）注入守卫时，向上找到的 Git 仓库根目录现在也纳入写命令保护范围，防止测试用 `cwd: 仓库根` 绕过子目录守卫。\n- **修复 Python 守卫子进程拦截失效**：Python `subprocess.Popen` 审计钩子参数不含 argv（原判断恒不生效），改为包装 `Popen.__init__` 精确读取 `args` 与 `cwd` 执行同样的目标仓库判定。",
+  "generatedAt": "2026-12-25T06:16:29.392Z",
+  "notes": "### 重要修复（门禁自建基线/跑测误报根因）\n- **嵌套 node --test 继承证据 reporter 与 NODE_TEST_CONTEXT 导致内部测试假失败（182 条失败根因）**：门禁证据探针 `node-evidence.cjs` 原先剥离孙进程 `NODE_OPTIONS` 时漏删了 `--test-reporter-destination`，且保留了 `NODE_TEST_CONTEXT`，导致测试内部再调用 `node --test`（跑临时子项目）时，内层测试被 Node 判为「递归调用」直接跳过，或把输出写进外层采集流造成 `unparsable`。现改为：`node-evidence.cjs` 在测试工作进程内清理本进程的 `NODE_OPTIONS` 中注入的 reporter/探针路径（保留 `git-write-guard`），并仅在孙进程未显式传入 `env` 时从继承环境中删除 `NODE_TEST_CONTEXT`；调用方显式传入的 `opts.env`（如内层门禁 `runGate` 自建证据采集环境）原样透传不做改写，彻底兼容测试内部嵌套调用门禁的场景。\n- **等待上限（foregroundBudgetMs）放宽与交互整改**：上限由 20 分钟（1200000ms）放宽到 **1 小时（3600000ms）**；支持专属「不限时」档位（内部标记 `2147483647`，`0` 仍按原契约拒绝），仅对**手动运行、建基线、后台任务**生效，自动收工自动回落安全上限防止无限卡死。前端三处等待上限控件统一改为**预设档位下拉**（跟随上级 / 1 / 5 / 15 / 20 / 30 / 60 分钟 / 不限时），彻底移除「0.001–1200 秒」的 1 毫秒级输入框，杜绝误设 0.001 秒导致测试秒退。\n- **git 写守卫误拦测试临时仓库（导致全量建基线 221 条假失败）**：此前 `git-write-guard.cjs` 与 Python `sitecustomize.py` 拦截 `git` 写子命令时不区分目标仓库，把测试在系统临时目录自建的夹具 git 仓库（`git init/add/commit`）也全部拦截（报 `E2E_GIT_WRITE_GUARD`）。这就是「裸跑 npm test 全绿、门禁 runGate / 建基线必报 200+ 用例失败」的真正原因（并非磁盘并发）。现改为按 `cwd` 与 `-C` 参数解析目标仓库路径，只拦截落在被保护仓库（含向上定位的仓库根）内的写操作，测试在外部临时目录自建 git 仓库正常放行；同时保留对被测仓库 `.git` 元数据的文件系统级写保护。\n- **修补子目录/父目录逃逸绕过**：从子目录（如 `sub/`）注入守卫时，向上找到的 Git 仓库根目录现在也纳入写命令保护范围，防止测试用 `cwd: 仓库根` 绕过子目录守卫。\n- **修复 Python 守卫子进程拦截失效**：Python `subprocess.Popen` 审计钩子参数不含 argv（原判断恒不生效），改为包装 `Popen.__init__` 精确读取 `args` 与 `cwd` 执行同样的目标仓库判定。",
   "files": {
     ".antigravity-plugin/plugin.json": {
       "sha256": "eac4fdeecdb1292219d1befd04e3d88f37a59d7057a406ea5016abafa6167105",
@@ -303,8 +303,8 @@
       "size": 7282
     },
     "lib/node-evidence.cjs": {
-      "sha256": "24b633089c435e760b4ff17f2740d760575a5586d77d3fae359197d7544e0b90",
-      "size": 3158
+      "sha256": "ece7d28bbac2a86fdb665f367e8a659bf1e1eaa40a077090a80e4c597312ff7c",
+      "size": 3019
     },
     "lib/node-method-probe.cjs": {
       "sha256": "764c4f95062e4a9e09ed66fe8dbd9ca2fd2d1c11e87c3c5f57c75f30d33db5c9",
