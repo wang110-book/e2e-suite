@@ -26,7 +26,7 @@ import { reportDefect, proposeCandidate, verifyCandidate, proposeAndVerifyCandid
 import { gateModelConfig, configureGateModel, testGateModelConnection, analyzeWithGateModel, resetGateModelHealth } from '../lib/gate-model.mjs'
 import { detectHost } from '../lib/host-compat.mjs'
 import { capabilities, settingsFor, changeSettings, fields, UNLIMITED_BUDGET_MS, hostSession, listRuns, runDetail,
-  protectionFor, qualitySummary, reviewRun, listProtectionHistory, protectionDetail } from '../lib/project-store.mjs'
+  protectionFor, qualitySummary, reviewRun, listProtectionHistory, protectionDetail, readRunningProgress } from '../lib/project-store.mjs'
 
 export const resourceUri = 'ui://e2e-suite/project.html'
 export const mimeType = 'text/html;profile=mcp-app'
@@ -164,7 +164,7 @@ export const projectAppTools = [
     _meta: { ui: { visibility: ['app'] } } },
   { ...tool('modules_manage', '管理当前项目或全局的工具能力包、三层技能启停/导入/卸载与设计目标，并检查/应用插件增量更新。', {
     binding, id: text,
-    action: { enum: ['get', 'set_packs', 'set_goals', 'skill_enable', 'skill_disable', 'skill_uninstall', 'skill_preset', 'skill_review', 'skill_import', 'check_update', 'apply_update', 'channel_info', 'baseline_history', 'baseline_detail', 'test_cases', 'test_case_detail'] },
+    action: { enum: ['get', 'set_packs', 'set_goals', 'skill_enable', 'skill_disable', 'skill_uninstall', 'skill_preset', 'skill_review', 'skill_import', 'check_update', 'apply_update', 'channel_info', 'baseline_history', 'baseline_detail', 'test_cases', 'test_case_detail', 'run_progress', 'cancel_run'] },
     scope: { enum: ['project', 'global'] }, channel: { enum: ['stable', 'dev'] }, planToken: text,
     toolPacks: { type: 'object' },
     designGoals: { type: 'object' },
@@ -230,16 +230,43 @@ function isAllowedTestPreviewFile(root, rel, knownFiles) {
   return TEST_PREVIEW_FILE_RE.test(norm) || TEST_PREVIEW_NAME_RE.test(norm)
 }
 
+function collectDynamicTestPatterns(root, tests) {
+  const patterns = []
+  for (const t of (tests || [])) {
+    if (!t?.file || /\.py$/i.test(t.file)) continue
+    let text
+    try { text = fs.readFileSync(path.join(root, t.file), 'utf8') } catch { continue }
+    for (const m of text.matchAll(/\b(?:test|it)\s*\(\s*`([^`]+)`/g)) {
+      const tpl = m[1]
+      const literalChars = tpl.replace(/\$\{[^}]*\}/g, '')
+      if (literalChars.trim().length < 4) continue
+      const reStr = '^' + tpl.split(/\$\{[^}]*\}/).map(seg => seg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*?') + '$'
+      try { patterns.push({ file: t.file, re: new RegExp(reStr), weight: literalChars.length }) } catch {}
+    }
+    // 同时识别 `'固定前缀' + expr` 形式的动态用例名
+    for (const m of text.matchAll(/\b(?:test|it)\s*\(\s*(['"])([^'"]{6,})\1\s*\+/g)) {
+      const prefix = m[2]
+      const reStr = '^' + prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      try { patterns.push({ file: t.file, re: new RegExp(reStr), weight: prefix.length }) } catch {}
+    }
+  }
+  patterns.sort((a, b) => b.weight - a.weight)
+  return patterns
+}
+
 export function listTestCases(root) {
   const prot = protectionFor(root)
   const protectedSet = new Set(prot?.cases || [])
   const failingSet = new Set(prot?.failing || [])
+  const caseFiles = prot?.caseFiles && typeof prot.caseFiles === 'object' ? prot.caseFiles : {}
   const map = new Map()
   for (const name of protectedSet) {
-    map.set(name + '\0', { name, file: '', protected: true, failing: failingSet.has(name), l5: false, source: '保护基线' })
+    const knownFile = typeof caseFiles[name] === 'string' ? caseFiles[name] : ''
+    map.set(name + '\0' + knownFile, { name, file: knownFile, protected: true, failing: failingSet.has(name), l5: false, source: '保护基线' })
   }
+  let assets = null
   try {
-    const assets = inventory(root)
+    assets = inventory(root)
     for (const t of (assets.tests || [])) {
       for (const name of (t.names || [])) {
         const cleanName = String(name)
@@ -249,6 +276,15 @@ export function listTestCases(root) {
       }
     }
   } catch {}
+  // 对静态引号正则未能命中的模板字符串/动态生成用例名，动态扫描测试文件中的 `test(\`...\${...}\`)` 模式定位源文件
+  const unresolved = [...map.values()].filter(x => !x.file)
+  if (unresolved.length && assets?.tests?.length) {
+    const patterns = collectDynamicTestPatterns(root, assets.tests)
+    for (const item of unresolved) {
+      const hit = patterns.find(p => p.re.test(item.name))
+      if (hit) item.file = hit.file
+    }
+  }
   try {
     const summary = l5Summary(root)
     for (const c of (summary.candidates || [])) {
@@ -265,7 +301,20 @@ export function testCaseDetail(root, file, name) {
   const prot = protectionFor(root)
   const allCases = listTestCases(root)
   const knownFiles = new Set(allCases.map(x => x.file).filter(Boolean))
-  let { abs, rel } = safeProjectRel(root, file || '')
+  let targetFile = file || ''
+  if (!targetFile && name) {
+    const found = allCases.find(x => x.name === name && x.file)
+    if (found) targetFile = found.file
+    else {
+      // 无基线缓存时也动态扫描测试文件中的模板字符串 / 前缀拼接用例名
+      try {
+        const hit = collectDynamicTestPatterns(root, inventory(root).tests || []).find(p => p.re.test(name))
+        if (hit) targetFile = hit.file
+      } catch {}
+    }
+  }
+  if (!targetFile) throw Error('找不到该用例对应的测试文件')
+  let { abs, rel } = safeProjectRel(root, targetFile)
   let text = ''
   if (!fs.existsSync(abs) && name) {
     const found = allCases.find(x => x.name === name && x.file)
@@ -280,6 +329,22 @@ export function testCaseDetail(root, file, name) {
   let lineIdx = lines.findIndex(l => isPy
     ? l.includes('def ' + String(name).split('::').pop() + '(')
     : (l.includes(`('${name}'`) || l.includes(`("${name}"`) || l.includes(`'${name}'`) || l.includes(`"${name}"`)))
+  if (lineIdx < 0 && !isPy && name) {
+    lineIdx = lines.findIndex(l => {
+      const m = l.match(/\b(?:test|it)\s*\(\s*`([^`]+)`/)
+      if (m) {
+        const tpl = m[1]
+        const literalChars = tpl.replace(/\$\{[^}]*\}/g, '')
+        if (literalChars.trim().length >= 4) {
+          const reStr = '^' + tpl.split(/\$\{[^}]*\}/).map(seg => seg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*?') + '$'
+          try { if (new RegExp(reStr).test(name)) return true } catch {}
+        }
+      }
+      const p = l.match(/\b(?:test|it)\s*\(\s*(['"])([^'"]{6,})\1\s*\+/)
+      if (p && String(name).startsWith(p[2])) return true
+      return false
+    })
+  }
   if (lineIdx < 0) lineIdx = 0
   const start = Math.max(0, lineIdx - 3), end = Math.min(lines.length, lineIdx + 25)
   const snippet = redactDiagnostic(lines.slice(start, end).map((l, i) => `${start + i + 1}: ${l}`).join('\n'))
@@ -562,6 +627,8 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
       if (args.action === 'baseline_detail') return { detail: protectionDetail(root, args.id || null) }
       if (args.action === 'test_cases') return { items: listTestCases(root) }
       if (args.action === 'test_case_detail') return testCaseDetail(root, args.file, args.name)
+      if (args.action === 'run_progress') return { progress: readRunningProgress(root), background: background.get(root) || null }
+      if (args.action === 'cancel_run') return { ok: true, cancelled: false, message: '当前没有正在运行的测试' }
       throw Error('未知 modules_manage action：' + args.action)
     }
     if (name === 'qa_assist') {
@@ -754,7 +821,7 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
       l5, gateModel, gateStatus, family, modules, qa,
       channelInfo: (() => { const m = readChannelMarker(); return { channel: m.channel || 'stable', devSourceDir: m.devSourceDir || null } })(),
       host: hostInfo(), buildId:runtimeBuild(), serverVersion: '1.4.9', recentFailures:recentFailures(observed,baseline?.id),
-      protection, background: activeBackground, autoBaseline, task,
+      protection, background: activeBackground, liveProgress: readRunningProgress(root), autoBaseline, task,
       autoRepair: old?.autoRepair ?? config.values.autoRepair,
       lastRun: runs.items[0] || legacy(root, 'last-run.json'),
       message: change ? '设置已保存，下次调度生效。' : warnings.join('；') }

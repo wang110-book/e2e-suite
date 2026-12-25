@@ -181,7 +181,19 @@
   }
   dialog.dialog-wide { width:min(640px,calc(100vw - 32px)) }
   dialog[open] { display:flex; flex-direction:column; gap:14px }
-  dialog h1 { font-size:16px; font-weight:600; letter-spacing:-.015em }
+  dialog h1 { font-size:16px; font-weight:600; letter-spacing:-.015em; line-height:1.35 }
+  .dialog-head {
+    display:flex; align-items:flex-start; justify-content:space-between; gap:12px;
+    flex-wrap:nowrap; padding-bottom:12px; border-bottom:1px solid var(--line)
+  }
+  .dialog-head h1 { margin:0; flex:1; min-width:0; overflow-wrap:anywhere }
+  .dialog-close {
+    flex:none; width:30px; height:30px; min-height:30px; padding:0;
+    border-radius:var(--radius-sm); border:1px solid transparent;
+    background:transparent; color:var(--muted); box-shadow:none
+  }
+  .dialog-close:hover:enabled { background:var(--soft); color:var(--ink); border-color:var(--line) }
+  .dialog-close svg { width:16px; height:16px; stroke-width:2 }
   dialog p { font-size:13px; color:var(--muted); line-height:1.58; white-space:pre-line; max-height:50vh; overflow:auto; overflow-wrap:anywhere }
   dialog form { display:flex; justify-content:flex-end; gap:8px; margin-top:4px; flex-wrap:wrap }
   dialog:modal { overscroll-behavior:contain }
@@ -897,7 +909,6 @@
     <section id="globalSettingsView" role="tabpanel" aria-labelledby="tab-settings" hidden></section>
     <section id="overview" role="tabpanel" aria-labelledby="tab-overview">
       <div>
-        <div id="taskBanner" class="task-banner" hidden></div>
         <article id="runCard">
           <div class="row">
             <small id="lastLabel">最近一次测试</small>
@@ -910,9 +921,10 @@
           <div id="runProgress" class="run-progress" hidden>
             <div class="run-progress-head">
               <span class="run-progress-label"><span class="run-progress-dot" aria-hidden="true"></span><span id="runProgressLabel">正在运行测试</span></span>
-              <span id="runProgressMeta" class="run-progress-meta"></span>
+              <span class="inline" style="gap:8px"><span id="runProgressMeta" class="run-progress-meta"></span><button type="button" id="cancelRun" class="danger-btn sm" hidden>停止运行</button></span>
             </div>
             <progress id="runProgressBar" class="run-bar" aria-labelledby="runProgressLabel"></progress>
+            <small id="runProgressSub" class="muted" hidden></small>
           </div>
           <p id="pending" role="status"></p>
           <button type="button" id="resume" hidden>在后台重新运行</button>
@@ -925,7 +937,6 @@
             <button type="button" id="askFailure" class="plain link" hidden>发到当前对话排查</button>
           </div>
           <div class="row" id="runOptions">
-            <button type="button" id="custom" class="sm ghost-btn">单次设置</button>
             <button type="button" id="explainModes" class="sm ghost-btn" aria-expanded="false" aria-controls="modeHelp">如何选择？</button>
           </div>
           <div id="modeHelp" class="muted" hidden>
@@ -1010,55 +1021,6 @@
         <label>运行日期<input type="date" id="day"></label>
         <label>模块相对路径<input id="module" placeholder="全部模块（Enter 应用）"></label>
         <div class="actions row start"><button type="button" id="applyFilter">应用筛选</button></div>
-      </details>
-      <details id="taskFoldBox" class="fold-main">
-        <summary>按条件验收任务（高级）</summary>
-        <div id="taskBody">
-      <div class="task-section-inner">
-      <div class="row heading block"><h2>开发任务</h2>
-        <div class="inline">
-        <button type="button" id="recentTasks" aria-expanded="false" aria-controls="taskList">切换任务</button>
-        <button id="newTask" type="button" class="primary" aria-expanded="false" aria-controls="taskForm">＋ 新建任务</button></div>
-      </div>
-      <div id="taskList" class="block" hidden></div>
-      <form id="taskForm" class="card card-soft block" hidden>
-        <h2>新建开发任务</h2>
-        <p class="muted">请从干净的 Git 提交开始。创建时会运行测试，记录修改前的保护基线。当前任务仍保留在项目中。</p>
-        <div class="form-grid">
-          <label>任务名称<input id="taskTitle" required maxlength="300" placeholder="例如，修复订单折扣计算"></label>
-          <label>允许修复的实现文件（每行一个项目相对路径，留空不授权）<textarea id="taskFiles" placeholder="src/price.js"></textarea></label>
-          <div id="taskChecks"></div>
-          <button id="addCheck" type="button">＋ 添加验收条件</button>
-          <label class="inline"><input id="pureCheck" type="checkbox">仅有一个验收条件，且授权文件中有唯一的无副作用目标方法，允许按项目策略补测</label>
-        </div>
-        <div class="row actions"><button type="button" id="cancelTask">取消</button><button class="primary" type="button" id="createTask">运行检查并创建</button></div>
-      </form>
-      <div id="taskProgress" class="run-progress" hidden>
-        <div class="run-progress-head">
-          <span class="run-progress-label"><span class="run-progress-dot" aria-hidden="true"></span><span id="taskProgressLabel">正在运行任务测试</span></span>
-          <span id="taskProgressMeta" class="run-progress-meta"></span>
-        </div>
-        <progress id="taskProgressBar" class="run-bar" aria-labelledby="taskProgressLabel"></progress>
-      </div>
-      <div id="taskInfo"></div>
-      <div class="actions row start" id="taskActions">
-        <button type="button" id="verifyTask" class="primary" hidden>重新验证任务</button>
-        <button type="button" id="characterize" hidden>在原实现上验证特征测试</button>
-        <button type="button" id="startTaskChat" hidden>发到当前对话创建任务</button>
-      </div>
-      </div>
-      <div class="tools-card">
-      <details><summary>最近 100 次任务操作</summary><div id="taskFlow"></div></details>
-      <details id="assetsSearchBox" open><summary>查找测试和共享方法</summary>
-        <div class="actions row">
-          <input id="assetQuery" aria-label="搜索方法或用例" placeholder="方法、用例或文件名（Enter 搜索）" style="flex:1">
-          <button type="button" id="searchAssets">查找</button>
-        </div>
-        <div id="assets"></div>
-        <div class="actions"><button type="button" id="moreAssets" hidden>加载更多</button></div>
-      </details>
-      </div>
-    </div>
       </details>
       <div id="activeFilters" hidden></div>
       <div class="history-layout">
@@ -1178,17 +1140,17 @@
 </dialog>
 
 <dialog id="baselineDialog" class="dialog-wide" closedby="any" aria-labelledby="baselineTitle">
-  <div class="row heading"><h1 id="baselineTitle" style="margin:0;font-size:17px">测试基线详情</h1><button type="button" class="sm ghost-btn" id="closeBaselineDialog">关闭</button></div>
+  <div class="dialog-head"><h1 id="baselineTitle">测试基线详情</h1><button type="button" class="dialog-close" id="closeBaselineDialog" aria-label="关闭" title="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
   <div id="baselineBody" style="max-height:70vh;overflow:auto"></div>
 </dialog>
 
 <dialog id="testCaseDialog" class="dialog-wide" closedby="any" aria-labelledby="testCaseTitle">
-  <div class="row heading"><h1 id="testCaseTitle" style="margin:0;font-size:16px">测试用例详情</h1><button type="button" class="sm ghost-btn" id="closeTestCaseDialog">关闭</button></div>
+  <div class="dialog-head"><h1 id="testCaseTitle">测试用例详情</h1><button type="button" class="dialog-close" id="closeTestCaseDialog" aria-label="关闭" title="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
   <div id="testCaseBody" style="max-height:70vh;overflow:auto"></div>
 </dialog>
 
 <dialog id="updateDialog" class="dialog-wide" closedby="any" aria-labelledby="updateTitle">
-  <h1 id="updateTitle">检查更新</h1>
+  <div class="dialog-head"><h1 id="updateTitle">检查更新</h1><button type="button" class="dialog-close" id="closeUpdateDialog" aria-label="关闭" title="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
   <div id="updateBody"></div>
   <form method="dialog">
     <button type="button" id="updateLater">稍后</button>
@@ -1214,7 +1176,7 @@
   let toolPacksScope = 'project', designGoalsScope = 'project'
   let listing, browsing = false, trail = [], folderPage, clientName = '', previousProject = null
   let toastTimer = null, toastPaused = false, statusOwner = null, lastL5Sig = '', lastDiagSig = '', lastFamilySig = ''
-  let activeRun = null, runProgressTimer = null
+  let activeRun = null, runProgressTimer = null, liveProgressData = null, liveProgressTimer = null, runInFlight = false
   let activeTrigger = null, lastReportedHeight = 0, resizeRaf = 0
   const appliedHostVars = new Set()
   const added = new Map()
@@ -1308,32 +1270,97 @@
     if (!run) {
       if (runProgressTimer) { clearInterval(runProgressTimer); runProgressTimer = null }
       if ($('runProgress')) $('runProgress').hidden = true
+      if ($('runProgressSub')) $('runProgressSub').hidden = true
+      if ($('cancelRun')) $('cancelRun').hidden = true
       if ($('baselineProgress')) $('baselineProgress').hidden = true
       if ($('taskProgress')) $('taskProgress').hidden = true
       restoreStatusPill()
       return false
     }
-    const meta = formatElapsed(Date.now() - run.startedAt) + (run.budgetMs ? ' · 上限 ' + Math.round(run.budgetMs / 1000) + ' 秒' : '')
+    const lp = liveProgressData && liveProgressData.active ? liveProgressData : null
+    const bar = $('runProgressBar')
+    const sub = $('runProgressSub')
+    const elapsed = formatElapsed(Date.now() - run.startedAt)
+    let meta = elapsed + (run.budgetMs ? ' · 上限 ' + Math.round(run.budgetMs / 1000) + ' 秒' : '')
+    if (lp && lp.completed > 0 && lp.total > 0) {
+      bar.max = 100
+      bar.value = lp.percent
+      meta = `${lp.percent}% · ${elapsed}`
+      if (sub) {
+        sub.textContent = `已完成 ${lp.completed} / ${lp.total}（通过 ${lp.passed}${lp.failed ? ' · 失败 ' + lp.failed : ''}）` + (lp.currentFile ? ' · ' + lp.currentFile : '')
+        sub.hidden = false
+      }
+    } else if (lp && lp.completed > 0) {
+      bar.removeAttribute('value')
+      if (sub) {
+        sub.textContent = `已完成 ${lp.completed} 项（通过 ${lp.passed}${lp.failed ? ' · 失败 ' + lp.failed : ''}）` + (lp.currentFile ? ' · ' + lp.currentFile : '')
+        sub.hidden = false
+      }
+    } else {
+      bar.removeAttribute('value')
+      if (sub) {
+        sub.textContent = '正在准备测试进程…'
+        sub.hidden = false
+      }
+    }
     $('runProgress').hidden = false
     $('runProgressLabel').textContent = run.label
     $('runProgressMeta').textContent = meta
+    const cancelBtn = $('cancelRun')
+    if (cancelBtn) cancelBtn.hidden = !(runInFlight || lp?.cancellable)
     const sp = $('statusPill')
     sp.textContent = '运行中'
     sp.className = 'pill pill-accent'
     sp.hidden = false
     const showBaseline = run.kind === 'baseline' || current?.autoBaseline?.state === 'running'
-    $('baselineProgress').hidden = !showBaseline
-    if (showBaseline) {
-      $('baselineProgressLabel').textContent = run.kind === 'baseline' ? run.label : '正在后台建立自动保护基线'
-      $('baselineProgressMeta').textContent = meta
+    if ($('baselineProgress')) {
+      $('baselineProgress').hidden = !showBaseline
+      if (showBaseline) {
+        $('baselineProgressLabel').textContent = run.kind === 'baseline' ? run.label : '正在后台建立自动保护基线'
+        $('baselineProgressMeta').textContent = meta
+      }
     }
     const showTask = run.kind === 'task'
-    $('taskProgress').hidden = !showTask
-    if (showTask) {
-      $('taskProgressLabel').textContent = run.label
-      $('taskProgressMeta').textContent = meta
+    if ($('taskProgress')) {
+      $('taskProgress').hidden = !showTask
+      if (showTask) {
+        if ($('taskProgressLabel')) $('taskProgressLabel').textContent = run.label
+        if ($('taskProgressMeta')) $('taskProgressMeta').textContent = meta
+      }
     }
     return true
+  }
+  function startLiveProgressPolling() {
+    if (liveProgressTimer) return
+    const tick = async () => {
+      if (!current?.project?.binding) return
+      try {
+        const res = await tool('modules_manage', { binding: current.project.binding, action: 'run_progress' }, { silent: true })
+        liveProgressData = res?.progress || null
+        if (liveProgressData?.active) renderRunProgressTick()
+      } catch {}
+    }
+    tick()
+    liveProgressTimer = setInterval(tick, 1500)
+  }
+  function stopLiveProgressPolling() {
+    if (liveProgressTimer) { clearInterval(liveProgressTimer); liveProgressTimer = null }
+    liveProgressData = null
+  }
+  function lockRunControls(running) {
+    runInFlight = running
+    const noRunner = !current?.runner
+    for (const id of ['run', 'runDelivery', 'runFeedback', 'prepare', 'resume', 'rebuildBaseline']) {
+      const btn = $(id)
+      if (!btn) continue
+      if (running) btn.disabled = true
+      else btn.disabled = ['run', 'runDelivery', 'runFeedback'].includes(id) ? noRunner : false
+    }
+    const cancelBtn = $('cancelRun')
+    if (cancelBtn) {
+      cancelBtn.hidden = !running
+      if (!running) { cancelBtn.disabled = false; cancelBtn.textContent = '停止运行' }
+    }
   }
   function syncRunProgress() {
     const active = renderRunProgressTick()
@@ -1627,7 +1654,15 @@
   const decisions = { pass:'放行', block:'已拦截', unevaluated:'无法评估' }
   const results = { passed:'测试通过', failed:'有用例失败', flaky:'复验恢复', unknown:'结果未知', 'not-run':'未运行' }
   const triggers = { manual:'手动', stop:'收工', ci:'CI', prepare:'基线', 'auto-baseline':'自动基线', background:'后台', task:'任务' }
-  const verdicts = { confirmed:'确认拦截', 'false-block':'误拦', missed:'漏测', 'false-green':'假绿' }
+  const verdicts = { confirmed:'确认真实问题', 'false-block':'误拦', missed:'漏测', 'false-green':'假绿' }
+  function verdictLabel(code, run) {
+    if (code === 'confirmed') {
+      if (run?.decision === 'block') return '确认真实问题'
+      if (run?.testResult === 'passed') return '确认结果正常'
+      return '确认属实（未完成验证）'
+    }
+    return verdicts[code] || code
+  }
   const fields = {
     level:['自主等级', ['关闭','建议','自动测试','主动补测','自主修复','维护回归用例'].map((v,i)=>'L'+i+' · '+v), '设置希望的等级；实际能用到哪一级取决于下面的「解锁条件」是否满足'],
     mode:['运行模式', { assisted:'仅手动（你点才跑）', automatic:'自动（回复结束自动跑测试）', autonomous:'自主（自动跑测试+允许限定范围内修代码）' }, '「自动」只会自动运行测试；「自主」额外允许插件在你指定的实现文件里自动改代码修复。'],
@@ -1667,9 +1702,10 @@
     if (!Number.isFinite(ms)) return '未知'
     if (ms < 1000) return Math.round(ms) + ' ms'
     if (ms < 60000) return (ms / 1000).toFixed(ms < 10000 ? 2 : 1) + ' 秒'
-    const min = Math.floor(ms / 60000)
-    const sec = Math.round((ms % 60000) / 1000)
-    return min + ' 分 ' + sec + ' 秒'
+    const totalSec = Math.round(ms / 1000)
+    const min = Math.floor(totalSec / 60)
+    const sec = totalSec % 60
+    return sec ? min + ' 分 ' + sec + ' 秒' : min + ' 分'
   }
   function relativeTime(at) {
     if (!at) return ''
@@ -2320,8 +2356,9 @@
 
   function taskInfo(task) {
     const view = $('taskInfo')
-    $('verifyTask').hidden = !task
-    $('characterize').hidden = task?.bootstrap?.status !== 'unprotected'
+    if (!view) return
+    if ($('verifyTask')) $('verifyTask').hidden = !task
+    if ($('characterize')) $('characterize').hidden = task?.bootstrap?.status !== 'unprotected'
     if (!task) {
       const empty = el('article')
       empty.className = 'task-card empty-state'
@@ -2943,12 +2980,14 @@
       $('levelHelp').hidden = true
       $('modeHelp').hidden = true
       $('explainModes').setAttribute('aria-expanded','false')
-      const emptyAssets = el('p', '输入关键词或直接点击「查找」，浏览可复用的测试与共享方法。')
-      emptyAssets.className = 'muted'
-      $('assets').replaceChildren(emptyAssets)
-      $('moreAssets').hidden = true
+      if ($('assets')) {
+        const emptyAssets = el('p', '输入关键词或直接点击「查找」，浏览可复用的测试与共享方法。')
+        emptyAssets.className = 'muted'
+        $('assets').replaceChildren(emptyAssets)
+      }
+      if ($('moreAssets')) $('moreAssets').hidden = true
       assetOffset = 0; assetNext = null; lastAssetQuery = ''; assetTotals = { methods: 0, tests: 0 }
-      $('assetQuery').value = ''
+      if ($('assetQuery')) $('assetQuery').value = ''
       selectedRunId = null
       settingsDirty = modelDirty = false
       gateModelScope = 'project'
@@ -2999,11 +3038,12 @@
     taskInfo(pinnedTask || value.task)
     renderTaskBanner(value.task)
     if (selectedTab === 'assetsTab') { tcCache = []; renderTestCasesPanel() }
-    $('recentTasks').hidden = !value.task
-    $('startTaskChat').hidden = !!value.task || !hostCapabilities?.message
+    if ($('recentTasks')) $('recentTasks').hidden = !value.task
+    if ($('startTaskChat')) $('startTaskChat').hidden = !!value.task || !hostCapabilities?.message
 
     const flow = value.taskFlow
-    $('taskFlow').replaceChildren(...(flow ? [
+    const TASK_FLOW_LABELS = ['继承历史故障输入', '捕获精确故障输入', '变更驱动新增输入', '历史故障输入重放', '单次耗时 均值 / P95']
+    if ($('taskFlow')) $('taskFlow').replaceChildren(...(flow ? [
       stat('任务操作', flow.calls + ' 次'), stat('工具拒绝', flow.rejected + ' 次'),
       stat('重复同类拒绝', flow.repeated + ' 次'), stat('重试获受理', flow.recovered + ' 次'),
       stat('操作累计耗时', formatDuration(flow.durationMs)),
@@ -3048,10 +3088,13 @@
     const rebuildBtn = $('rebuildBaseline')
     if (rebuildBtn) rebuildBtn.hidden = !(r?.reason === 'runner-changed' || r?.referenceOnly)
     $('lastLabel').textContent = r ? '最近一次测试' : '测试状态'
-    $('custom').textContent = '单次设置 · ' + valueText('foregroundBudgetMs', v.foregroundBudgetMs)
-    if (r?.pending && /timeout/.test(r.reason)) $('details').textContent += '。可在「单次设置」中延长等待时间。'
+    if ($('custom')) $('custom').textContent = '单次设置 · ' + valueText('foregroundBudgetMs', v.foregroundBudgetMs)
+    if (r?.pending && /timeout/.test(r.reason)) $('details').textContent += '。可在「设置 → 等待上限」中延长等待时间。'
     const noRunner = !value.runner
-    $('run').disabled = $('runDelivery').disabled = $('runFeedback').disabled = $('custom').disabled = noRunner
+    $('run').disabled = $('runDelivery').disabled = $('runFeedback').disabled = runInFlight || noRunner
+    if ($('custom')) $('custom').disabled = noRunner
+    if (value.liveProgress?.active) { liveProgressData = value.liveProgress; startLiveProgressPolling() }
+    else if (!runInFlight) { stopLiveProgressPolling() }
     $('askFailure').hidden = !(hostCapabilities?.message && r && (r.decision === 'block' || r.testResult === 'failed'))
 
     const b = value.protection, q = value.quality, bg = value.background, gs = value.gateStatus
@@ -3302,7 +3345,23 @@
     }
     const statusMap = { candidate:['待验证','warn'], verified:['已验证','accent'], applied:['已应用','ok'], rejected:['未通过','danger'], reverted:['已撤销',''] }
 
-    const draftCandidates = (data.candidates || []).filter(c => c.status !== 'applied')
+    const l5Box = $('l5PipelineBox')
+    const draftCandidates = (data.candidates || []).filter(c => c.status !== 'applied' && c.status !== 'reverted')
+    const openDefects = (data.defects || []).filter(d => d.status !== 'dismissed')
+    const hasStats = Boolean((data.appliedAssets || 0) > 0 || (data.revertedAssets || 0) > 0 || (data.activeSelectionRules || 0) > 0)
+    const proposalOpen = Boolean($('proposal') && !$('proposal').hidden)
+    if (l5Box) {
+      if (l5Enabled && !draftCandidates.length && !openDefects.length && !hasStats && !proposalOpen && !(data.rules?.length) && !(data.audit?.length)) {
+        l5Box.hidden = true
+        return
+      }
+      l5Box.hidden = false
+      const l5Sum = l5Box.querySelector(':scope > summary')
+      if (l5Sum) {
+        const pendingCnt = draftCandidates.length + openDefects.length
+        l5Sum.textContent = pendingCnt ? `待处理回归与缺陷（${pendingCnt}）` : '回归资产候选（L5）'
+      }
+    }
     if (draftCandidates.length) {
       box.append(el('h3', '待验证草稿（过程状态，非正式资产） · ' + draftCandidates.length))
       for (const c of draftCandidates) {
@@ -3402,20 +3461,32 @@
       empty.className = 'empty-state'
       box.append(empty)
     }
-    const l5Note = el('small', `流水线统计 · 累计已应用 ${data.appliedAssets || 0} 项 · 已撤销 ${data.revertedAssets || 0} 项 · 活跃选测规则 ${data.activeSelectionRules || 0} 条（重放捕获率 ${pct(data.replayCaptureRate)}）`); l5Note.className = 'muted'; box.append(l5Note)
+    if (hasStats) {
+      const l5Note = el('small', `流水线统计 · 累计已应用 ${data.appliedAssets || 0} 项 · 已撤销 ${data.revertedAssets || 0} 项 · 活跃选测规则 ${data.activeSelectionRules || 0} 条（重放捕获率 ${pct(data.replayCaptureRate)}）`)
+      l5Note.className = 'muted'
+      box.append(l5Note)
+    }
 
-    if (data.defects?.length) {
-      const defFold = el('details'); defFold.className = 'fold-sub'; defFold.id = 'defectsFold'
-      defFold.append(el('summary', '已记录的缺陷（' + data.defects.length + '）'))
+    if (openDefects.length) {
+      const defFold = el('details'); defFold.className = 'fold-sub'; defFold.id = 'defectsFold'; defFold.open = true
+      defFold.append(el('summary', '待核对缺陷（' + openDefects.length + '）'))
       box.append(defFold)
-      for (const d of data.defects) {
+      for (const d of openDefects) {
         const card = el('div'); card.className = 'defect-card'
         const head = el('div'); head.className = 'row'
         head.append(el('strong', d.summary || d.id), pill(({open:'待处理',verified:'已验证',applied:'已应用',unreproducible:'未复现'})[d.status] || d.status || '待处理', d.status === 'applied' ? 'ok' : d.status === 'unreproducible' ? 'warn' : ''))
         card.append(head)
-        const meta = [d.module && d.module !== '.' ? '模块 ' + d.module : '', '出现 ' + (d.occurrences?.length || 1) + ' 次',
+        const occs = d.occurrences || []
+        const latestOcc = occs.at(-1)
+        const srcLabels = { manual: '手动登记', run_review: '运行复核', gate: '门禁自动记录', l5: 'L5 回归候选' }
+        const originLabel = latestOcc?.source === 'run_review'
+          ? `来源：运行复核标记为「${verdicts[latestOcc.verdict] || latestOcc.verdict || '漏测'}」`
+          : latestOcc?.source ? `来源：${srcLabels[latestOcc.source] || latestOcc.source}` : ''
+        const meta = [originLabel, d.module && d.module !== '.' ? '模块 ' + d.module : '', '出现 ' + (occs.length || 1) + ' 次',
           d.bugCommit ? d.bugCommit.slice(0, 8) + (d.fixedCommit ? ' → ' + d.fixedCommit.slice(0, 8) : '') : ''].filter(Boolean).join(' · ')
-        if (meta) card.append(el('small', meta))
+        if (meta) { const mEl = el('small', meta); mEl.style.display = 'block'; card.append(mEl) }
+        const hint = el('small', '如确认是历史误报或已过期，点击「忽略误登记」即可移除。'); hint.className = 'muted'; hint.style.display = 'block'; hint.style.marginTop = '2px'
+        card.append(hint)
         if (d.behavior && d.behavior !== d.summary) card.append(el('p','预期行为 · ' + d.behavior))
         const anaOut = el('div')
         const propose = el('button','登记候选')
@@ -3425,6 +3496,11 @@
         propose.onclick = () => openProposal(d)
         const controls = el('div')
         controls.className = 'actions row start'
+        if (latestOcc?.runId) {
+          const viewRun = el('button', '查看原运行'); viewRun.type = 'button'; viewRun.className = 'sm ghost-btn'
+          viewRun.onclick = () => inspectRun(latestOcc.runId)
+          controls.append(viewRun)
+        }
         const ignoreBtn = el('button', '忽略误登记'); ignoreBtn.type = 'button'; ignoreBtn.className = 'sm plain'
         ignoreBtn.onclick = () => perform(async () => {
           await bound('l5_assets', { action: 'dismiss_defect', defectId: d.id, note: '用户在面板标记为误登记' })
@@ -4956,7 +5032,7 @@
     if (run.review && !canReviseModelReview) {
       const rv = el('div'); rv.className = 'card card-soft'
       const rh = el('div'); rh.className = 'row'
-      rh.append(el('strong', '复核结果'), pill(verdicts[run.review.verdict] || run.review.verdict, run.review.verdict === 'confirmed' ? 'ok' : 'warn'))
+      rh.append(el('strong', '复核结果'), pill(verdictLabel(run.review.verdict, run), run.review.verdict === 'confirmed' ? 'ok' : 'warn'))
       rv.append(rh)
       if (run.review.note) rv.append(el('p', run.review.note))
       if (run.review.at) rv.append(el('small', when(run.review.at)))
@@ -4966,8 +5042,12 @@
       const box = el('div'); box.className = 'review-box'
       const verdict = el('select'), note = el('input'), count = el('small', '0 / 500'), submit = el('button', canReviseModelReview ? '确认 / 修改复核结论' : '提交复核')
       submit.type = 'button'; submit.className = 'primary'
-      const options = run.decision === 'block' ? ['confirmed','false-block'] : run.testResult === 'passed' ? ['missed','false-green'] : ['missed']
-      verdict.append(new Option('选择结论', ''), ...options.map(k => new Option(verdicts[k], k)))
+      const options = run.decision === 'block'
+        ? ['confirmed', 'false-block']
+        : run.testResult === 'passed'
+          ? ['confirmed', 'missed', 'false-green']
+          : ['confirmed', 'missed']
+      verdict.append(new Option('选择结论', ''), ...options.map(k => new Option(verdictLabel(k, run), k)))
       if (canReviseModelReview) { verdict.value = run.review.verdict; note.value = run.review.note || '' }
       verdict.setAttribute('aria-label','复核结论')
       note.setAttribute('aria-label','复核备注')
@@ -5002,7 +5082,7 @@
         if (!verdict.value) return notify('请选择复核结论', true)
         const registersDefect = !run.review && ['missed','false-green'].includes(verdict.value)
         const lockNote = canReviseModelReview ? '将以此结论覆盖模型先前的判断，保存后锁定不可再改。' : '本次结论提交后无法更改。'
-        if (!await confirmAction({ title:'提交「' + verdicts[verdict.value] + '」复核？',
+        if (!await confirmAction({ title:'提交「' + verdictLabel(verdict.value, run) + '」复核？',
           body:lockNote + (registersDefect ? '同时会登记项目缺陷。' : '') + (note.value ? '\n备注 · ' + note.value : ''),
           confirmLabel:'确认提交' })) return
         perform(async () => {
@@ -5225,7 +5305,8 @@
     }
     if (!locked && current) {
       const noRunner = !current.runner
-      $('run').disabled = $('runDelivery').disabled = $('runFeedback').disabled = $('custom').disabled = noRunner
+      $('run').disabled = $('runDelivery').disabled = $('runFeedback').disabled = runInFlight || noRunner
+      if ($('custom')) $('custom').disabled = noRunner
       const once = $('scope').value === 'once'
       $('save').disabled = (once && noRunner) || !$('reloadSettings').hidden
       const taskEnabled = current.modules?.toolPacks?.taskL3 !== false
@@ -5303,9 +5384,19 @@
       if (res?.change) notify(formatSettingReceipt(res), 'ok')
     })
   }
-  function runTests(opts = {}, singleUse = false) {
-    perform(async () => {
+  async function runTests(opts = {}, singleUse = false) {
+    if (runInFlight || !ready) return
+    lockRunControls(true)
+    startLiveProgressPolling()
+    try {
       const r = await bound('project_run', { ...opts, view: 'panel' })
+      if (r?.cancelled) {
+        notify(r.message || '已手动停止本次测试运行')
+        if (current) {
+          try { populate(await bound('project_overview', {}), { preserveFilters: true }) } catch {}
+        }
+        return
+      }
       const page = r.page || await bound('project_overview', {})
       if (singleUse) {
         settingsDirty = false
@@ -5315,7 +5406,13 @@
       populate(page)
       if (!r.runId) notify(r.messages?.join(' ') || outcome(r), true)
       else notify('')
-    })
+    } catch (e) {
+      notify(e.message || '运行失败', true)
+    } finally {
+      stopLiveProgressPolling()
+      lockRunControls(false)
+      syncRunProgress()
+    }
   }
   async function loadRecords(offset, opts = {}) {
     return perform(async () => {
@@ -5362,11 +5459,12 @@
     })
   }
   function searchAssetsPage(append = false) {
+    const view = $('assets')
+    if (!view) return
     perform(async () => {
-      const query = append ? lastAssetQuery : $('assetQuery').value.trim()
+      const query = append ? lastAssetQuery : ($('assetQuery')?.value.trim() || '')
       if (!append) { lastAssetQuery = query; assetOffset = 0 }
       const assets = await bound('task_assets', { ...(query ? { query } : {}), offset: assetOffset })
-      const view = $('assets')
       if (!append) {
         view.replaceChildren()
         assetTotals = { methods: 0, tests: 0 }
@@ -5375,7 +5473,7 @@
         const empty = el('p','没有匹配的测试或方法，请检查关键词或清空后查看全部。')
         empty.className = 'empty-state'
         view.append(empty)
-        $('moreAssets').hidden = true
+        if ($('moreAssets')) $('moreAssets').hidden = true
         return notify('')
       }
       if (assets.methods.length) {
@@ -5414,7 +5512,7 @@
       }
       assetNext = assets.page?.next ?? null
       assetOffset = assetNext ?? 0
-      $('moreAssets').hidden = assetNext === null
+      if ($('moreAssets')) $('moreAssets').hidden = assetNext === null
       notify(assetNext !== null ? '已加载当前页，可继续加载更多。' : '搜索完成。')
     })
   }
@@ -5422,18 +5520,21 @@
   const paths = value => [...new Set(value.split(/\r?\n/).map(s => s.trim().replace(/\\/g,'/')).filter(Boolean))]
 
   function hideTaskList() {
-    $('taskList').hidden = true
-    $('taskList').replaceChildren()
-    $('recentTasks').setAttribute('aria-expanded','false')
+    if ($('taskList')) {
+      $('taskList').hidden = true
+      $('taskList').replaceChildren()
+    }
+    if ($('recentTasks')) $('recentTasks').setAttribute('aria-expanded','false')
   }
-  $('recentTasks').onclick = () => {
-    if (!$('taskList').hidden) return hideTaskList()
+  if ($('recentTasks')) $('recentTasks').onclick = () => {
+    const box = $('taskList')
+    if (!box) return
+    if (!box.hidden) return hideTaskList()
     perform(async () => {
       const page = await bound('project_overview',{view:'tasks'})
-      const box = $('taskList')
       box.replaceChildren(el('small',current.sessionAvailable ? '本次会话最近创建的 20 项任务' : '本项目中未绑定独立会话的最近 20 项任务'))
       box.hidden = false
-      $('recentTasks').setAttribute('aria-expanded','true')
+      $('recentTasks')?.setAttribute('aria-expanded','true')
       for (const task of page.items) {
         const button = el('button')
         button.type = 'button'
@@ -5451,11 +5552,15 @@
     })
   }
   function closeTaskForm() {
-    $('taskForm').hidden = true
-    $('taskForm').reset()
-    $('taskChecks').replaceChildren()
-    $('newTask').setAttribute('aria-expanded','false')
-    $('newTask').textContent = '＋ 新建任务'
+    if ($('taskForm')) {
+      $('taskForm').hidden = true
+      $('taskForm').reset()
+    }
+    if ($('taskChecks')) $('taskChecks').replaceChildren()
+    if ($('newTask')) {
+      $('newTask').setAttribute('aria-expanded','false')
+      $('newTask').textContent = '＋ 新建任务'
+    }
     taskDirty = false
   }
   function formField(label, name, placeholder, maxLength, multiline = false) {
@@ -5469,16 +5574,22 @@
     return wrap
   }
   function syncChecks() {
-    const rows = [...$('taskChecks').children]
+    const checksEl = $('taskChecks')
+    if (!checksEl) return
+    const rows = [...checksEl.children]
     rows.forEach((row,i) => {
       row.querySelector('strong').textContent = '验收条件 ' + (i+1)
       row.querySelector('button').hidden = rows.length < 2
     })
-    $('addCheck').disabled = rows.length >= 50
-    $('pureCheck').disabled = rows.length !== 1
-    if (rows.length !== 1) $('pureCheck').checked = false
+    if ($('addCheck')) $('addCheck').disabled = rows.length >= 50
+    if ($('pureCheck')) {
+      $('pureCheck').disabled = rows.length !== 1
+      if (rows.length !== 1) $('pureCheck').checked = false
+    }
   }
   function addCheck() {
+    const checksEl = $('taskChecks')
+    if (!checksEl) return
     const row = el('div'), head = el('div'), remove = el('button','移除')
     row.className = 'form-grid check-entry'
     head.className = 'row'
@@ -5488,40 +5599,42 @@
     head.append(el('strong'), remove)
     row.append(head, formField('预期行为','behavior','例如，折扣金额不得超过订单总价',300),
       formField('测试用例名','test','与测试代码中的用例名一致',500))
-    $('taskChecks').append(row)
+    checksEl.append(row)
     syncChecks()
     row.querySelector('input').focus()
   }
-  $('newTask').onclick = async () => {
-    if (!$('taskForm').hidden) {
+  if ($('newTask')) $('newTask').onclick = async () => {
+    const form = $('taskForm')
+    if (!form) return
+    if (!form.hidden) {
       if (!taskDirty || await discard('任务')) closeTaskForm()
       return
     }
-    $('taskForm').hidden = false
-    $('newTask').setAttribute('aria-expanded','true')
-    $('newTask').textContent = '收起表单'
+    form.hidden = false
+    $('newTask')?.setAttribute('aria-expanded','true')
+    if ($('newTask')) $('newTask').textContent = '收起表单'
     addCheck()
-    $('taskTitle').focus()
+    $('taskTitle')?.focus()
   }
-  $('taskForm').oninput = () => { taskDirty = true }
-  $('addCheck').onclick = addCheck
-  $('cancelTask').onclick = () => $('newTask').click()
-  $('taskForm').onsubmit = e => e.preventDefault()
-  $('createTask').onclick = () => {
-    if (!$('taskForm').reportValidity()) return
-    const checks = [...$('taskChecks').children].map(row => ({
+  if ($('taskForm')) $('taskForm').oninput = () => { taskDirty = true }
+  if ($('addCheck')) $('addCheck').onclick = addCheck
+  if ($('cancelTask')) $('cancelTask').onclick = () => $('newTask')?.click()
+  if ($('taskForm')) $('taskForm').onsubmit = e => e.preventDefault()
+  if ($('createTask')) $('createTask').onclick = () => {
+    if (!$('taskForm')?.reportValidity()) return
+    const checks = [...($('taskChecks')?.children || [])].map(row => ({
       behavior: row.querySelector('[name=behavior]').value.trim(),
       test: row.querySelector('[name=test]').value.trim()
     }))
     if (new Set(checks.map(c => c.test)).size !== checks.length) return notify('每项验收条件需要不同的用例名。',true)
-    const files = paths($('taskFiles').value)
+    const files = paths($('taskFiles')?.value || '')
     if (files.length > 50) return notify('授权文件最多 50 个。',true)
-    if ($('pureCheck').checked) {
+    if ($('pureCheck')?.checked) {
       if (!files.length) return notify('声明纯函数时请填写目标实现文件。',true)
       checks[0].pure = true
     }
     perform(async () => {
-      await bound('task_start', {title:$('taskTitle').value.trim(),files,checks})
+      await bound('task_start', {title:$('taskTitle')?.value.trim() || '',files,checks})
       closeTaskForm()
       pinnedTask = null
       hideTaskList()
@@ -5563,6 +5676,7 @@
   async function openProposal(defect) {
     if (proposalDefect && !await discard('候选')) return
     proposalDefect = defect
+    if ($('l5PipelineBox')) { $('l5PipelineBox').hidden = false; $('l5PipelineBox').open = true }
     $('proposalHeading').textContent = '为缺陷登记候选 · ' + (defect.summary || defect.id)
     $('proposal').hidden = false
     $('proposalKind').value = 'regression-test'
@@ -5753,21 +5867,21 @@
     if (!r) return
     sendToChat(`请帮我排查项目「${current.project.name}」最近一次测试失败：${outcome(r)}（${reasons[r.reason] || r.reason || ''}，运行 ID：${r.id || '未知'}）。`, { actionLabel: '发送失败排查请求' })
   }
-  $('verifyTask').onclick = () => perform(async () => {
+  if ($('verifyTask')) $('verifyTask').onclick = () => perform(async () => {
     const { id, revision } = pinnedTask || current.task
     await bound('task_verify', { id, revision })
     await refreshOverview()
     notify('任务验证结束，请核对各项验收结果。')
   })
-  $('characterize').onclick = () => perform(async () => {
+  if ($('characterize')) $('characterize').onclick = () => perform(async () => {
     const { id, revision } = pinnedTask || current.task
     await bound('task_characterize', { id, revision })
     await refreshOverview()
   })
-  $('startTaskChat').onclick = () => sendToChat(`请在项目「${current.project.name}」中创建一个开发任务：我会说明要实现的功能、允许修改的文件和验收条件，请先调用 task_start。`, { actionLabel: '发送创建任务指令' })
-  $('searchAssets').onclick = () => searchAssetsPage(false)
-  $('moreAssets').onclick = () => searchAssetsPage(true)
-  $('assetQuery').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); searchAssetsPage(false) } })
+  if ($('startTaskChat')) $('startTaskChat').onclick = () => sendToChat(`请在项目「${current.project.name}」中创建一个开发任务：我会说明要实现的功能、允许修改的文件和验收条件，请先调用 task_start。`, { actionLabel: '发送创建任务指令' })
+  if ($('searchAssets')) $('searchAssets').onclick = () => searchAssetsPage(false)
+  if ($('moreAssets')) $('moreAssets').onclick = () => searchAssetsPage(true)
+  if ($('assetQuery')) $('assetQuery').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); searchAssetsPage(false) } })
   $('sendFamilyChat').onclick = () => {
     const fam = current?.family
     if (!fam) return
@@ -5775,11 +5889,36 @@
     const members = ph ? fam.members.filter(m => m.phase === ph).map(m => m.name) : fam.plan
     sendToChat(`请对项目「${current.project.name}」按以下 e2e-suite 技能编排顺序执行测试（先确认后再逐个加载）：${members.join(' → ')}`, { actionLabel: '发送技能编排指令' })
   }
-  $('prepare').onclick = () => perform(async () => {
-    const r = await bound('baseline_prepare', { requirement: $('requirement').value, fromHead: true })
-    populate(await bound('project_overview', {}), { preserveFilters: true })
-    notify(r.messages?.join(' ') || reasons[r.reason] || outcome(r), r.decision !== 'pass' ? true : 'ok')
-  })
+  $('prepare').onclick = async () => {
+    if (runInFlight || !ready) return
+    lockRunControls(true)
+    startLiveProgressPolling()
+    try {
+      const r = await bound('baseline_prepare', { requirement: $('requirement').value, fromHead: true })
+      if (r?.cancelled) { notify(r.message || '已停止建立基线'); return }
+      populate(await bound('project_overview', {}), { preserveFilters: true })
+      notify(r.messages?.join(' ') || reasons[r.reason] || outcome(r), r.decision !== 'pass' ? true : 'ok')
+    } catch (e) {
+      notify(e.message || '建立基线失败', true)
+    } finally {
+      stopLiveProgressPolling()
+      lockRunControls(false)
+      syncRunProgress()
+    }
+  }
+  if ($('cancelRun')) $('cancelRun').onclick = async () => {
+    const btn = $('cancelRun')
+    btn.disabled = true
+    btn.textContent = '正在停止…'
+    try {
+      const res = await bound('modules_manage', { action: 'cancel_run' })
+      notify(res?.message || (res?.cancelled ? '已发送停止指令' : '当前没有正在运行的测试'))
+    } catch (e) {
+      notify('停止失败：' + e.message, true)
+      btn.disabled = false
+      btn.textContent = '停止运行'
+    }
+  }
   $('resetGate').onclick = async () => {
     const ok = await confirmAction({
       title: '重置项目基线与门禁缓存？',
@@ -5817,7 +5956,7 @@
     $('pending').textContent = '完成后将自动刷新结果'
   })
   $('configure').onclick = () => { editScope('project'); tab('settings'); highlightElement($('policySection')) }
-  $('custom').onclick = () => editScope('once')
+  if ($('custom')) $('custom').onclick = () => editScope('once')
   function syncHistoryPager() {
     const info = $('historyPageInfo'), prev = $('historyPrev'), nxt = $('historyNext')
     if (!info || !prev || !nxt) return
@@ -6006,6 +6145,7 @@ $('checkUpdate').onclick = () => openUpdateChannelPicker()
   $('updateLater').onclick = () => $('updateDialog').close()
   $('closeBaselineDialog').onclick = () => $('baselineDialog').close()
   $('closeTestCaseDialog').onclick = () => $('testCaseDialog').close()
+  if ($('closeUpdateDialog')) $('closeUpdateDialog').onclick = () => $('updateDialog').close()
   $('openBaselineDetail').onclick = () => openBaselineDetailModal()
   $('jumpPolicyGlobal').onclick = (e) => { e.preventDefault(); e.stopPropagation(); openGlobalSettingsView('policy') }
   $('settings').addEventListener('click', e => {

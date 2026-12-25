@@ -818,10 +818,11 @@ export function reasonLabel(code) {
 // Human-verifiable prefill: model suggests a verdict for manual confirmation, never writes automatically.
 export async function suggestRunReview(root, runId, { fetchImpl, preferModel = true } = {}) {
   const run = runDetail(root, runId)
-  const fallbackVerdict = run.decision === 'block' ? 'confirmed' : (run.testResult === 'passed' ? 'missed' : 'missed')
+  const fallbackVerdict = 'confirmed'
   const deterministic = {
     ok: false, source: 'deterministic', verdict: fallbackVerdict,
-    note: run.reason === 'test-timeout' ? '运行超时未完成验证，建议延长单次时限后重测。'
+    note: run.testResult === 'passed' ? '本次测试全绿通过，如未发现遗漏场景或假绿，可确认为结果正常。'
+      : run.reason === 'test-timeout' ? '运行超时未完成验证，建议延长等待上限后重测。'
       : run.reason === 'flaky' || run.reason === 'flaky-rerun-clear' ? '复验翻绿，疑似抖动。'
       : `请结合失败摘要（${reasonLabel(run.reason)}）核对是否为代码真实问题。`,
     reason: 'model-unavailable',
@@ -834,7 +835,7 @@ export async function suggestRunReview(root, runId, { fetchImpl, preferModel = t
     `判定：${run.decision}，原因：${reasonLabel(run.reason)} (${run.reason || ''})，测试状态：${run.testResult}`,
     `范围：${run.scope}，失败用例：${(run.failing || []).slice(0, 8).join('、') || '无'}`,
     run.tail ? `错误尾部节选：\n${String(run.tail).slice(-1800)}` : '',
-    `可选结论：${run.decision === 'block' ? 'confirmed（确认真拦截） 或 false-block（误拦）' : run.testResult === 'passed' ? 'missed（漏测） 或 false-green（假绿）' : 'missed'}`,
+    `可选结论：${run.decision === 'block' ? 'confirmed（确认真拦截） 或 false-block（误拦）' : run.testResult === 'passed' ? 'confirmed（确认结果正常）、missed（漏测） 或 false-green（假绿）' : 'confirmed（确认属实） 或 missed（漏测）'}`,
   ].filter(Boolean).join('\n')
   const res = await invokeStructuredModel(root, {
     prompt: '请为这次门禁运行建议复核结论，只输出 JSON：{"verdict":"结论key","note":"50字以内的中文判断理由，给普通用户看"}\n\n' + contextLines,
@@ -850,7 +851,7 @@ export async function suggestRunReview(root, runId, { fetchImpl, preferModel = t
     fetchImpl,
   })
   const value = res.ok ? res.value : res.partial
-  const allowed = run.decision === 'block' ? ['confirmed', 'false-block'] : run.testResult === 'passed' ? ['missed', 'false-green'] : ['missed']
+  const allowed = run.decision === 'block' ? ['confirmed', 'false-block'] : run.testResult === 'passed' ? ['confirmed', 'missed', 'false-green'] : ['confirmed', 'missed']
   if (value?.verdict && allowed.includes(value.verdict) && typeof value.note === 'string' && value.note.trim()) {
     return { ok: true, source: 'model', verdict: value.verdict, note: value.note.trim().slice(0, 480) }
   }

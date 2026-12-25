@@ -415,10 +415,68 @@ export function listRuns(root, { session, offset = 0, limit = 10, decision, modu
   return { items, next: index < files.length ? index : null, unreadable }
 }
 
+export function runningProgressPath(root) {
+  return path.join(projectDir(root), 'gate-state', 'running-progress.json')
+}
+export function writeRunningProgress(root, data) {
+  try {
+    atomicWriteJson(runningProgressPath(root), { ...data, updatedAt: new Date().toISOString() })
+  } catch {}
+}
+export function clearRunningProgress(root) {
+  if (!root) return
+  try { fs.unlinkSync(runningProgressPath(root)) } catch {}
+}
+export function readRunningProgress(root) {
+  if (!root) return null
+  let data
+  try { data = JSON.parse(fs.readFileSync(runningProgressPath(root), 'utf8')) } catch { return null }
+  if (!data || data.active !== true) return null
+  let completed = 0, passed = 0, failed = 0, currentFile = null
+  if (data.casesFile) {
+    try {
+      const raw = fs.readFileSync(data.casesFile, 'utf8')
+      const lines = raw.split('\n')
+      // 若末尾未以换行结尾，忽略半截行以免误报 JSON 解析错误
+      if (!raw.endsWith('\n')) lines.pop()
+      for (const line of lines) {
+        if (!line.trim()) continue
+        try {
+          const ev = JSON.parse(line)
+          if (!ev) continue
+          completed++
+          if (ev.outcome === 'passed') passed++
+          else if (ev.outcome === 'failing') failed++
+          if (ev.file) currentFile = path.basename(String(ev.file))
+        } catch {}
+      }
+    } catch {}
+  }
+  const total = Number.isFinite(data.expectedTotal) && data.expectedTotal > 0 ? data.expectedTotal : null
+  const percent = total && completed > 0 ? Math.min(99, Math.round((completed / total) * 100)) : null
+  return {
+    active: true,
+    startedAt: data.startedAt || null,
+    runner: data.runner || null,
+    scope: data.scope || 'full',
+    label: data.label || null,
+    completed,
+    passed,
+    failed,
+    total,
+    percent,
+    currentFile,
+    cancellable: Boolean(data.cancellable),
+  }
+}
+
 export function reviewRun(root, id, verdict, note = '', options = {}) {
   const run = runDetail(root, id)
-  const allowed = run.decision === 'block' ? ['confirmed', 'false-block']
-    : run.testResult === 'passed' ? ['missed', 'false-green'] : ['missed']
+  const allowed = run.decision === 'block'
+    ? ['confirmed', 'false-block']
+    : run.testResult === 'passed'
+      ? ['confirmed', 'missed', 'false-green']
+      : ['confirmed', 'missed']
   if (!allowed.includes(verdict) || typeof note !== 'string' || note.length > 500) throw Error('复核结论或备注无效')
   const fromModel = options?.source === 'gate-model'
   const reviewFile = path.join(projectDir(root), 'reviews', id + '.json')

@@ -16,17 +16,21 @@ function canonicalPath(p) {
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved
 }
 
-export function observeNode(execute, replay = false) {
+export function observeNode(execute, replay = false, hooks = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-node-'))
   const trace = path.join(dir, 'files.jsonl')
+  const casesFile = trace + '.cases'
   const options = process.env.NODE_OPTIONS || ''
   const start = Date.now()
+  if (typeof hooks?.onTrace === 'function') {
+    try { hooks.onTrace(casesFile) } catch {}
+  }
   try {
     // L5 needs runner events with source locations. A loaded file and a bare name are insufficient.
     const stdoutReporter = replay ? 'spec' : 'tap'
     const reporter = ` --test-reporter=${stdoutReporter} --test-reporter-destination=stdout` +
       ' --test-reporter=' +
-      new URL('./case-reporter.mjs', import.meta.url).href + ' --test-reporter-destination=' + JSON.stringify((trace+'.cases').replaceAll('\\','/'))
+      new URL('./case-reporter.mjs', import.meta.url).href + ' --test-reporter-destination=' + JSON.stringify(casesFile.replaceAll('\\','/'))
     const result = execute({
       NODE_OPTIONS: (options + ' --require ' + JSON.stringify(probe) + reporter).trim(),
       // Keep the inherited NODE_OPTIONS (which already includes git-write-guard via guardEnvironment) for

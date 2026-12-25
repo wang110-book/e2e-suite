@@ -4,11 +4,12 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
-import { Worker } from 'node:worker_threads'
+import { fork, spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { createProjectService, projectTools, projectAppTools, resourceUri, mimeType, fromRoots } from './project.mjs'
 import { clearDeliveryCache } from '../lib/delivery.mjs'
 import { clearAssetCache } from '../lib/task-assets.mjs'
-import { hostSession } from '../lib/project-store.mjs'
+import { hostSession, clearRunningProgress } from '../lib/project-store.mjs'
 import { batchFeedback } from '../lib/feedback.mjs'
 import { findRoot, status, reset } from '../lib/gate-core.mjs'
 import { discoverFamily, buildPlan, readSkillContent } from '../lib/family.mjs'
@@ -208,22 +209,40 @@ export function createMcpRuntime(options = {}) {
 
   // Serialize worker tool runs per project root so two concurrent runs never race on baseline/state files.
   const rootLocks = new Map()
+  const activeChildByRoot = new Map()
+  function killProcessTree(child) {
+    if (!child || !child.pid) return
+    if (process.platform === 'win32') {
+      try { spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 4000 }) } catch {}
+    }
+    try { child.kill('SIGKILL') } catch {}
+  }
   function runInToolWorker(payload, root, name) {
+    const key = String(root || '')
     const runOne = () => new Promise((resolve, reject) => {
-      const worker = new Worker(new URL('./tool-worker.mjs', import.meta.url), {
-        workerData: payload,
-        execArgv: [],
+      const child = fork(fileURLToPath(new URL('./tool-worker.mjs', import.meta.url)), [], {
+        stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+        windowsHide: true,
+        env: { ...process.env, E2E_RUN_CANCELLABLE: '1' },
       })
-      activeWorkers.add(worker)
+      const entry = { child, cancelled: false, root: key }
+      activeWorkers.add(child)
+      activeChildByRoot.set(key, entry)
       let settled = false
       const finish = (fn, arg) => {
         if (settled) return
         settled = true
-        activeWorkers.delete(worker)
-        try { worker.terminate() } catch {}
+        activeWorkers.delete(child)
+        if (activeChildByRoot.get(key) === entry) activeChildByRoot.delete(key)
+        clearRunningProgress(root)
+        killProcessTree(child)
         fn(arg)
       }
-      worker.once('message', msg => {
+      child.once('message', msg => {
+        if (entry.cancelled) {
+          finish(resolve, { cancelled: true, message: '已手动停止本次测试运行' })
+          return
+        }
         if (msg?.ok) {
           clearDeliveryCache()
           clearAssetCache()
@@ -240,12 +259,17 @@ export function createMcpRuntime(options = {}) {
           finish(reject, err)
         }
       })
-      worker.once('error', err => finish(reject, err))
-      worker.once('exit', code => {
-        if (!settled) finish(reject, Error(`后台工具执行进程异常退出（code ${code}）`))
+      child.once('error', err => {
+        if (entry.cancelled) finish(resolve, { cancelled: true, message: '已手动停止本次测试运行' })
+        else finish(reject, err)
       })
+      child.once('exit', code => {
+        if (settled) return
+        if (entry.cancelled) finish(resolve, { cancelled: true, message: '已手动停止本次测试运行' })
+        else finish(reject, Error(`后台工具执行进程异常退出（code ${code}）`))
+      })
+      child.send(payload)
     })
-    const key = String(root || '')
     const prev = rootLocks.get(key) || Promise.resolve()
     const next = prev.catch(() => {}).then(runOne)
     rootLocks.set(key, next)
@@ -255,10 +279,10 @@ export function createMcpRuntime(options = {}) {
   }
 
   function cleanup() {
-    for (const w of activeWorkers) {
-      try { w.terminate() } catch {}
-    }
+    for (const entry of activeChildByRoot.values()) entry.cancelled = true
+    for (const w of activeWorkers) killProcessTree(w)
     activeWorkers.clear()
+    activeChildByRoot.clear()
     projects.terminateBackground()
   }
 
@@ -350,6 +374,19 @@ export function createMcpRuntime(options = {}) {
     if (name === 'project_pick_folder') return chooseProject(args)
     if (name === 'project_overview' && args?.view === 'projects' &&
       Object.keys(args).every(k => k === 'view' || k === 'refresh')) return listProjects(args.refresh === true)
+    if (name === 'modules_manage' && args?.action === 'cancel_run') {
+      const project = projects.resolveProject(args)
+      const rootKey = project ? String(project.root) : activeRootForPacks() ? String(activeRootForPacks()) : ''
+      const entry = rootKey ? activeChildByRoot.get(rootKey) : null
+      if (entry && !entry.cancelled) {
+        entry.cancelled = true
+        clearRunningProgress(rootKey)
+        killProcessTree(entry.child)
+        return { ok: true, cancelled: true, message: '已发送停止指令，正在终止测试进程' }
+      }
+      if (rootKey) clearRunningProgress(rootKey)
+      return { ok: true, cancelled: false, message: '当前没有正在运行的测试' }
+    }
     if ([...projectTools, ...projectAppTools].some(tool => tool.name === name)) {
       if (shouldUseWorker(name, args)) {
         const project = projects.resolveProject(args)

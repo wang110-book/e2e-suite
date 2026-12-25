@@ -559,5 +559,76 @@ test('dev-channel reports source version, __global__ update works without projec
   assert.match(html, /failure-group/, '应有分类折叠 failure-group')
   assert.match(html, /meta-grid/, '应有紧凑属性网格 meta-grid')
   assert.match(html, /scroll-list/, '长列表应限制高度并滚动')
-  assert.equal(html.includes('id="taskFoldBox" class="fold-main" open'), false, 'taskFoldBox 默认应折叠，让运行记录首屏可见')
+  assert.equal(html.includes('id="taskFoldBox"'), false, 'taskFoldBox 已从前端移除')
+  assert.equal(html.includes('id="custom"'), false, '单次设置按钮已从总览移除')
+  assert.match(html, /id="cancelRun"/, '应有一键停止按钮 #cancelRun')
+  assert.match(html, /class="dialog-head"/, '弹窗应使用固定右上角关闭按钮 .dialog-head/.dialog-close')
+  assert.match(html, /class="dialog-close"/, '弹窗应使用 .dialog-close 图标按钮')
+  assert.match(html, /const totalSec = Math\.round\(ms \/ 1000\)/, 'formatDuration 应先四舍五入总秒数防止 9 分 60 秒')
+})
+
+test('live progress, one-click cancel_run, dynamic testCaseDetail, and green-run review confirmed option', async t => {
+  const { appendRun, reviewRun, writeRunningProgress, readRunningProgress, clearRunningProgress } = await import('../../e2e-suite/lib/project-store.mjs')
+  const { suggestRunReview } = await import('../../e2e-suite/lib/qa-assistant.mjs')
+  const { testCaseDetail, listTestCases } = await import('../../e2e-suite/mcp/project.mjs')
+
+  // 1. Dynamic testCaseDetail resolves template-literal & string-concatenated case names (no 文件路径无效)
+  const detail = testCaseDetail(REPO, '', '补丁写入中断保留意图，重发只给恢复指引；历史失败来自无关方法，明确交接')
+  assert.equal(detail.file, 'tests/integration/repair-handoff.test.mjs')
+  assert.ok(detail.startLine >= 200)
+  assert.ok(detail.snippet.includes('补丁写入中断保留意图'))
+  const all = listTestCases(REPO)
+  assert.ok(all.filter(x => x.file).length >= 500)
+
+  // 2. Green run review allows 'confirmed' & suggestRunReview defaults to 'confirmed' (never 'missed')
+  const root = tmpProject({
+    'package.json': '{"scripts":{"test":"node --test"}}',
+    'tests/slow.test.mjs': "import test from 'node:test'; test('slow', () => new Promise(r => setTimeout(r, 15000)))\n",
+  })
+  t.after(() => cleanup(root))
+  const greenRun = appendRun(root, null, { decision: 'pass', reason: 'green', testResult: 'passed', scope: 'full', durationMs: 120, runner: 'node-test', module: '.' })
+  const sug = await suggestRunReview(root, greenRun.id, { preferModel: false })
+  assert.equal(sug.verdict, 'confirmed')
+  assert.doesNotMatch(sug.note, /失败摘要/)
+  const rv = reviewRun(root, greenRun.id, 'confirmed', '确认结果正常')
+  assert.equal(rv.verdict, 'confirmed')
+
+  // 3. readRunningProgress parses streaming case-reporter JSONL
+  const cf = path.join(root, 'live.cases.jsonl')
+  fs.writeFileSync(cf, JSON.stringify({ file: path.join(root, 'tests/a.test.mjs'), name: 'a', outcome: 'passed' }) + '\n' +
+    JSON.stringify({ file: path.join(root, 'tests/b.test.mjs'), name: 'b', outcome: 'failing' }) + '\n{"trunc')
+  writeRunningProgress(root, { active: true, startedAt: new Date().toISOString(), runner: 'node-test', scope: 'full', expectedTotal: 4, casesFile: cf, cancellable: true })
+  const prog = readRunningProgress(root)
+  assert.equal(prog.active, true)
+  assert.equal(prog.completed, 2)
+  assert.equal(prog.passed, 1)
+  assert.equal(prog.failed, 1)
+  assert.equal(prog.total, 4)
+  assert.equal(prog.percent, 50)
+  assert.equal(prog.currentFile, 'b.test.mjs')
+  clearRunningProgress(root)
+  assert.equal(readRunningProgress(root), null)
+
+  // 4. One-click cancel_run kills a running forked test process cleanly
+  const rt = createMcpRuntime({
+    env: { E2E_SUITE_HOST: 'antigravity', E2E_SUITE_FOLDER_PICKER: '0' },
+    surface: 'mcp-stdio',
+    strictRoots: true,
+    initialRoots: [root],
+  })
+  try {
+    await rt.handleMessage({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { clientInfo: { name: 'Antigravity' }, capabilities: { extensions: { 'com.google.antigravity/ui': {}, 'io.modelcontextprotocol/ui': {} } } } })
+    const ov = await rt.handleMessage({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'project_overview', arguments: { view: 'projects' } } })
+    const binding = ov.result.structuredContent.projects[0].binding
+    const runPromise = rt.handleMessage({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'project_run', arguments: { binding, once: {} } } })
+    await new Promise(r => setTimeout(r, 600))
+    const cancelRes = await rt.handleMessage({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'modules_manage', arguments: { binding, action: 'cancel_run' } } })
+    assert.equal(cancelRes.result.isError, false)
+    assert.equal(cancelRes.result.structuredContent.cancelled, true)
+    const runRes = await runPromise
+    assert.equal(runRes.result.isError, false)
+    assert.equal(runRes.result.structuredContent.cancelled, true)
+  } finally {
+    rt.cleanup()
+  }
 })

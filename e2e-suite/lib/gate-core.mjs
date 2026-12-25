@@ -32,7 +32,8 @@ import { inheritedCoverage } from './continuity.mjs'
 import { activeSelectionRules } from './l5-assets.mjs'
 import { testNames } from './task-assets.mjs'
 import { appendRun, hostSession, projectIdentity, projectDir, settingsFor, protectionFor, publishProtection, capabilities as available,
-  recordRecoveries, resetProtection, listRuns, runDetail, atomicWriteFile, atomicWriteJson } from './project-store.mjs'
+  recordRecoveries, resetProtection, listRuns, runDetail, atomicWriteFile, atomicWriteJson,
+  writeRunningProgress, clearRunningProgress } from './project-store.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
@@ -889,7 +890,7 @@ export function runGate(projectRoot, options = {}) {
   const started = Date.now()
   const attempts = []
   const deadline = started + (policy.budgetMs == null ? (options.ci ? Infinity : 86400000) : policy.budgetMs)
-  const context = { ...options, workspace, explicitDelivery: options.delivery === true, commit: undefined, delivery, strict, policy, attempts, deadline, layers: config.layers }
+  const context = { ...options, workspace, explicitDelivery: options.delivery === true, commit: undefined, delivery, strict, policy, attempts, deadline, startedAt: started, layers: config.layers }
   if (options.prepare) {
     context.full = context.force = true
     if (options.ci || typeof (options.requirement ?? '') !== 'string' || (options.requirement || '').length > 500) {
@@ -1136,8 +1137,32 @@ function evaluateGate(projectRoot, context) {
   // 首跑、补全和重跑使用相同的执行证据与异常检查。
   function attempt(step) {
     const execute = env => executeStep(step, (context.prepare || context.taskId) && plan.runner === 'pytest' ? { PYTHONDONTWRITEBYTECODE: '1', ...env } : env)
-    const result = observeMethods(plan.runner, context.check?.targets || context.methods, env => plan.runner === 'node-test'
-      ? observeNode(extra => execute({ ...env, ...extra }), !!context.replayFile) : execute(env), context.check?.testFiles)
+    const runProgressBase = {
+      active: true,
+      startedAt: new Date(context.startedAt || Date.now()).toISOString(),
+      runner: plan.runner,
+      scope: selection ? 'subset' : 'full',
+      expectedTotal: selection ? null : (protection?.total || null),
+      cancellable: process.env.E2E_RUN_CANCELLABLE === '1',
+    }
+    let result
+    if (plan.runner === 'node-test') {
+      try {
+        result = observeMethods(plan.runner, context.check?.targets || context.methods, env =>
+          observeNode(extra => execute({ ...env, ...extra }), !!context.replayFile, {
+            onTrace: casesFile => writeRunningProgress(projectRoot, { ...runProgressBase, casesFile }),
+          }), context.check?.testFiles)
+      } finally {
+        clearRunningProgress(projectRoot)
+      }
+    } else {
+      writeRunningProgress(projectRoot, runProgressBase)
+      try {
+        result = observeMethods(plan.runner, context.check?.targets || context.methods, env => execute(env), context.check?.testFiles)
+      } finally {
+        clearRunningProgress(projectRoot)
+      }
+    }
     const out = (result.stdout || '') + '\n' + (result.stderr || '')
     const failure = spawnFailure(result)
     const targets = context.check?.files ? [...new Set([...expected,...context.check.files])] : expected
@@ -1165,7 +1190,7 @@ function evaluateGate(projectRoot, context) {
       problem, evidence: observed, failing: names,
       targets: selection && ['pytest', 'gotest', 'node-test'].includes(plan.runner)
         ? (selection.targets || selection.args.slice(plan.runner === 'gotest' ? 1 : plan.test.args.length)) : undefined })
-    return { result, out, names, passed: [...observedPassedNames(plan.runner, out, caseEvents)], failedCount, parseIncomplete, problem, message: failure?.message }
+    return { result, out, names, passed: [...observedPassedNames(plan.runner, out, caseEvents)], caseEvents, failedCount, parseIncomplete, problem, message: failure?.message }
   }
   const unknown = (run, reason = run.problem) => {
     const missing = evidence.missing || []
@@ -1260,8 +1285,17 @@ function evaluateGate(projectRoot, context) {
       return R('block', 'prepare-failures', { runner: plan.runner, failing: names, messages: ['现有保护策略拒绝吸收本次失败。'] })
     }
     try {
+      const caseFiles = {}
+      if (Array.isArray(run.caseEvents)) {
+        for (const ev of run.caseEvents) {
+          if (!ev?.name || !ev?.file) continue
+          const rel = path.relative(projectRoot, String(ev.file)).replaceAll('\\', '/')
+          if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) caseFiles[String(ev.name)] = rel
+        }
+      }
       publishProtection(projectRoot, { commit: context.commit, runner: plan.runner, requirement: context.requirement || '',
         cases, failing: names, total: evidence.total, skipped: evidence.skipped,
+        ...(Object.keys(caseFiles).length ? { caseFiles } : {}),
         assertions:baselineAssertions(projectRoot,run.passed) })
       context.protection = protectionFor(projectRoot)
     } catch (error) { return R('unevaluated', 'prepare-conflict', { messages: [error.message] }) }
