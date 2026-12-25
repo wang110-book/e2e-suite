@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
   "root": "e2e-suite",
-  "version": "1.4.6",
-  "tag": "v1.4.6",
-  "generatedAt": "2026-12-25T02:10:41.963Z",
-  "notes": "### 修复\n- **开发版差异同步保护轨道身份（plugin.json name）**：开发版插件清单的 `name`（如 `e2e-suite-dev`）决定轨道独立身份（反重力硬性要求目录名 == 插件名 == config.json 键名）。此前开发版差异同步直接用仓库原版 `plugin.json` 覆盖，会把开发版插件名改回 `e2e-suite` 导致轨道混淆或反重力插件失效，且每次检查都误报 1 个文件待更新。现改为以源清单为基础合并保留本地 `name`：其余字段（版本、hooks 等）照常增量同步，仅 `name` 不同不再误报差异。",
+  "version": "1.4.7",
+  "tag": "v1.4.7",
+  "generatedAt": "2026-12-25T04:51:27.163Z",
+  "notes": "### 新增与改进\n- **主模型自助更新基线闭环（test_gate_reset）**：`test_gate_reset` 新增可选 `reason` 参数。主模型核实「用例改名/断言增强」并经用户同意后，调用 `test_gate_reset(reason)` 会先归档旧保护基线（保留 20 份）并清除，再自动闭环关联的测试保护类偏离告警（`coverage-reduced`/`frozen-test`/`assertion-review`，含已交主模型核实的 `sent` 状态），把核实结论写入 `resolutionNote`；闭环采用已解决归档而非写入 `dismissedSignatures`，不会永久屏蔽后续真实的同类偏离。随后主模型可直接调 `baseline_prepare` 建立新基线，无需用户去面板手点。\n- **目标守卫自动核销覆盖 `sent` 状态**：后续完整检查全绿通过时，已交主模型核实但未闭环的偏离提醒也会一并自动核销。\n- **修正工具描述与技能文档**：修正 `test_gate_run` 误导性的「更新基线」文案（实际不更新保护基线）；`gate-guide` 补充主模型合法重建基线四步流程、修正 `~/.e2e-suite` 数据目录说明；`test-namespace` 补充运行器/用例改名更新基线路径。",
   "files": {
     ".antigravity-plugin/plugin.json": {
-      "sha256": "f6055f26cc61dfcc84f396d0370f645a79517cbde4e41f8f1cd3dc494e65ee95",
+      "sha256": "cad91e70090272baa81cafd8e4cd383460f0053d3c704cc8521d3c120884d5a7",
       "size": 701
     },
     ".codex-plugin/mcp.json": {
@@ -15,7 +15,7 @@
       "size": 187
     },
     ".codex-plugin/plugin.json": {
-      "sha256": "d4e40150ba6650bc4ac67da571a3730472b7120fad86d358b91b29b91afb267e",
+      "sha256": "3733b0bd050144170fd38648de2a5de2a2cfcc5c6d893339c815203c1ebfa7e1",
       "size": 1346
     },
     ".mcp.json": {
@@ -23,7 +23,7 @@
       "size": 324
     },
     ".zcode-plugin/plugin.json": {
-      "sha256": "826b71e5a0582bc9b9e218eb788593cd5c8ac27900a89ac8ba7bfa45899c8dab",
+      "sha256": "50ae9147eed2b505a4eb7e227e26e92f5f302c87fa2684d757fb620ba6af400f",
       "size": 2366
     },
     "assets/project-tests.svg": {
@@ -327,8 +327,8 @@
       "size": 21712
     },
     "lib/qa-assistant.mjs": {
-      "sha256": "52ca7e2d95e9471dbf834a1cfda3576c2df3ebbe086a2b931add9b60c554138d",
-      "size": 50360
+      "sha256": "96409a282d4465c9b46786be3db275a03d39da068168346b5e9ce985eac1a039",
+      "size": 51207
     },
     "lib/qa-event.mjs": {
       "sha256": "d99c48f0a65876189fc4af0e1850e7cf38d28eae577fa7b973c851c85def6888",
@@ -387,16 +387,16 @@
       "size": 16471
     },
     "mcp/project.html": {
-      "sha256": "b21991488f04161aae51b1ea6f92e453d5de1b007851b094ab3b524a7a5b8fae",
+      "sha256": "3505975dd2db73399e02dd20ba73d1bb0de30d11e3eab6da3cbba88bc382277a",
       "size": 323780
     },
     "mcp/project.mjs": {
-      "sha256": "d1ca9e566078577874a8e2b64180f01afd0791577a1f38f6530e28a2febdb930",
+      "sha256": "6c9ba64e21e969afdf941f1670e67295d36a02281c3d351f7e0df78320a09c27",
       "size": 43030
     },
     "mcp/runtime.mjs": {
-      "sha256": "9a8ebc1640350e85627f892dfb4697757dc4e13ee2c974dc611c854edbe971aa",
-      "size": 21345
+      "sha256": "59b9d2d3df0351880ff5384abb759df03cc4c4f486f634d7d47d092cf52f7c69",
+      "size": 21803
     },
     "mcp/server.mjs": {
       "sha256": "155de7c30dc537f569c9c843f75e10878ac79556277a5850472f878353126810",
@@ -419,12 +419,12 @@
       "size": 7148
     },
     "skills/gate-guide/SKILL.md": {
-      "sha256": "4e9fb6b26bccf1d262bfd7266f732b47d3991f7636398029a72aae705fd7397e",
-      "size": 16182
+      "sha256": "14daecbd9fb9bc7e4f255c9eed4ce2f7e5fb05b7b3b51ed337c820b5e3559667",
+      "size": 17881
     },
     "skills/test-namespace/SKILL.md": {
-      "sha256": "2f5020d00de7c9c400f4736de3a16ba2af7773549ab88f8693cd2ebe9a781998",
-      "size": 7196
+      "sha256": "533e39529050dc47c840730674943cfb03621fb29a460209f19abf00924718b6",
+      "size": 7457
     }
   }
 }

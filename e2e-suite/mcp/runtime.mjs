@@ -12,12 +12,13 @@ import { hostSession } from '../lib/project-store.mjs'
 import { batchFeedback } from '../lib/feedback.mjs'
 import { findRoot, status, reset } from '../lib/gate-core.mjs'
 import { discoverFamily, buildPlan, readSkillContent } from '../lib/family.mjs'
+import { resolveGoalDrift } from '../lib/qa-assistant.mjs'
 import { isToolEnabled, packForTool, TOOL_PACK_LABELS } from '../lib/modules-store.mjs'
 import { detectHost } from '../lib/host-compat.mjs'
 import { pickFolder } from './folder-picker.mjs'
 import { recentChoices } from './antigravity-projects.mjs'
 
-export const SERVER = { name: 'e2e-suite', version: '1.4.6' }
+export const SERVER = { name: 'e2e-suite', version: '1.4.7' }
 export const CHATGPT_MIME_TYPE = 'text/html+skybridge'
 
 const EXTRA_TOOLS = [
@@ -28,13 +29,13 @@ const EXTRA_TOOLS = [
   },
   {
     name: 'test_gate_run',
-    description: '执行完整门禁判定并更新基线/绿史/脏标记（只读查询请用 test_gate_status）。',
+    description: '运行门禁判定（更新绿史，不改保护基线；查询用 test_gate_status）。',
     inputSchema: { type: 'object', properties: { project_root: { type: 'string' } }, additionalProperties: false },
   },
   {
     name: 'test_gate_reset',
-    description: '重置该项目基线、绿史与脏标记（仅在用户明确要求时使用）。',
-    inputSchema: { type: 'object', properties: { project_root: { type: 'string' } }, additionalProperties: false },
+    description: '重置基线/绿史（旧基线自动归档，仅用户明确要求时用）。',
+    inputSchema: { type: 'object', properties: { project_root: { type: 'string' }, reason: { type: 'string' } }, additionalProperties: false },
   },
   {
     name: 'family_skills',
@@ -351,7 +352,16 @@ export function createMcpRuntime(options = {}) {
         name, args, root, session: hostSession(), hostOptions, defaultView: 'compact', isGateRun: true,
       }, root, name)
     }
-    if (name === 'test_gate_reset') return { projectRoot: root, ...reset(root) }
+    if (name === 'test_gate_reset') {
+    const out = { projectRoot: root, ...reset(root), resolvedDriftCount: 0 }
+    if (args.reason && typeof args.reason === 'string' && args.reason.trim()) {
+      try {
+        const dr = resolveGoalDrift(root, 'baseline-related', { action: 'resolve', note: '基线已按核实结论重置归档。原因：' + args.reason.trim() })
+        out.resolvedDriftCount = dr.resolvedCount || 0
+      } catch {}
+    }
+    return out
+  }
     if (name === 'family_skills') {
       if (args?.skill !== undefined) return readSkillContent(root, args.skill)
       const all = discoverFamily(root, { includeDisabled: args?.include_disabled === true })

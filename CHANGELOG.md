@@ -3,6 +3,13 @@
 按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 格式，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 记录本插件**对外行为**的变化；内部重构与测试补充不单列。
 
+## 1.4.7 — 2026-12-25
+
+### 新增与改进
+- **主模型自助更新基线闭环（test_gate_reset）**：`test_gate_reset` 新增可选 `reason` 参数。主模型核实「用例改名/断言增强」并经用户同意后，调用 `test_gate_reset(reason)` 会先归档旧保护基线（保留 20 份）并清除，再自动闭环关联的测试保护类偏离告警（`coverage-reduced`/`frozen-test`/`assertion-review`，含已交主模型核实的 `sent` 状态），把核实结论写入 `resolutionNote`；闭环采用已解决归档而非写入 `dismissedSignatures`，不会永久屏蔽后续真实的同类偏离。随后主模型可直接调 `baseline_prepare` 建立新基线，无需用户去面板手点。
+- **目标守卫自动核销覆盖 `sent` 状态**：后续完整检查全绿通过时，已交主模型核实但未闭环的偏离提醒也会一并自动核销。
+- **修正工具描述与技能文档**：修正 `test_gate_run` 误导性的「更新基线」文案（实际不更新保护基线）；`gate-guide` 补充主模型合法重建基线四步流程、修正 `~/.e2e-suite` 数据目录说明；`test-namespace` 补充运行器/用例改名更新基线路径。
+
 ## 1.4.6 — 2026-12-25
 
 ### 修复

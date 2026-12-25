@@ -692,7 +692,7 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
       timeline: window.items.map(({id,at,decision,testResult,pending,durationMs}) => ({id,at,decision,testResult,pending,durationMs})), taskFlow: taskFlow(root),
       l5, gateModel, gateStatus, family, modules, qa,
       channelInfo: (() => { const m = readChannelMarker(); return { channel: m.channel || 'stable', devSourceDir: m.devSourceDir || null } })(),
-      host: hostInfo(), buildId:runtimeBuild(), serverVersion: '1.4.6', recentFailures:recentFailures(observed,baseline?.id),
+      host: hostInfo(), buildId:runtimeBuild(), serverVersion: '1.4.7', recentFailures:recentFailures(observed,baseline?.id),
       protection, background: activeBackground, autoBaseline, task,
       autoRepair: old?.autoRepair ?? config.values.autoRepair,
       lastRun: runs.items[0] || legacy(root, 'last-run.json'),
