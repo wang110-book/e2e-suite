@@ -1783,7 +1783,8 @@
   function verdictLabel(code, run) {
     if (code === 'confirmed') {
       if (run?.decision === 'block') return '确认真实问题'
-      if (run?.testResult === 'passed') return '确认结果正常'
+      if (run?.decision === 'pass' && run?.testResult === 'passed') return '确认结果正常'
+      if (run?.decision === 'pass') return '确认基线/已知失败放行'
       return '确认属实（未完成验证）'
     }
     return verdicts[code] || code
@@ -5169,7 +5170,7 @@
       submit.type = 'button'; submit.className = 'primary'
       const options = run.decision === 'block'
         ? ['confirmed', 'false-block']
-        : run.testResult === 'passed'
+        : run.decision === 'pass' && run.testResult === 'passed'
           ? ['confirmed', 'missed', 'false-green']
           : ['confirmed', 'missed']
       verdict.append(new Option('选择结论', ''), ...options.map(k => new Option(verdictLabel(k, run), k)))
@@ -5195,12 +5196,20 @@
             const s = await bound('qa_assist', { action: 'suggest_review', runId: run.id })
             if (s.verdict && options.includes(s.verdict)) { verdict.value = s.verdict; verdict.dispatchEvent(new Event('change')) }
             if (s.note) { note.value = s.note; note.dispatchEvent(new Event('input')) }
-            notify(
+            const evLabels = { 'git-diff': '代码 Diff', 'error-tail': '报错堆栈', 'test-snippet': '失败用例源码' }
+          const used = Array.isArray(s.evidenceUsed) && s.evidenceUsed.length
+            ? s.evidenceUsed.map(k => evLabels[k] || k).join(' + ')
+            : ''
+          notify(
             s.source === 'model'
-              ? '已填入分析模型建议，请核对后点击提交'
-              : s.reason === 'reasoning-token-exhausted'
-                ? '模型思考耗尽了最大输出 Token，已按本地规则预填（可在设置调高最大输出 Token）'
-                : '模型未给出建议，已按本地规则预填，可自行修改',
+              ? (used ? `已结合 ${used} 生成分析模型建议，请核对后点击提交` : '已填入分析模型建议，请核对后点击提交')
+              : s.reason === 'rule-determined'
+                ? '该状态由门禁规则直接定性，已按本地规则填入准确说明（无需调用模型）'
+                : s.reason === 'insufficient-evidence'
+                  ? '缺少代码改动 Diff，仅凭通过摘要无法判断漏测或假绿；已按本地规则预填'
+                  : s.reason === 'reasoning-token-exhausted'
+                    ? '模型思考耗尽了最大输出 Token，已按本地规则预填（可在设置调高最大输出 Token）'
+                    : '模型未给出建议，已按本地规则预填，可自行修改',
             s.source === 'model' ? 'ok' : undefined,
           )
           }).finally(() => { if (suggestBtn.isConnected) { suggestBtn.disabled = false; suggestBtn.textContent = '让分析模型建议结论' } })

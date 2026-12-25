@@ -17,6 +17,7 @@ import { modulesConfig, updateModulesConfig } from './modules-store.mjs'
 import { gateModelConfig, invokeStructuredModel } from './gate-model.mjs'
 import { l5Summary, proposeAndVerifyCandidate, proposeCandidate } from './l5-assets.mjs'
 import { discoverFamily, buildPlan, applyContractBlock, parseContract, KNOWN_PHASES } from './family.mjs'
+import { inventory } from './task-assets.mjs'
 
 const hash = v => createHash('sha256').update(String(v)).digest('hex').slice(0, 16)
 const nowIso = () => new Date().toISOString()
@@ -823,25 +824,175 @@ const TRIGGER_LABELS = {
   'auto-baseline': '自动建立基线',
 }
 
-// Human-verifiable prefill: model suggests a verdict for manual confirmation, never writes automatically.
+const REVIEW_SKIP_FILE_RE = /(?:^|\/)(?:update-manifest\.json|package-lock\.json|yarn\.lock|pnpm-lock\.yaml)$|\.(?:png|jpe?g|webp|gif|pdf|zip|woff2?|ico)$/i
+
+function extractReviewCodeDiff(root, run, maxChars = 5500) {
+  const changed = Array.isArray(run?.changedFiles) ? run.changedFiles : []
+  const targetFiles = changed
+    .map(f => String(f || '').replace(/\\/g, '/').trim())
+    .filter(f => f && !f.startsWith('..') && !path.isAbsolute(f) && !REVIEW_SKIP_FILE_RE.test(f))
+    .slice(0, 10)
+  if (!targetFiles.length) return ''
+  let diff = safeGit(root, ['diff', '--unified=3', '--', ...targetFiles], maxChars)
+  if (!diff.trim()) diff = safeGit(root, ['diff', '--cached', '--unified=3', '--', ...targetFiles], maxChars)
+  if (!diff.trim() && /^[0-9a-f]{7,40}$/i.test(String(run?.commit || ''))) {
+    diff = safeGit(root, ['show', '--format=', '--unified=3', String(run.commit), '--', ...targetFiles], maxChars)
+  }
+  return diff.trim() ? redactDiagnostic(diff).slice(0, maxChars).trim() : ''
+}
+
+function extractFailingTestSnippets(root, failing, maxSnippets = 2) {
+  if (!Array.isArray(failing) || !failing.length) return []
+  let tests = []
+  try { tests = inventory(root).tests || [] } catch { tests = [] }
+  const out = []
+  const normRoot = path.resolve(root)
+  for (const rawName of failing) {
+    if (out.length >= maxSnippets) break
+    const name = String(rawName || '').trim()
+    if (!name) continue
+    let relFile = ''
+    let text = ''
+    // 1. Direct file path match (e.g. file-level failure entry)
+    const candidateAbs = path.isAbsolute(name) ? path.resolve(name) : path.resolve(normRoot, name)
+    const normCheck = process.platform === 'win32'
+      ? candidateAbs.toLowerCase().startsWith(normRoot.toLowerCase() + path.sep)
+      : candidateAbs.startsWith(normRoot + path.sep)
+    if (normCheck && fs.existsSync(candidateAbs) && fs.statSync(candidateAbs).isFile()) {
+      relFile = path.relative(normRoot, candidateAbs).replace(/\\/g, '/')
+      try { text = fs.readFileSync(candidateAbs, 'utf8') } catch { continue }
+    } else {
+      // 2. Static case name match in inventory
+      const hit = tests.find(t => (t.names || []).includes(name))
+      if (hit?.file) {
+        relFile = hit.file
+        try { text = fs.readFileSync(path.join(normRoot, hit.file), 'utf8') } catch { continue }
+      } else {
+        // 3. Dynamic template-literal / prefix-concat match
+        for (const t of tests) {
+          if (!t?.file || /\.py$/i.test(t.file)) continue
+          let content
+          try { content = fs.readFileSync(path.join(normRoot, t.file), 'utf8') } catch { continue }
+          let matched = false
+          for (const m of content.matchAll(/\b(?:test|it)\s*\(\s*`([^`]+)`/g)) {
+            const tpl = m[1]
+            if (tpl.replace(/\$\{[^}]*\}/g, '').trim().length < 4) continue
+            const reStr = '^' + tpl.split(/\$\{[^}]*\}/).map(seg => seg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*?') + '$'
+            try { if (new RegExp(reStr).test(name)) { matched = true; break } } catch {}
+          }
+          if (!matched) {
+            for (const m of content.matchAll(/\b(?:test|it)\s*\(\s*(['"])([^'"]{6,})\1\s*\+/g)) {
+              if (name.startsWith(m[2])) { matched = true; break }
+            }
+          }
+          if (matched) { relFile = t.file; text = content; break }
+        }
+      }
+    }
+    if (!relFile || !text) continue
+    const lines = text.split(/\r?\n/)
+    let lineIdx = lines.findIndex(l => l.includes(`'${name}'`) || l.includes(`"${name}"`) || l.includes('def ' + name.split('::').pop() + '('))
+    if (lineIdx < 0) lineIdx = 0
+    const start = Math.max(0, lineIdx - 2)
+    const end = Math.min(lines.length, start + 28)
+    const snippet = redactDiagnostic(lines.slice(start, end).join('\n')).slice(0, 1100)
+    out.push({ name, file: relFile, startLine: start + 1, snippet })
+  }
+  return out
+}
+
+function buildDeterministicReview(run) {
+  const triggerText = TRIGGER_LABELS[run.trigger] || run.trigger || ''
+  const secs = Number.isFinite(run.durationMs) ? Math.round(run.durationMs / 1000) : null
+  const changedCount = Array.isArray(run.changedFiles) ? run.changedFiles.length : 0
+  const failingCount = Array.isArray(run.failing) ? run.failing.length : 0
+  const firstMsg = Array.isArray(run.messages) && run.messages.length ? String(run.messages[0]).trim().slice(0, 140) : ''
+
+  if (run.decision === 'pass' && run.testResult === 'passed') {
+    return '本次测试全绿通过，如未发现遗漏场景或假绿，可确认为结果正常。'
+  }
+  if (run.reason === 'test-timeout') {
+    return `${triggerText || '本次'}测试${secs != null ? `运行 ${secs} 秒后` : ''}超时未完成验证，建议延长等待上限或排查慢用例后重测。`
+  }
+  if (run.reason === 'large-change') {
+    return `本次涉及 ${changedCount || '多'} 个文件改动，轻量交付证据不足；虽测试通过，仍需完整任务流程核对需求与保护范围。`
+  }
+  if (run.reason === 'coverage-reduced') {
+    const missingCount = Array.isArray(run.missingCases) ? run.missingCases.length : 0
+    return `受保护用例缺失或被跳过${missingCount ? `（共 ${missingCount} 项）` : ''}，无法完成验证；请补齐用例后重跑。`
+  }
+  if (run.reason === 'prepared-failures') {
+    return `建立修改前基线阶段，已记录 ${failingCount} 项既有失败作为基线（不代表新增回归）。`
+  }
+  if (run.reason === 'known-failures') {
+    return `失败用例（${failingCount} 项）均在基线已知失败范围内，未发现新增回归。`
+  }
+  if (run.reason === 'clean-revision-required') {
+    return '建立保护基线要求工作区处于干净提交状态，本次未执行测试；提交或暂存改动后重试。'
+  }
+  if (run.reason === 'assertion-review') {
+    return '检测到旧测试断言或输入范围变更，请人工核对原预期后再确认放行。'
+  }
+  if (run.reason === 'flaky' || run.reason === 'flaky-rerun-clear') {
+    return '复验翻绿，疑似抖动。'
+  }
+  const head = [triggerText, `原因：${reasonLabel(run.reason)}`].filter(Boolean).join(' · ')
+  return firstMsg ? `${head}。${firstMsg}` : `请结合运行明细（${head}）核对是否为真实问题。`
+}
+
+// Human-verifiable prefill: model suggests a verdict only when real code evidence exists, never writes automatically.
 export async function suggestRunReview(root, runId, { fetchImpl, preferModel = true } = {}) {
   const run = runDetail(root, runId)
-  const fallbackVerdict = 'confirmed'
+  const isBlock = run.decision === 'block'
+  const isCleanPass = run.decision === 'pass' && run.testResult === 'passed'
+  const deterministicNote = buildDeterministicReview(run)
   const deterministic = {
-    ok: false, source: 'deterministic', verdict: fallbackVerdict,
-    note: run.testResult === 'passed' ? '本次测试全绿通过，如未发现遗漏场景或假绿，可确认为结果正常。'
-      : run.reason === 'test-timeout' ? '运行超时未完成验证，建议延长等待上限后重测。'
-      : run.reason === 'flaky' || run.reason === 'flaky-rerun-clear' ? '复验翻绿，疑似抖动。'
-      : `请结合失败摘要（${reasonLabel(run.reason)}）核对是否为代码真实问题。`,
-    reason: 'model-unavailable',
+    ok: false, source: 'deterministic', verdict: 'confirmed', note: deterministicNote, reason: 'model-unavailable',
   }
+
+  // Rule-determined states (unevaluated / baseline pass / known failures): 0ms exact note, never waste or mislead with model guessing.
+  if (!isBlock && !isCleanPass) {
+    return { ...deterministic, reason: 'rule-determined' }
+  }
+
   const gm = gateModelConfig(root)
   if (!preferModel || !gm.enabled || gm.autoTriggers?.failureDiagnosis === false) {
     return { ...deterministic, reason: gm.enabled ? 'disabled-trigger' : 'disabled' }
   }
+
   const changedFiles = Array.isArray(run.changedFiles) ? run.changedFiles : []
   const failing = Array.isArray(run.failing) ? run.failing : []
-  const tail = run.tail || run.attempts?.at(-1)?.tail || ''
+  const canInspectCode = gm.dataScope === 'diff-and-errors'
+  const evidenceUsed = []
+
+  let codeDiff = ''
+  let tail = ''
+  let snippets = []
+
+  if (isCleanPass) {
+    codeDiff = canInspectCode ? extractReviewCodeDiff(root, run, 5500) : ''
+    if (!codeDiff) {
+      return {
+        ...deterministic,
+        note: canInspectCode
+          ? '本次全绿运行未捕获到代码改动 Diff（仅凭通过摘要无法判断是否漏测或假绿）；若确认无遗漏可按正常通过归档。'
+          : '当前分析模型数据范围仅为摘要（summary-only），未提供代码 Diff 无法判断漏测或假绿；如需审核请改为 diff-and-errors。',
+        reason: 'insufficient-evidence',
+      }
+    }
+    evidenceUsed.push('git-diff')
+  } else {
+    // block run: gather all real evidence available
+    if (canInspectCode) {
+      tail = String(run.tail || run.attempts?.at(-1)?.tail || '').trim()
+      if (tail) evidenceUsed.push('error-tail')
+      snippets = extractFailingTestSnippets(root, failing, 2)
+      if (snippets.length) evidenceUsed.push('test-snippet')
+      codeDiff = extractReviewCodeDiff(root, run, 4000)
+      if (codeDiff) evidenceUsed.push('git-diff')
+    }
+  }
+
   const contextLines = [
     `判定：${run.decision}，原因：${reasonLabel(run.reason)} (${run.reason || ''})，测试状态：${run.testResult}`,
     `触发方式：${TRIGGER_LABELS[run.trigger] || run.trigger || '未知'} (${run.trigger || ''})，范围：${run.scope}，耗时：${Number.isFinite(run.durationMs) ? Math.round(run.durationMs / 1000) + ' 秒' : '未知'}`,
@@ -850,16 +1001,19 @@ export async function suggestRunReview(root, runId, { fetchImpl, preferModel = t
     Array.isArray(run.messages) && run.messages.length ? `门禁说明：${run.messages.map(m => String(m).trim()).filter(Boolean).join('；').slice(0, 800)}` : '',
     `失败用例（共 ${failing.length} 项）：${failing.slice(0, 8).join('、') || '无'}`,
     Array.isArray(run.attempts) && run.attempts.length ? `执行步骤：${run.attempts.map(a => `${a.stage || 'test'}(status=${a.status ?? '?'}, elapsed=${Math.round((a.timing?.elapsedMs || 0) / 1000)}s${a.problem ? ', problem=' + a.problem : ''})`).join('；')}` : '',
-    tail ? `错误尾部节选：\n${redactDiagnostic(String(tail)).slice(-1800)}` : '',
-    `可选结论：${run.decision === 'block' ? 'confirmed（确认真拦截） 或 false-block（误拦）' : run.testResult === 'passed' ? 'confirmed（确认结果正常）、missed（漏测） 或 false-green（假绿）' : 'confirmed（确认属实） 或 missed（漏测）'}`,
+    codeDiff ? `代码改动 Diff：\n${codeDiff}` : '',
+    snippets.length ? `失败用例源码片段：\n${snippets.map(s => `--- ${s.file}:${s.startLine} (${s.name}) ---\n${s.snippet}`).join('\n')}` : '',
+    tail ? `错误尾部节选：\n${redactDiagnostic(tail).slice(-1800)}` : '',
+    `本次可用代码证据：${evidenceUsed.length ? evidenceUsed.join(', ') : '无（仅元数据摘要）'}`,
+    `可选结论：${isBlock ? 'confirmed（确认真拦截） 或 false-block（误拦）' : 'confirmed（确认结果正常）、missed（漏测） 或 false-green（假绿）'}`,
   ].filter(Boolean).join('\n')
-  const systemText = run.decision === 'block'
-    ? '你是测试门禁复核助手。当前运行被门禁拦截（block）。仅在证据明确支持环境/工具误判时建议 false-block；证据不足或为真实失败时建议 confirmed。绝不建议跳过真实失败。只输出一行严格 JSON。'
-    : run.testResult === 'passed'
-      ? '你是测试门禁复核助手。当前运行测试全绿通过。仅依据给定运行证据判断：未见漏测或假绿证据时建议 confirmed；不要凭空猜测漏测，不要提及误拦。只输出一行严格 JSON。'
-      : '你是测试门禁复核助手。当前运行属于未完成验证或基线/已知失败放行，并非拦截。请结合触发方式、门禁说明与退出码判断原判定是否属实（confirmed），仅在有明确漏测证据时建议 missed，不要提及误拦。只输出一行严格 JSON。'
+
+  const systemText = isBlock
+    ? '你是测试门禁复核助手。请严格依据给定的报错堆栈、失败用例源码和代码改动 Diff，判断本次拦截是真实代码/回归问题（confirmed）还是环境/端口/工具误判（false-block）。证据不足时保守建议 confirmed，绝不凭空编造原因，绝不建议跳过真实失败。只输出一行严格 JSON。'
+    : '你是测试代码审计助手。本次运行虽然全绿通过，请严格检查给定的代码改动 Diff：1) 若改动了测试断言并明显弱化/删除校验/写死恒真，建议 false-green；2) 若新增了重要业务分支/错误处理/边界条件却没有相应测试改动，建议 missed；3) 若改动与测试覆盖匹配且断言合理，建议 confirmed。只输出一行严格 JSON。'
+
   const res = await invokeStructuredModel(root, {
-    prompt: '请为这次门禁运行建议复核结论，只输出一行 JSON：{"verdict":"结论key","note":"50字以内的中文判断理由，给普通用户看"}\n\n' + contextLines,
+    prompt: '请为这次门禁运行建议复核结论，只输出一行 JSON：{"verdict":"结论key","note":"50字以内的中文判断理由，直接引用证据"}\n\n' + contextLines,
     purpose: 'review-suggestion',
     systemText,
     schemaSpec: {
@@ -868,13 +1022,13 @@ export async function suggestRunReview(root, runId, { fetchImpl, preferModel = t
         note: { type: 'string', required: true },
       },
     },
-    inputs: run,
+    inputs: { ...run, tail: '' }, // tail already included and redacted once above
     fetchImpl,
   })
   const value = res.ok ? res.value : res.partial
-  const allowed = run.decision === 'block' ? ['confirmed', 'false-block'] : run.testResult === 'passed' ? ['confirmed', 'missed', 'false-green'] : ['confirmed', 'missed']
+  const allowed = isBlock ? ['confirmed', 'false-block'] : ['confirmed', 'missed', 'false-green']
   if (value?.verdict && allowed.includes(value.verdict) && typeof value.note === 'string' && value.note.trim()) {
-    return { ok: true, source: 'model', verdict: value.verdict, note: value.note.trim().slice(0, 480) }
+    return { ok: true, source: 'model', verdict: value.verdict, note: value.note.trim().slice(0, 480), evidenceUsed }
   }
   return { ...deterministic, reason: res.reason || 'schema-mismatch' }
 }

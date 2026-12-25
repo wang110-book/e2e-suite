@@ -1344,6 +1344,7 @@ function evaluateGate(projectRoot, context) {
     const missingCases = required.filter(name => !seen.has(name))
     if (unmappedSelection || missingCases.length || evidence.total == null || (protection && !selection && evidence.total - evidence.skipped < protection.total - protection.skipped)) {
       return R('unevaluated', 'coverage-reduced', { runner: plan.runner, missingCases, failing: attempted.names,
+        ...(attempted.out ? { tail: redactDiagnostic(attempted.out).slice(-3000) } : {}),
         messages: ['受保护用例缺失或跳过，无法完成验证：' + (missingCases.slice(0, 6).join(', ') || '选测范围无法核对基线用例')] })
     }
     if (attempted.names.some(n => passed.has(n)) || seen.size !== evidence.total - evidence.skipped) {
@@ -1362,6 +1363,7 @@ function evaluateGate(projectRoot, context) {
     const newFailure = names.some(n=>!protection.failing.includes(n))
     if (changed.length) return R(newFailure ? 'block' : 'unevaluated','assertion-review',{
       runner:plan.runner,changedAssertions:changed,reviewFiles,assetChanges,failing:names,testResult:t.status===0?'passed':'failed',
+      ...(out ? { tail: redactDiagnostic(out).slice(-3000) } : {}),
       nextAction:{action:'restore-or-confirm-assertion',files:[...new Set(reviewFiles.map(f=>f.file))].slice(0,5),hint:'请恢复被弱化或修改的旧测试断言，或另建独立测试文件覆盖新预期。'},
       messages:['旧测试的断言、输入范围、入口或位置发生变化，请核对原预期。未确认等价：'+changed.slice(0,5).join(', ')]})
   }
@@ -1458,12 +1460,14 @@ function evaluateGate(projectRoot, context) {
         tail: redactDiagnostic(out).slice(-3000) })
     }
     if (dirtyFiles.length) return R('unevaluated', 'baseline-unknown', { runner: plan.runner, failing: names,
+      ...(out ? { tail: redactDiagnostic(out).slice(-3000) } : {}),
       messages: ['缺少修改前证据，本次失败待核实，不计入历史失败：' + names.join(', ')] })
     // 未检测到改动时兼容旧的本地观察基线。它不是显式的修改前证据。
     saveBaseline(st, projectRoot, { failing: names, signature: outSig, failedCount })
     clearMarker()
     log(st, `基线登记：${names.length} 个已知失败 — 首放`)
     return R('pass', 'baseline-created', { runner: plan.runner, failing: names,
+      ...(out ? { tail: redactDiagnostic(out).slice(-3000) } : {}),
       messages: [`已记录首次完整观察的 ${names.length} 个失败，修改前状态未知`] })
   }
 
@@ -1471,6 +1475,7 @@ function evaluateGate(projectRoot, context) {
   // 此刻拿到的是全量可解析红盘，用它补全基线，绝不把未纳入基线的既有红当成新增失败。
   if (base.partial || ((base.failing || []).length === 0 && base.signature)) {
     if (dirtyFiles.length) return R('unevaluated', 'baseline-unknown', { runner: plan.runner, failing: names,
+      ...(out ? { tail: redactDiagnostic(out).slice(-3000) } : {}),
       messages: ['旧基线证据不完整，未用改动后的失败覆盖历史记录。'] })
     saveBaseline(st, projectRoot, { failing: names, signature: outSig, failedCount })
     clearMarker()
@@ -1488,6 +1493,7 @@ function evaluateGate(projectRoot, context) {
   if (fresh.length) {
     if (policy.values.profile === 'light') {
       return R('unevaluated', 'retry-pending', { runner: plan.runner, fresh,
+        ...(out ? { tail: redactDiagnostic(out).slice(-3000) } : {}),
         messages: ['轻量检查发现新增失败，待复验：' + fresh.join(', ')] })
     }
     log(st, `新增失败 ${fresh.length} 个 — 重跑一次甄别抖动`)
@@ -1524,7 +1530,8 @@ function evaluateGate(projectRoot, context) {
 
   clearMarker()
   log(st, `失败 ${names.length} 个均在基线/隔离内 — 放行`)
-  return R('pass', 'known-failures', { runner: plan.runner, failing: names })
+  return R('pass', 'known-failures', { runner: plan.runner, failing: names,
+    ...(out ? { tail: redactDiagnostic(out).slice(-3000) } : {}) })
 }
 
 export function status(projectRoot) {

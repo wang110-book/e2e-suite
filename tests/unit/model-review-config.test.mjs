@@ -233,10 +233,11 @@ test('MCP 层支持 reason 过滤运行记录与 qa_assist 复核建议/原因�
   assert.ok(summary && (summary.summary || Array.isArray(summary.groups)), JSON.stringify(summary))
 })
 
-test('分析模型默认值、推理截断诊断与 suggestRunReview 上下文/提示词分流', async t => {
+test('分析模型默认值、推理截断诊断与 Route A 真实证据分流', async t => {
   const root = tmpProject({
     'package.json': '{"scripts":{"test":"node --test"}}',
-    'tests/a.test.mjs': "import test from 'node:test'; test('a', () => {})\n",
+    'src/price.mjs': 'export const price = n => n * 0.9\n',
+    'tests/a.test.mjs': "import test from 'node:test'\nimport assert from 'node:assert/strict'\nimport { price } from '../src/price.mjs'\ntest('discount check', () => { assert.equal(price(100), 90) })\n",
   })
   t.after(() => cleanup(root))
   commitFixture(root)
@@ -251,24 +252,71 @@ test('分析模型默认值、推理截断诊断与 suggestRunReview 上下文/�
     dataScope: 'diff-and-errors', reasoningEffort: 'medium',
   })
 
+  // Route 1: unevaluated + passed (large-change) 不再误归为全绿正常，0ms 本地返回且拒绝 false-green
+  const unevalPass = appendRun(root, 's1', {
+    decision: 'unevaluated', reason: 'large-change', testResult: 'passed',
+    scope: 'full', trigger: 'stop', durationMs: 12000, module: '.', runner: 'node-test',
+    changedFiles: ['src/price.mjs'],
+    messages: ['轻量交付证据不足，请使用完整任务流程核对需求与保护范围。'],
+  })
+  assert.throws(() => reviewRun(root, unevalPass.id, 'false-green', '不应允许'), /复核结论或备注无效/)
+  let shouldNotCall = 0
+  const r1 = await QA.suggestRunReview(root, unevalPass.id, {
+    fetchImpl: async () => { shouldNotCall++; throw Error('should not call model') },
+  })
+  assert.equal(shouldNotCall, 0)
+  assert.equal(r1.reason, 'rule-determined')
+  assert.match(r1.note, /轻量交付证据不足/)
+
+  // Route 2a: clean pass without changedFiles/diff -> insufficient-evidence, 不空跑模型
+  const emptyGreen = appendRun(root, 's1', {
+    decision: 'pass', reason: 'green', testResult: 'passed',
+    scope: 'full', trigger: 'manual', durationMs: 1000, module: '.', runner: 'node-test',
+    changedFiles: [],
+  })
+  const r2a = await QA.suggestRunReview(root, emptyGreen.id, {
+    fetchImpl: async () => { shouldNotCall++; throw Error('should not call model') },
+  })
+  assert.equal(shouldNotCall, 0)
+  assert.equal(r2a.reason, 'insufficient-evidence')
+
+  // Route 2b: clean pass WITH real git diff -> 把真实 diff 喂给模型，支持返回 false-green/missed/confirmed
+  fs.writeFileSync(path.join(root, 'tests/a.test.mjs'),
+    "import test from 'node:test'\nimport assert from 'node:assert/strict'\ntest('discount check', () => { assert.ok(true) })\n")
   const captured = []
-  const run = appendRun(root, 's1', {
-    decision: 'unevaluated',
-    reason: 'coverage-reduced',
-    testResult: 'unknown',
+  const diffGreen = appendRun(root, 's1', {
+    decision: 'pass', reason: 'green', testResult: 'passed',
+    scope: 'full', trigger: 'manual', durationMs: 1000, module: '.', runner: 'node-test',
+    changedFiles: ['tests/a.test.mjs'],
+  })
+  const r2b = await QA.suggestRunReview(root, diffGreen.id, {
+    fetchImpl: async (_url, init) => {
+      captured.push(JSON.parse(init.body))
+      return jsonResponse({ choices: [{ finish_reason: 'stop', message: { content: '{"verdict":"false-green","note":"断言被弱化为 assert.ok(true)"}' } }] })
+    },
+  })
+  assert.equal(r2b.ok, true)
+  assert.equal(r2b.verdict, 'false-green')
+  assert.deepEqual(r2b.evidenceUsed, ['git-diff'])
+  assert.match(captured[0].messages[1].content, /assert\.ok\(true\)/)
+  assert.match(captured[0].messages[1].content, /assert\.equal\(price\(100\), 90\)/)
+
+  // Route 3: block run carries error-tail + failing test snippet + git-diff + reasoning-token-exhausted check
+  const blockRun = appendRun(root, 's1', {
+    decision: 'block',
+    reason: 'strict-failures',
+    testResult: 'failed',
     scope: 'full',
     trigger: 'manual',
     durationMs: 12000,
     module: '.',
     runner: 'node-test',
-    changedFiles: ['e2e-suite/lib/gate-model.mjs'],
-    protection: { total: 384, failing: [] },
-    messages: ['受保护用例缺失或跳过：repair-handoff.test.mjs'],
+    failing: ['discount check'],
+    changedFiles: ['tests/a.test.mjs'],
+    protection: { total: 1, failing: [] },
     attempts: [{ stage: 'test', status: 1, timing: { elapsedMs: 11800 }, tail: 'AssertionError: boom-from-attempt-tail' }],
   })
-
-  // 1. 推理链耗尽 max_tokens 时明确返回 reasoning-token-exhausted，同时验证请求体与上下文
-  const exhausted = await QA.suggestRunReview(root, run.id, {
+  const exhausted = await QA.suggestRunReview(root, blockRun.id, {
     fetchImpl: async (_url, init) => {
       captured.push(JSON.parse(init.body))
       return jsonResponse({
@@ -279,24 +327,20 @@ test('分析模型默认值、推理截断诊断与 suggestRunReview 上下文/�
   })
   assert.equal(exhausted.ok, false)
   assert.equal(exhausted.reason, 'reasoning-token-exhausted')
-  assert.ok(captured[0].max_tokens >= 2560, 'reasoningEffort=medium 应抬高 openai-compatible max_tokens')
-  const sysMsg = captured[0].messages[0].content
-  const userMsg = captured[0].messages[1].content
-  assert.doesNotMatch(sysMsg, /false-block/, 'unevaluated 场景 systemText 不应提 false-block')
-  assert.match(userMsg, /手动运行/)
-  assert.match(userMsg, /repair-handoff\.test\.mjs/)
-  assert.match(userMsg, /e2e-suite\/lib\/gate-model\.mjs/)
-  assert.match(userMsg, /384/)
-  assert.match(userMsg, /status=1/)
-  assert.match(userMsg, /boom-from-attempt-tail/)
+  assert.ok(captured[1].max_tokens >= 2560, 'reasoningEffort=medium 应抬高 openai-compatible max_tokens')
+  assert.match(captured[1].messages[1].content, /boom-from-attempt-tail/)
+  assert.match(captured[1].messages[1].content, /discount check/)
+  assert.match(captured[1].messages[1].content, /代码改动 Diff/)
+  assert.match(captured[1].messages[1].content, /失败用例源码片段/)
 
-  // 2. 空 reasoningEffort 不得下发 reasoning_effort 字段
+  // 空 reasoningEffort 不得下发 reasoning_effort 字段
   configureGateModel(root, { reasoningEffort: '' })
-  await QA.suggestRunReview(root, run.id, {
+  const r3 = await QA.suggestRunReview(root, blockRun.id, {
     fetchImpl: async (_url, init) => {
       captured.push(JSON.parse(init.body))
-      return jsonResponse({ choices: [{ finish_reason: 'stop', message: { content: '{"verdict":"confirmed","note":"受保护用例缺失，验证未完成。"}' } }] })
+      return jsonResponse({ choices: [{ finish_reason: 'stop', message: { content: '{"verdict":"confirmed","note":"断言确实失败。"}' } }] })
     },
   })
   assert.equal(captured.at(-1).reasoning_effort, undefined)
+  assert.deepEqual(r3.evidenceUsed.sort(), ['error-tail', 'git-diff', 'test-snippet'])
 })

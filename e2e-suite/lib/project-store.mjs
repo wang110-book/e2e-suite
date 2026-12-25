@@ -474,7 +474,7 @@ export function reviewRun(root, id, verdict, note = '', options = {}) {
   const run = runDetail(root, id)
   const allowed = run.decision === 'block'
     ? ['confirmed', 'false-block']
-    : run.testResult === 'passed'
+    : run.decision === 'pass' && run.testResult === 'passed'
       ? ['confirmed', 'missed', 'false-green']
       : ['confirmed', 'missed']
   if (!allowed.includes(verdict) || typeof note !== 'string' || note.length > 500) throw Error('复核结论或备注无效')
