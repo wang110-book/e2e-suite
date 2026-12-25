@@ -70,6 +70,13 @@ export async function preparePluginUpdate({ channel = 'stable', pluginRoot, fetc
       }
     }
   }
+  const effectiveRoot = pluginRoot || path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^/(?:[A-Za-z]:)/, m => m.slice(1))), "..")
+  if (ch === 'dev') {
+    const relA = path.resolve(effectiveRoot).toLowerCase(), relB = path.resolve(devSourceDir).toLowerCase()
+    if (relA === relB) {
+      return { ok: false, status: "source-self", channel: "dev", message: "当前正从本机源码目录直接运行开发版，无需自同步。如需测试独立开发版更新，请通过 tools/install-dev.mjs 安装开发版。" }
+    }
+  }
   const check = await checkChannelUpdate({ pluginRoot, channel: ch, devSourceDir, fetchImpl })
   if (!check.ok) {
     return { ok: false, status: 'check-failed', channel: ch, message: check.error || check.reason || '检查更新失败' }

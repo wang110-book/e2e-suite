@@ -3,7 +3,7 @@
   "root": "e2e-suite",
   "version": "1.4.5",
   "tag": "v1.4.5",
-  "generatedAt": "2026-12-25T01:35:28.972Z",
+  "generatedAt": "2026-12-25T01:39:18.393Z",
   "notes": "- **开发版与正式版双升级通道（代码包独立、数据全平台共享）**：面板「检查更新」改为三步商业级向导（1 选择通道 → 2 检测更新并展示更新说明 → 3 更新与生效提示）；支持「正式版（GitHub tag 增量更新，sha256 校验与回滚）」与「开发版（本机仓库精准差异同步，只写差异托管文件）」。新增 `tools/install-dev.mjs` 一键安装独立开发轨道（ZCode 独立缓存目录 `e2e-suite-dev`、反重力独立目录 `e2e-suite-dev`），绝不覆盖正式版目录；项目基线、测试用例、项目设置与运行历史统一存放在共享的 `~/.e2e-suite` 目录，跨开发版/正式版、跨 ZCode / 反重力 / GPT 完全一致。\n- **修复 ZCode 官方安装目录被误判为源码仓库**：`detectPluginLayout` 结合 `.git` / 上级市场结构判断源码仓库，官方缓存目录（含多宿主清单目录）正确识别为 `zcode` 支持增量更新。\n- **明确的生效与重启说明**：更新完成后区分「立即刷新面板界面」（重新拉取最新 `project.html` 即时生效）与「重启宿主平台」（后端常驻进程与 hooks 需重启宿主加载，明确告知平台名称且不丢数据）。",
   "files": {
     ".antigravity-plugin/plugin.json": {
@@ -315,8 +315,8 @@
       "size": 1069
     },
     "lib/plugin-update-service.mjs": {
-      "sha256": "288ddbae8af4707aaedbefdeeb39817782ab001caa23122146e22c5cbff37561",
-      "size": 5792
+      "sha256": "b0a9e99fb8c7f896b446a67d5df4de6491b799efb4a49c631fedb8adcb22a2d4",
+      "size": 6344
     },
     "lib/plugin-update.mjs": {
       "sha256": "7818c7beba18868ebd74ca37fcdbed741d74170beb039aa4a36528399a51f0a4",
