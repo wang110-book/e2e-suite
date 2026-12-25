@@ -54,6 +54,8 @@ function runZcode(args) {
 // ── 1. 准备开发版市场目录（独立命名插件名 e2e-suite-dev，避免与正式版 e2e-suite 在列表里混淆，但数据共享） ──
 // 注意：保持插件内部 mcp key（test-gate / e2e-suite）与 hooks 配置原样，确保行为和正式版一致。
 if (!onlyAg) {
+  fs.mkdirSync(DEV_ROOT, { recursive: true })
+  fs.writeFileSync(path.join(DEV_ROOT, 'source-repo.json'), JSON.stringify({ devSourceDir: PKG, updatedAt: new Date().toISOString() }, null, 2) + '\n')
   fs.rmSync(DEV_MARKET_DIR, { recursive: true, force: true })
   const pkgDst = path.join(DEV_MARKET_DIR, DEV_PLUGIN_NAME)
   copyDirClean(PKG, pkgDst)

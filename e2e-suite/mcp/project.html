@@ -5616,8 +5616,15 @@
         if (info?.devSourceDir) devDir = info.devSourceDir
       }
       if (channel === 'dev' && !devDir) {
-        renderDevSourceInput(ctx.binding)
-        return
+        const info = await tool('modules_manage', { binding: ctx.binding, action: 'channel_info' })
+        devDir = info?.devSourceDir || info?.autoDetectedDevDir || ''
+        if (!devDir) {
+          body.querySelector('.loading-hint')?.remove()
+          const box = el('div'); box.className = 'res-box'
+          box.append(el('p', '当前机器未找到已安装的开发版代码仓库。'), el('small', '开发版源码路径由安装工具自动记录管理，无需手动填写。如需在本机开发调试，请先运行 tools/install-dev.mjs 安装开发版轨道。'))
+          body.append(box)
+          return
+        }
       }
       const args = { action: 'check_update', channel }
       if (channel === 'dev') args.devSourceDir = devDir

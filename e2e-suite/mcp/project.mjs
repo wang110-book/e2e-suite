@@ -1,3 +1,4 @@
+import os from 'node:os'
 import fs from 'node:fs'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
@@ -177,6 +178,26 @@ export const projectAppTools = [
     _meta: { ui: { visibility: ['app'] } } },
 ]
 
+
+const DEV_PLUGIN_MARKER_FILE = 'dev-source.json'
+
+function getChannelInfoAuto(root) {
+  const marker = readChannelMarker()
+  const out = { channel: getCurrentChannel(), devSourceDir: marker.devSourceDir || null }
+  if (out.devSourceDir && fs.existsSync(out.devSourceDir)) return out
+  // 后台自动探测本机开发市场绑定的仓库路径（用户无需填写）
+  const candidates = [
+    path.join(os.homedir(), '.e2e-suite-dev', 'source-repo.json'),
+    path.join(os.homedir(), '.e2e-suite-dev', 'market', DEV_PLUGIN_MARKER_FILE),
+  ]
+  for (const f of candidates) {
+    try {
+      const j = JSON.parse(fs.readFileSync(f, 'utf8'))
+      if (j.devSourceDir && fs.existsSync(j.devSourceDir)) { out.devSourceDir = j.devSourceDir; return out }
+    } catch {}
+  }
+  return out
+}
 
 function safeProjectRel(root, rel) {
   if (typeof rel !== 'string' || !rel || rel.includes('\0')) throw Error('文件路径无效')
@@ -483,7 +504,7 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
       if (args.action === 'skill_import') return importSkill(root, { name: args.name, content: args.content, scope: args.scope || 'project', contract: args.contract || {}, sourceLabel: args.sourceLabel || 'panel' })
       if (args.action === 'check_update') return checkChannelUpdate({ channel: args.channel, devSourceDir: args.devSourceDir })
       if (args.action === 'apply_update') return applyChannelUpdate({ channel: args.channel, tag: args.tag, devSourceDir: args.devSourceDir })
-      if (args.action === 'channel_info') { const m = readChannelMarker(); return { channel: getCurrentChannel(), dataHome: m.dataHome || null } }
+      if (args.action === 'channel_info') return getChannelInfoAuto(root)
       if (args.action === 'baseline_history') return { history: listProtectionHistory(root).map(h => ({ historyId: h.historyId, id: h.id, commit: h.commit, runner: h.runner, total: h.total, failing: h.failing?.length || 0, skipped: h.skipped || 0, at: h.at, archivedAt: h.archivedAt, reason: h.reason, requirement: h.requirement || '' })) }
       if (args.action === 'baseline_detail') return { detail: protectionDetail(root, args.id || null) }
       if (args.action === 'test_cases') return { items: listTestCases(root) }
