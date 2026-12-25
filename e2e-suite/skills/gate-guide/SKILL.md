@@ -69,7 +69,7 @@ description: 测试门禁和任务验收。当用户要求开发功能并保护�
 ## MCP 工具（主动查询/触发，不等 Stop）
 
 - `test_gate_status` — 只读。检测栈、脏文件、基线、隔离区（quarantine）、**changeSurface 改动面分类**（`jointE2eSuggested=true` 表示本回合前后端双侧都有改动，该做一轮 e2e-suite 联动回归——只提示不自动跑）、日志尾部。
-- `test_gate_run` — 立即运行项目完整测试入口。分别读取 `decision`、`testResult`、`scope`，同时查看证据或缺失原因。这个调用会更新开发门禁状态。
+- `test_gate_run` — 立即运行项目完整测试入口。（代码规范：任何门禁测试执行必须经 `runGate()` 进入，不允许绕过 `runGate()` 裸 spawn 测试命令；包装测试脚本需在 `package.json` `e2eSuite.runner` 声明运行器或内部调用对应测试器，避免 `runner-changed`。）分别读取 `decision`、`testResult`、`scope`，同时查看证据或缺失原因。这个调用会更新开发门禁状态。
 - `project_resume` — 用户要求后台复验时，传入最新超时或待复验记录的 ID。查看新记录后再报告结果。
 - `run_review` — 仅根据用户明确反馈记录确认、误拦、漏测或假绿。
 - `test_gate_reset` — 清除修改前保护、观察基线、绿史、隔离区和脏标记。仅在用户明确要求重置时使用。

@@ -10,7 +10,7 @@
     "使用 family_skills 查看当前项目可用的测试技能编排计划"
   ],
   "description": "修改代码后自动进行收工检查，也可以选择项目手动测试、查看失败用例和运行记录。",
-  "version": "1.4.3",
+  "version": "1.4.4",
   "author": {
     "name": "e2e-suite contributors"
   },

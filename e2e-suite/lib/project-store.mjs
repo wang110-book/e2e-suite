@@ -259,7 +259,7 @@ export function appendRun(root, session, run) {
   publish(runsDir, id + '.json', record)
   try {
     const parsedMax = Number(process.env.E2E_SUITE_MAX_RUNS)
-    const maxRuns = Number.isInteger(parsedMax) && parsedMax >= 50 ? parsedMax : 500
+    const maxRuns = Number.isInteger(parsedMax) && parsedMax >= 50 ? parsedMax : 200
     const files = list(runsDir, /^\d{13}-[0-9a-f-]{36}\.json$/)
     if (files.length > maxRuns) {
       const reviewsDir = path.join(projectDir(root), 'reviews')
@@ -291,22 +291,73 @@ export function protectionFor(root) {
   return { ...data, failing: data.failing.filter(name => !recovered.has(digest(name))) }
 }
 
-export function publishProtection(root, data) {
+const protectionHistoryDir = root => path.join(projectDir(root), 'protection-history')
+function archiveCurrentProtection(root, reason) {
+  const cur = read(protectionPath(root), null)
+  if (!cur || !cur.id) return
+  const histDir = protectionHistoryDir(root)
+  const historyId = String(Date.now()).padStart(13, '0') + '-' + cur.id.slice(0, 8)
+  const entry = { ...cur, archivedAt: new Date().toISOString(), reason, historyId }
+  publish(histDir, entry.historyId + '.json', entry)
+  const names = list(histDir, /^\d{13}-[a-f0-9]+\.json$/)
+  for (const name of names.slice(20)) {
+    try { fs.rmSync(path.join(histDir, name), { force: true }) } catch {}
+  }
+}
+// 默认不可变保护（已有基线时抛错，防止任务特征或并发基线静默覆盖）。显式 overwrite:true 才会归档旧基线并替换。
+export function publishProtection(root, data, opts = {}) {
+  if (opts.overwrite === true) {
+    archiveCurrentProtection(root, 'replaced')
+    atomicWriteJson(protectionPath(root), { ...data, schemaVersion: 1, id: randomUUID(), at: new Date().toISOString() })
+    return
+  }
   publish(projectDir(root), 'protection.json', { ...data, schemaVersion: 1, id: randomUUID(), at: new Date().toISOString() })
 }
-
 export function recordRecoveries(root, protection, passed) {
   const dir = path.join(projectDir(root), 'recovered', protection.id)
   for (const name of protection.failing) {
     if (!passed.has(name)) continue
-    try { publish(dir, digest(name), { at: new Date().toISOString() }) }
-    catch (e) { if (!fs.existsSync(path.join(dir, digest(name)))) throw e }
+    try { publish(dir, digest(name), { at: new Date().toISOString() })
+    } catch (e) { if (!fs.existsSync(path.join(dir, digest(name)))) throw e }
   }
 }
 
 export function resetProtection(root) {
+  const existed = fs.existsSync(protectionPath(root))
+  if (existed) archiveCurrentProtection(root, 'reset')
   try { fs.unlinkSync(protectionPath(root)); return true }
   catch (e) { if (e.code !== 'ENOENT') throw e; return false }
+}
+
+export function listProtectionHistory(root) {
+  const names = list(protectionHistoryDir(root), /^\d{13}-[a-f0-9]+\.json$/)
+  const out = []
+  for (const name of names.slice(0, 20)) {
+    try { out.push(read(path.join(protectionHistoryDir(root), name), null)) } catch {}
+  }
+  return out.filter(Boolean)
+}
+
+export function protectionDetail(root, historyId = null) {
+  if (historyId === null || historyId === undefined) {
+    const p = protectionFor(root)
+    if (!p) return null
+    const failingSet = new Set(p.failing)
+    const rawFailing = new Set(read(protectionPath(root), { failing: [] }).failing || [])
+    return {
+      ...p, isCurrent: true,
+      recoveredCount: Math.max(0, rawFailing.size - failingSet.size),
+      caseDetails: p.cases.map(name => ({ name, status: failingSet.has(name) ? 'failing' : rawFailing.has(name) ? 'recovered' : 'passed' })),
+    }
+  }
+  const entry = listProtectionHistory(root).find(h => h.historyId === historyId || h.id === historyId)
+  if (!entry) throw Error('找不到对应的历史保护基线')
+  const failingSet = new Set(entry.failing || [])
+  return {
+    ...entry, isCurrent: false,
+    recoveredCount: 0,
+    caseDetails: (entry.cases || []).map(name => ({ name, status: failingSet.has(name) ? 'failing' : 'passed' })),
+  }
 }
 
 export function runDetail(root, id) {
@@ -348,7 +399,8 @@ export function listRuns(root, { session, offset = 0, limit = 10, decision, modu
     const { id, at, runner, reason, testResult, scope, durationMs } = record
     observe?.(record)
     items.push({ id, at, runner, reason, testResult, scope, durationMs, decision: record.decision, module: record.module,
-      pending: record.pending, trigger: record.trigger, issue: record.issue, review: record.review })
+      pending: record.pending, trigger: record.trigger, issue: record.issue, review: record.review,
+      messages: record.messages, referenceOnly: record.referenceOnly, nextAction: record.nextAction })
   }
   return { items, next: index < files.length ? index : null, unreadable }
 }
