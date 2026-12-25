@@ -11,13 +11,15 @@ export const defaults = {
   taskRepair: false, repairLimit: 3, deliveryMode:'standard', autoBaseline: true,
 }
 
+export const UNLIMITED_BUDGET_MS = 2147483647
+
 export const fields = {
   deliveryMode: { enum:['standard','adaptive'] },
   level: { type: 'integer', minimum: 0, maximum: 5 },
   mode: { enum: ['assisted', 'automatic', 'autonomous'] },
   profile: { enum: ['light', 'balanced', 'strict'] },
   testScope: { enum: ['affected', 'full'] },
-  foregroundBudgetMs: { type: 'integer', minimum: 1, maximum: 1200000 },
+  foregroundBudgetMs: { type: 'integer', minimum: 1, maximum: 3600000 },
   namespaceWarnings: { type: 'boolean' },
   autoBaseline: { type: 'boolean' },
   autoRepair: { type: 'boolean' },
@@ -33,6 +35,7 @@ export function validateSettings(values, allowReset = false) {
     const spec = fields[key]
     if (spec.enum && !spec.enum.includes(value)) throw Error(key + ' 可选 ' + spec.enum.join('、'))
     if (spec.type === 'boolean' && typeof value !== 'boolean') throw Error(key + ' 必须是布尔值')
+    if (key === 'foregroundBudgetMs' && value === UNLIMITED_BUDGET_MS) continue
     if (spec.type === 'integer' && (!Number.isInteger(value) || value < spec.minimum || value > spec.maximum)) {
       throw Error(key + ' 必须是 ' + spec.minimum + ' 至 ' + spec.maximum + ' 的整数')
     }

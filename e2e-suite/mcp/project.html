@@ -993,7 +993,7 @@
 <script>
   const $ = id => document.getElementById(id)
   const requests = new Map()
-  const app = { appInfo: { name: 'e2e-suite', version: '1.4.7' } }
+  const app = { appInfo: { name: 'e2e-suite', version: '1.4.8' } }
   let sequence = 0, current, ready = false, busy = false, polling = false
   let hostCapabilities = {}, canToggleAuxPane = true
   let selectedTab = 'overview', selectedRunId = null, pollTimer = null, pollCount = 0
@@ -1430,7 +1430,7 @@
     testScope:['收工检查范围', { affected:'受影响范围优先', full:'完整入口' }, '自动收工时优先跑受影响测试或每次跑全量'],
     taskRepair:['任务内修复', { true:'开启', false:'关闭' }, '需配合 L4+ 与自主模式，仅改任务列出的实现文件'],
     repairLimit:['每个任务最多修复', Array.from({length:11},(_,i)=>i+' 次'), '连续两次无改善会自动停止修复'],
-    foregroundBudgetMs:['等待上限（秒）', null, '单次前台测试超时预算（0.001–1200 秒）'],
+    foregroundBudgetMs:['等待上限', { 60:'1 分钟', 300:'5 分钟', 900:'15 分钟', 1200:'20 分钟', 1800:'30 分钟', 3600:'60 分钟', unlimited:'不限时（仅手动/建基线/后台生效）' }, '单次前台测试最长等待时间；手动运行与建基线支持不限时'],
     namespaceWarnings:['命名提醒', { true:'开启', false:'关闭' }, '新增测试文件位置不规范时给出提醒'],
     autoBaseline:['自动建立基线', { true:'开启', false:'关闭' }, '无基线时自动在后台基于干净 HEAD 快照建立保护基线，不改动当前未提交代码'],
   }
@@ -1529,7 +1529,7 @@
   function when(at) { return at ? new Date(at).toLocaleString('zh-CN',{hour12:false}) : '' }
   function valueText(key, value) {
     if (value === undefined) return '跟随默认/上级'
-    if (key === 'foregroundBudgetMs') return (value/1000)+' 秒'
+    if (key === 'foregroundBudgetMs') return value === 2147483647 ? '不限时' : (value === 3600000 ? '60 分钟' : (value % 60000 === 0 ? (value/60000)+' 分钟' : (value/1000)+' 秒'))
     return fields[key]?.[1]?.[value] ?? (value ? '开启' : '关闭')
   }
   function stat(title, text) {
@@ -1802,44 +1802,22 @@
       if (choices) {
         const { val: pVal, prefix } = parentInfo(key)
         input.add(new Option(prefix + '（' + valueText(key, pVal) + '）', ''))
-        for (const [code, text] of Object.entries(choices)) input.add(new Option(text, code))
+        for (const [code, text] of Object.entries(choices)) input.add(new Option(text, key === 'foregroundBudgetMs' ? (code === 'unlimited' ? '2147483647' : String(Number(code) * 1000)) : code))
       } else {
         input.type = 'number'
-        input.min = '0.001'
-        input.max = '1200'
-        input.step = '0.001'
+        input.min = '0'
+        input.step = '1'
         const { val: pVal, prefix } = parentInfo(key)
-        input.placeholder = pVal != null ? `${prefix}：${pVal / 1000} 秒` : '使用默认'
+        input.placeholder = pVal != null ? String(pVal) : '使用默认'
       }
       const value = current.layers[scope]?.[key]
-      input.value = value === undefined ? '' : key === 'foregroundBudgetMs' ? value/1000 : value
+      input.value = value === undefined ? '' : key === 'foregroundBudgetMs' ? String(value) : value
       const onEdit = () => { draftId = operationId(); preview() }
       input.oninput = onEdit
       input.onchange = onEdit
       field.append(title, input)
       $('fields').append(field)
-      if (once && key === 'foregroundBudgetMs') {
-        const options = el('div')
-        options.className = 'durations'
-        options.setAttribute('role','group')
-        options.setAttribute('aria-label','本次测试最长等待时间')
-        const syncButtons = () => {
-          for (const b of options.children) b.setAttribute('aria-pressed', String(Number(input.value) === Number(b.dataset.sec)))
-        }
-        for (const minutes of [1, 5, 15, 20]) {
-          const button = el('button', minutes + ' 分钟')
-          button.type = 'button'
-          button.dataset.sec = String(minutes * 60)
-          button.onclick = () => {
-            input.value = minutes * 60
-            input.dispatchEvent(new Event('input'))
-          }
-          options.append(button)
-        }
-        input.addEventListener('input', syncButtons)
-        syncButtons()
-        $('fields').append(options)
-      }
+
     }
     if (!once) {
       const note = el('p','任务修复需要 L4 或以上和自主模式。仅限任务列出的实现文件，连续两次无改善会停止。')
@@ -1910,13 +1888,13 @@
       const key = input.id
       if (!input.validity.valid) { invalid = true; dirty = true; continue }
       const savedVal = current.layers[scope]?.[key]
-      const savedStr = savedVal === undefined ? '' : key === 'foregroundBudgetMs' ? String(savedVal / 1000) : String(savedVal)
+      const savedStr = savedVal === undefined ? '' : String(savedVal)
       if (String(input.value) !== savedStr) dirty = true
       let value, source
       for (const layer of ['defaults','global','shared','project','session','once']) {
         const v = layer === scope ? input.value : current.layers[layer]?.[key]
         if (v === '' || v === undefined) continue
-        value = layer === scope && key === 'foregroundBudgetMs' ? Math.round(Number(v) * 1000) : v
+        value = layer === scope && key === 'foregroundBudgetMs' ? Number(v) : v
         source = layer
       }
       if (String(value) !== String(current.values[key]) || source !== current.sources[key]) {
@@ -1927,7 +1905,7 @@
     $('dirtyBadge').hidden = !dirty
     $('discardPolicy').hidden = once || !settingsDirty
     $('preview').textContent = invalid
-      ? '请输入合法的等待时间（0.001–1200 秒）'
+      ? '请选择合法的等待时间档位'
       : changed.length ? '预计生效 · ' + changed.join('，') : ''
     updateTabIndicators()
   }
@@ -2662,16 +2640,12 @@
       input.id = 'g_' + key
       input.title = desc || label
       if (choices) {
-        input.add(new Option('默认（' + (key === 'level' ? 'L' + ctx.overview.layers.defaults[key] : valueText(key, ctx.overview.layers.defaults[key])) + '）', ''))
-        for (const [code, text] of Object.entries(choices)) input.add(new Option(text, code))
-      } else {
-        input.type = 'number'
-        input.min = key === 'foregroundBudgetMs' ? '1' : '0'; input.max = key === 'foregroundBudgetMs' ? '1200' : '10'
-        if (key === 'foregroundBudgetMs') input.step = '1'
+        input.add(new Option('默认（' + valueText(key, ctx.overview.layers.defaults[key]) + '）', ''))
+        for (const [code, text] of Object.entries(choices)) input.add(new Option(text, key === 'foregroundBudgetMs' ? (code === 'unlimited' ? '2147483647' : String(Number(code) * 1000)) : code))
       }
       const gv = ctx.overview.layers.global?.[key]
-      input.value = gv === undefined ? '' : key === 'foregroundBudgetMs' ? gv / 1000 : gv
-      input.placeholder = key === 'foregroundBudgetMs' ? (ctx.overview.layers.defaults.foregroundBudgetMs / 1000) + ' 秒' : '内置默认：' + valueText(key, ctx.overview.layers.defaults[key])
+      input.value = gv === undefined ? '' : (key === 'foregroundBudgetMs' ? String(gv) : gv)
+      input.placeholder = key === 'foregroundBudgetMs' ? (ctx.overview.layers.defaults.foregroundBudgetMs / 60000) + ' 分钟' : '内置默认：' + valueText(key, ctx.overview.layers.defaults[key])
       const wrap = el('label'); wrap.className = 'row field'
       wrap.append(el('span', label), input)
       polFields.append(wrap)
@@ -2685,7 +2659,7 @@
       for (const [key, input] of Object.entries(gInputs)) {
         if (input.value === '') { patch[key] = null; continue }
         let val = input.value
-        if (key === 'foregroundBudgetMs') val = Math.round(Number(val) * 1000)
+        if (key === 'foregroundBudgetMs') val = Number(val)
         else if (key === 'level' || key === 'repairLimit') val = Number(val)
         else if (key === 'namespaceWarnings' || key === 'autoBaseline' || key === 'taskRepair') val = val === 'true'
         patch[key] = val
@@ -2859,7 +2833,7 @@
     const rebuildBtn = $('rebuildBaseline')
     if (rebuildBtn) rebuildBtn.hidden = !(r?.reason === 'runner-changed' || r?.referenceOnly)
     $('lastLabel').textContent = r ? '最近一次测试' : '测试状态'
-    $('custom').textContent = '单次设置 · ' + (v.foregroundBudgetMs / 1000) + ' 秒'
+    $('custom').textContent = '单次设置 · ' + valueText('foregroundBudgetMs', v.foregroundBudgetMs)
     if (r?.pending && /timeout/.test(r.reason)) $('details').textContent += '。可在「单次设置」中延长等待时间。'
     const noRunner = !value.runner
     $('run').disabled = $('runDelivery').disabled = $('runFeedback').disabled = $('custom').disabled = noRunner
@@ -2922,7 +2896,7 @@
     $('summary').replaceChildren(
       stat('测试工具', value.runner || '未识别'),
       stat('运行方式', native ? '会话工作区自动收工检查' : automatic ? '回复结束时自动检查' : agUnknownRoot ? '会话挂载时自动收工 / 否则手动' : '手动运行'),
-      stat('检查强度', profiles[v.profile] + ' · ' + v.foregroundBudgetMs / 1000 + ' 秒'),
+      stat('检查强度', profiles[v.profile] + ' · ' + valueText('foregroundBudgetMs', v.foregroundBudgetMs)),
       summaryLevel)
     renderLevelUnlock(value, b)
     const lb = $('levelBar')
@@ -5742,7 +5716,7 @@ $('checkUpdate').onclick = () => openUpdateChannelPicker()
       const key = input.id
       if (input.value === '') {
         if (!once) patch[key] = null
-      } else if (key === 'foregroundBudgetMs') patch[key] = Math.round(Number(input.value) * 1000)
+      } else if (key === 'foregroundBudgetMs') patch[key] = Number(input.value)
       else if (key === 'level' || key === 'repairLimit') patch[key] = Number(input.value)
       else if (key === 'namespaceWarnings' || key === 'autoBaseline' || key === 'taskRepair') patch[key] = input.value === 'true'
       else patch[key] = input.value

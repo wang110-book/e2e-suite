@@ -5,6 +5,7 @@ import sys
 
 _ROOT = os.environ.get('E2E_GUARD_ROOT')
 _ROOTS = set()
+_REPO_ROOTS = set()
 _GIT_DIRS = set()
 
 def _norm(p):
@@ -25,8 +26,10 @@ def _add_git_dir(p):
 
 if _ROOT:
     _ROOTS.add(_norm(_ROOT))
+    _REPO_ROOTS.add(_norm(_ROOT))
     try:
         _ROOTS.add(_norm(os.path.realpath(_ROOT)))
+        _REPO_ROOTS.add(_norm(os.path.realpath(_ROOT)))
     except OSError:
         pass
     for _r in list(_ROOTS):
@@ -35,6 +38,11 @@ if _ROOT:
         while True:
             _dot = os.path.join(_cur, '.git')
             if os.path.lexists(_dot):
+                _REPO_ROOTS.add(_norm(_cur))
+                try:
+                    _REPO_ROOTS.add(_norm(os.path.realpath(_cur)))
+                except OSError:
+                    pass
                 _add_git_dir(_dot)
                 if os.path.isfile(_dot):
                     try:
@@ -111,6 +119,65 @@ def _git_args_blocked(argv):
         return cmd in _GIT_MUTATING
     return False
 
+def _in_protected_roots(p):
+    if not p or not isinstance(p, (str, bytes, os.PathLike)):
+        return False
+    try:
+        np = _norm(os.fsdecode(p))
+        for r in _REPO_ROOTS:
+            if _within(np, r):
+                return True
+        rp = _norm(os.path.realpath(os.fsdecode(p)))
+        for r in _REPO_ROOTS:
+            if _within(rp, r):
+                return True
+    except OSError:
+        pass
+    return False
+
+def _targets_protected_repo(argv, cwd=None):
+    d = os.path.abspath(cwd) if cwd else os.getcwd()
+    i = 0
+    while i < len(argv):
+        a = str(argv[i] or '')
+        if a == '--':
+            break
+        if a == '-C' and i + 1 < len(argv):
+            d = os.path.abspath(os.path.join(d, str(argv[i + 1])))
+            i += 2
+            continue
+        if a.startswith('-C') and len(a) > 2:
+            d = os.path.abspath(os.path.join(d, a[2:]))
+            i += 1
+            continue
+        if a == '-c':
+            i += 2
+            continue
+        if a.startswith('-'):
+            i += 1
+            continue
+        break
+    return _in_protected_roots(d)
+
+def _is_git_cmd_blocked(argv, cwd=None):
+    if not argv:
+        return False
+    bin_name = os.path.basename(str(argv[0])).lower()
+    if bin_name not in ('git', 'git.exe'):
+        return False
+    return _git_args_blocked(list(argv[1:])) and _targets_protected_repo(list(argv[1:]), cwd)
+
+# subprocess.Popen 的审计事件拿不到 args/cwd，直接包装 __init__ 才能精确判断目标目录
+import subprocess as _subprocess
+_orig_popen_init = _subprocess.Popen.__init__
+def _guarded_popen_init(self, args, *pargs, **kwargs):
+    argv = args if isinstance(args, (list, tuple)) else None
+    cwd = kwargs.get('cwd') if isinstance(kwargs, dict) else None
+    if argv and _is_git_cmd_blocked(argv, cwd):
+        raise PermissionError("e2e-suite: mutating git commands are forbidden during tests")
+    return _orig_popen_init(self, args, *pargs, **kwargs)
+_subprocess.Popen.__init__ = _guarded_popen_init
+
 def _audit(event, args):
     if event == 'open':
         if args[2] & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC):
@@ -120,12 +187,6 @@ def _audit(event, args):
         _check(args[1])
     elif event in ('os.remove', 'os.rmdir', 'os.mkdir', 'os.chmod', 'os.utime', 'os.truncate', 'os.chown'):
         _check(args[0])
-    elif event == 'subprocess.Popen':
-        argv = args[1]
-        if isinstance(argv, (list, tuple)) and argv:
-            bin_name = os.path.basename(str(argv[0])).lower()
-            if bin_name in ('git', 'git.exe') and _git_args_blocked(list(argv[1:])):
-                raise PermissionError("e2e-suite: mutating git commands are forbidden during tests")
 
 if _ROOT:
     sys.addaudithook(_audit)
