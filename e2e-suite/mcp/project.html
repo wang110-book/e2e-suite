@@ -5595,73 +5595,35 @@
     if (typeof dlg.showModal === 'function') { if (!dlg.open) dlg.showModal() } else dlg.open = true
   }
 
-  async function checkPluginUpdate(channel, devDir = '') {
-    if (busy && !$('updateDialog')?.open) return
+  async function checkPluginUpdate(channel) {
     const body = $('updateBody'), applyBtn = $('updateApply')
+    updateChannelChoice = channel
     applyBtn.hidden = true
-    // 显示检查中状态（第 2 步）
     body.querySelectorAll('.res-box, .dev-src-form').forEach(n => n.remove())
     body.querySelector('.upd-steps')?.remove()
     body.prepend(renderSteps(2))
-    const loading = el('p', '正在检查' + (channel === 'dev' ? '开发版' : '正式版') + '更新…')
+    const loading = el('p', '正在通过更新服务检测' + (channel === 'dev' ? '开发版' : '正式版') + '更新…')
     loading.className = 'muted loading-hint'
     body.append(loading)
     try {
-      let ctx
-      try { ctx = await getGlobalContext() } catch (e) { loading.textContent = '无法读取项目上下文：' + e.message; return }
-      if (!ctx.binding) { loading.textContent = '请先添加或选择一个项目后再检查更新'; return }
+      const ctx = await getGlobalContext()
+      if (!ctx?.binding) { loading.textContent = '请先选择项目后再检查更新'; return }
       loading.remove()
-      if (channel === 'dev' && !devDir) {
-        const info = await tool('modules_manage', { binding: ctx.binding, action: 'channel_info' })
-        if (info?.devSourceDir) devDir = info.devSourceDir
-      }
-      if (channel === 'dev' && !devDir) {
-        const info = await tool('modules_manage', { binding: ctx.binding, action: 'channel_info' })
-        devDir = info?.devSourceDir || info?.autoDetectedDevDir || ''
-        if (!devDir) {
-          body.querySelector('.loading-hint')?.remove()
-          const box = el('div'); box.className = 'res-box'
-          box.append(el('p', '当前机器未找到已安装的开发版代码仓库。'), el('small', '开发版源码路径由安装工具自动记录管理，无需手动填写。如需在本机开发调试，请先运行 tools/install-dev.mjs 安装开发版轨道。'))
-          body.append(box)
-          return
-        }
-      }
-      const args = { action: 'check_update', channel }
-      if (channel === 'dev') args.devSourceDir = devDir
-      const res = await tool('modules_manage', { binding: ctx.binding, ...args })
-      renderUpdateResult(res, ctx.binding, channel, devDir)
+      // 客户端只把 channel 发给服务端统一入口，所有路径/方式分流由服务端处理
+      const res = await tool('modules_manage', { binding: ctx.binding, action: 'check_update', channel })
+      renderUpdateResult(res, ctx.binding, channel)
     } catch (e) {
       loading.textContent = '检查失败：' + e.message
       const retry = el('button', '重试'); retry.type = 'button'; retry.className = 'sm'
-      retry.onclick = () => checkPluginUpdate(channel, devDir)
+      retry.onclick = () => checkPluginUpdate(channel)
       body.append(retry)
     }
   }
 
-  function renderDevSourceInput(binding) {
-    const body = $('updateBody'), applyBtn = $('updateApply')
-    body.querySelectorAll('.dev-src-form').forEach(n => n.remove())
-    applyBtn.hidden = true
-    const form = el('div'); form.className = 'dev-src-form'; form.style.marginTop = '10px'
-    form.append(el('small', '请确认本机仓库的插件目录路径（包含 mcp/project.html 的目录）：'))
-    const row = el('div'); row.className = 'row'; row.style.marginTop = '6px'
-    const inp = el('input'); inp.id = 'devSourceInput'; inp.placeholder = '例如 C:/.../e2e-suite/e2e-suite'; inp.style.flex = '1'
-    const go = el('button', '继续检测'); go.type = 'button'; go.className = 'sm primary'
-    go.onclick = () => {
-      if (!inp.value.trim()) return notify('请填写开发版源码目录', true)
-      window.__devSourceDir = inp.value.trim()
-      checkPluginUpdate('dev', inp.value.trim())
-    }
-    row.append(inp, go)
-    form.append(row)
-    body.append(form)
-  }
-
-  function renderUpdateResult(res, binding, channel, devDir) {
+  function renderUpdateResult(res, binding, channel) {
     const body = $('updateBody'), applyBtn = $('updateApply')
     body.querySelectorAll('.res-box, .dev-src-form').forEach(n => n.remove())
     const box = el('div'); box.className = 'res-box'; body.append(box)
-
     const bar = el('div'); bar.className = 'row'; bar.style.justifyContent = 'space-between'
     const back = el('button', '← 更换通道'); back.type = 'button'; back.className = 'plain link sm'
     back.onclick = () => openUpdateChannelPicker()
@@ -5669,42 +5631,29 @@
     box.append(bar)
 
     if (!res || res.ok === false) {
-      const msg = res?.reason === 'dev-source-missing' ? '开发版源码目录不存在或无法访问'
-        : res?.reason === 'manifest-missing' ? '最新发布尚未生成更新清单'
-        : res?.reason === 'network-error' ? '网络连接失败，请检查网络后重试' : (res?.reason || '检测失败')
-      box.append(el('p', msg))
+      box.append(el('p', res?.message || '检查更新失败'))
       applyBtn.hidden = true
       return
     }
-
-    const methodText = channel === 'dev'
-      ? '更新方式：精准差异同步 —— 只写入变化的托管代码文件并移除废弃的托管文件，绝不修改你的运行数据、保护基线、项目配置或自定义技能。'
-      : '更新方式：增量更新 —— 按官方版本清单逐个校验 sha256，只写变化文件，失败自动回滚，绝不修改你的运行数据。'
-    const m = el('p', methodText); m.className = 'muted'
+    const m = el('p', '更新方式：' + (res.modeLabel || '')); m.className = 'muted'
     box.append(m)
 
-    if (!res.hasUpdate) {
-      box.append(el('p', channel === 'dev'
-        ? '当前开发版代码与本机仓库完全一致，无需更新。'
-        : '当前已是最新正式版 v' + res.currentVersion + '，无需更新。'))
+    if (res.status !== 'update-available' || !res.planToken) {
+      box.append(el('p', channel === 'dev' ? '当前开发版代码与本机仓库完全一致，无需更新。' : '当前已是最新正式版 v' + (res.latestVersion || res.currentVersion) + '。'))
       applyBtn.hidden = true
       return
     }
 
-    const d = res.diff || { added: [], updated: [], deleted: [] }
     $('updateTitle').textContent = channel === 'dev' ? '开发版更新说明' : '正式版更新说明'
-    box.append(el('h3', channel === 'dev'
-      ? '本机开发版最新改动（构建 ' + (res.buildHash || '').slice(0, 8) + '）'
-      : '新版本 v' + res.latestVersion + '（当前 v' + res.currentVersion + '）'))
+    box.append(el('h3', channel === 'dev' ? '本机最新开发改动' : ('新版本 v' + res.latestVersion + '（当前 v' + res.currentVersion + '）')))
     if (res.notes) { const pre = el('pre'); pre.textContent = res.notes; box.append(pre) }
-    box.append(el('p', '文件变更：新增 ' + d.added.length + ' 个 · 更新 ' + d.updated.length + ' 个 · 删除 ' + d.deleted.length + ' 个'))
-    if (d.added.length + d.updated.length + d.deleted.length) {
+    const c = res.counts || { added: 0, updated: 0, deleted: 0 }
+    box.append(el('p', '文件变更：新增 ' + c.added + ' · 更新 ' + c.updated + ' · 删除 ' + c.deleted))
+    if (res.filePreview?.length) {
       const details = el('details'); details.className = 'fold-sub'
       details.append(el('summary', '查看详细文件列表'))
       const ul = el('ul')
-      for (const x of d.added) ul.append(el('li', '+ ' + x.path))
-      for (const x of d.updated) ul.append(el('li', '~ ' + x.path))
-      for (const x of d.deleted) ul.append(el('li', '- ' + x.path))
+      for (const x of res.filePreview) ul.append(el('li', x.type + ' ' + x.path))
       details.append(ul)
       box.append(details)
     }
@@ -5712,65 +5661,55 @@
     applyBtn.hidden = false
     applyBtn.disabled = false
     applyBtn.textContent = channel === 'dev' ? '确认更新开发版' : '确认更新正式版'
-    applyBtn.onclick = () => performUpdateNow(box, res, binding, channel, devDir)
-  }
-
-  async function performUpdateNow(box, res, binding, channel, devDir) {
-    box.replaceChildren(renderSteps(3))
-    const st = el('p', '正在更新插件代码文件，请勿关闭面板…')
-    st.className = 'muted'
-    box.append(st)
-    $('updateApply').disabled = true
-    try {
-      const args = { action: 'apply_update', channel }
-      if (channel === 'stable') args.tag = res.latestTag
-      else args.devSourceDir = devDir || window.__devSourceDir
-      const result = await tool('modules_manage', { binding, ...args })
-      if (!result || result.ok === false) {
-        st.textContent = '更新失败：' + (result?.error || result?.reason || '未知错误') + (result?.rolledBack ? '（已自动回滚，原文件未受损）' : '')
-        $('updateApply').disabled = false
-        return
+    applyBtn.onclick = async () => {
+      applyBtn.disabled = true
+      applyBtn.textContent = '正在更新…'
+      box.replaceChildren(renderSteps(3))
+      const st = el('p', '正在执行更新并校验文件完整性…'); st.className = 'muted'
+      box.append(st)
+      try {
+        // 只提交服务端签发的 planToken，文件清单与路径完全由服务端执行
+        const result = await tool('modules_manage', { binding, action: 'apply_update', planToken: res.planToken })
+        if (!result || result.ok === false) {
+          st.textContent = '更新失败：' + (result?.message || result?.error || '请重新检查更新后再试')
+          return
+        }
+        renderRestartPrompt(box, result)
+      } catch (e) {
+        st.textContent = '更新异常：' + e.message
       }
-      renderRestartPrompt(box, result)
-    } catch (e) {
-      st.textContent = '更新异常：' + e.message
-      $('updateApply').disabled = false
     }
   }
 
   function renderRestartPrompt(box, result) {
     box.replaceChildren(renderSteps(3))
-    const host = current?.host || {}
-    const isZCode = host.host === 'zcode-desktop'
-    const platformName = isZCode ? 'ZCode' : host.host === 'antigravity' ? '反重力（Antigravity）' : '宿主平台'
-
     box.append(el('h3', result.applied ? '更新完成' : '已是最新'))
-    box.append(el('p', result.applied
-      ? '已同步文件：更新 ' + result.updated + ' 个 · 新增 ' + result.added + ' 个 · 删除 ' + result.deleted + ' 个。你的运行数据、保护基线与配置已全部保留。'
-      : '当前代码已是最新，无需修改。'))
-
+    const c = result.counts || { added: 0, updated: 0, deleted: 0 }
+    box.append(el('p', result.applied ? '已同步文件：更新 ' + c.updated + ' 个 · 新增 ' + c.added + ' 个 · 删除 ' + c.deleted + ' 个。' : '当前代码已是最新。'))
     const tipBox = el('div'); tipBox.className = 'card card-soft'
     tipBox.style.padding = '10px 12px'; tipBox.style.marginTop = '8px'
-    tipBox.append(el('strong', '生效说明（请留意）'),
-      el('p', '面板界面文件点击下面按钮即可立即刷新使用新版界面。'),
-      el('p', '后端逻辑与自动检查钩子（hooks）运行在常驻进程中，宿主平台不提供免重启重载接口，需要重启 ' + platformName + ' 平台后才会加载新后端代码（重启不会丢失任何数据）。'))
+    tipBox.append(el('strong', result.restartPolicy === 'host-restart' ? '需要重启宿主平台生效' : '立即生效'),
+      el('p', result.message || ''))
     box.append(tipBox)
     $('updateApply').hidden = true
 
     const btns = el('div'); btns.className = 'actions row start'; btns.style.marginTop = '10px'
-    const reloadBtn = el('button', '立即刷新面板界面'); reloadBtn.type = 'button'; reloadBtn.className = 'sm primary'
-    reloadBtn.onclick = async () => {
-      try {
-        const content = await rpc('resources/read', { uri: 'ui://e2e-suite/project.html' })
-        const html = content?.contents?.[0]?.text
-        if (html) window.location.reload()
-      } catch (e) { notify('刷新面板失败：' + e.message + '，请手动关闭并重新打开面板', true) }
+    if (result.applied) {
+      const reloadBtn = el('button', '立即刷新面板界面'); reloadBtn.type = 'button'; reloadBtn.className = 'sm primary'
+      reloadBtn.onclick = async () => {
+        try {
+          const content = await rpc('resources/read', { uri: 'ui://e2e-suite/project.html' })
+          if (content?.contents?.[0]?.text) window.location.reload()
+        } catch (e) { notify('刷新面板失败：' + e.message + '，请手动关闭并重新打开面板', true) }
+      }
+      btns.append(reloadBtn)
     }
-    const doneBtn = el('button', '稍后重启，先关闭窗口'); doneBtn.type = 'button'; doneBtn.className = 'sm'
+    const doneBtn = el('button', '完成'); doneBtn.type = 'button'; doneBtn.className = result.applied ? 'sm' : 'sm primary'
     doneBtn.onclick = () => $('updateDialog').close()
-    btns.append(reloadBtn, doneBtn)
+    btns.append(doneBtn)
     box.append(btns)
   }
+
 $('checkUpdate').onclick = () => openUpdateChannelPicker()
   $('updateLater').onclick = () => $('updateDialog').close()
   $('closeBaselineDialog').onclick = () => $('baselineDialog').close()

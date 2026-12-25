@@ -112,3 +112,22 @@ test('跨平台共享契约：模拟 ZCode 进程写入项目设置与保护基�
   assert.equal(gptRes.profile, 'strict')
   assert.deepEqual(gptRes.cases, ['case-from-zcode'])
 })
+
+test('商业级统一服务端入口：客户端只传 channel，服务端自动分流路径/更新方式并签发签名 token，篡改拒绝执行', async () => {
+  const SVC = await import('../../e2e-suite/lib/plugin-update-service.mjs')
+  assert.equal(typeof SVC.preparePluginUpdate, 'function')
+  assert.equal(typeof SVC.applyPreparedUpdate, 'function')
+  // 伪造一个被篡改的 planToken，apply 必须拒绝
+  await assert.rejects(
+    SVC.applyPreparedUpdate({ token: 'eyJ0ZXN0IjoxfQ.00000000000000000000000000000000' }),
+    /签名无效|过期|无效/
+  )
+  // dev 通道不传任何路径参数，服务端后台自动解析
+  const devPlan = await SVC.preparePluginUpdate({ channel: 'dev' })
+  assert.ok(devPlan.ok || devPlan.status === 'not-installed')
+  if (devPlan.ok) assert.equal(devPlan.mode, 'diff-sync')
+  // stable 通道服务端自动选增量更新
+  const stPlan = await SVC.preparePluginUpdate({ channel: 'stable' })
+  assert.equal(stPlan.ok, true, JSON.stringify(stPlan))
+  assert.equal(stPlan.mode, 'incremental')
+})
