@@ -277,4 +277,3 @@ test('MCP 服务层 modules_manage 支持 check_update（统一服务端入口�
   assert.equal(res.mode, 'incremental')
   assert.ok(['up-to-date', 'update-available', 'check-failed'].includes(res.status))
 })
-})
