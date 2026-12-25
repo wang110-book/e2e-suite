@@ -467,6 +467,15 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
     if (name === 'project_overview' && args.view === 'folders' && project) {
       return { parent:project, folders:folders(project,false) }
     }
+    if (name === 'modules_manage' && args.binding === '__global__' &&
+        ['check_update', 'apply_update', 'channel_info'].includes(args.action)) {
+      if (hostOptions.surface === 'mcp-http') {
+        throw Error('远程 HTTP 连接器不允许修改本机插件或全局配置')
+      }
+      if (args.action === 'check_update') return preparePluginUpdate({ channel: args.channel })
+      if (args.action === 'apply_update') return applyPreparedUpdate({ token: args.planToken, hostInfo: hostInfo() })
+      return getChannelInfoAuto()
+    }
     if (!project) {
       if (name !== 'project_overview' || args.binding !== undefined) throw Error('工作区绑定已失效，请重新打开控制台')
       return { projects, message: projects.length ? '请选择当前项目' : '请在客户端打开项目文件夹，再刷新项目列表。' }

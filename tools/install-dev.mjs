@@ -151,7 +151,18 @@ if (!onlyZcode) {
     ? path.resolve(process.env.ANTIGRAVITY_PLUGIN_DIR)
     : path.join(os.homedir(), '.gemini/config/plugins')
   const agDir = path.join(agBase, DEV_PLUGIN_NAME)
-  fs.rmSync(agDir, { recursive: true, force: true })
+  let inPlace = false
+  if (fs.existsSync(agDir)) {
+    try { fs.rmSync(agDir, { recursive: true, force: true }) }
+    catch (e) {
+      if (e.code === 'EPERM' || e.code === 'EBUSY') {
+        inPlace = true
+        console.log('INFO  目录正被宿主占用，改为原地增量覆盖同步:', agDir)
+      } else {
+        throw e
+      }
+    }
+  }
   copyDirClean(PKG, agDir)
   // Antigravity 要求目录名 == config.json 键 == plugin.json 的 name；根 plugin.json 使用 .antigravity-plugin 模板
   const agTemplate = JSON.parse(fs.readFileSync(path.join(PKG, '.antigravity-plugin/plugin.json'), 'utf8'))
@@ -162,10 +173,11 @@ if (!onlyZcode) {
   fs.writeFileSync(path.join(agDir, 'plugin.json'), JSON.stringify(agTemplate, null, 2) + '\n')
   // 移除仅 ZCode 使用的文件，保持与正常反重力插件目录一致
   for (const rel of ['.zcode-plugin', '.codex-plugin', '.mcp.json', 'hooks/hooks.json']) {
-    fs.rmSync(path.join(agDir, rel), { recursive: true, force: true })
+    try { fs.rmSync(path.join(agDir, rel), { recursive: true, force: true }) } catch {}
   }
   writeChannelMarker(agDir)
   writeInitialInstalledManifest(agDir, 'antigravity', version)
+  if (inPlace) console.log('INFO  原地同步完成，请重启 Antigravity 以加载新版后端进程。')
 
   const agCfgPath = path.join(path.dirname(agBase), 'config.json')
   let agCfg = {}

@@ -537,12 +537,14 @@ export async function checkChannelUpdate({ pluginRoot = DEFAULT_PLUGIN_ROOT, cha
     const layout = detectPluginLayout(pluginRoot)
     if (layout === 'source' || layout === 'unknown') return { ok: true, updatable: false, reason: 'source-repo', channel: 'dev', layout, currentVersion, hasUpdate: false }
     const { srcRoot, files } = collectDevFiles(source)
+    const sourceVersion = readInstalledVersion(srcRoot, 'source')
+    const targetVersion = sourceVersion && sourceVersion !== '0.0.0' ? sourceVersion : currentVersion
     const diff = planDevUpdate(pluginRoot, layout, srcRoot, files)
     const hasUpdate = diff.added.length + diff.updated.length + diff.deleted.length > 0
     const { buildHash } = computeDevBuildHash(diff.sourceTargets)
     return {
       ok: true, updatable: true, channel: 'dev', layout, currentVersion,
-      latestVersion: currentVersion, latestTag: 'dev-' + buildHash, buildHash,
+      latestVersion: targetVersion, latestTag: 'dev-' + buildHash, buildHash,
       hasUpdate, notes: `本机开发版同步（源码：${srcRoot}）`,
       diff: { added: diff.added, updated: diff.updated, deleted: diff.deleted, keptLocal: diff.keptLocal },
     }
@@ -569,6 +571,8 @@ export async function applyChannelUpdate({ pluginRoot = DEFAULT_PLUGIN_ROOT, cha
   applying = true
   try {
     const { srcRoot, files } = collectDevFiles(source)
+    const sourceVersion = readInstalledVersion(srcRoot, 'source')
+    const targetVersion = sourceVersion && sourceVersion !== '0.0.0' ? sourceVersion : currentVersion
     const diff = planDevUpdate(pluginRoot, layout, srcRoot, files)
     const { mappedFiles, buildHash } = computeDevBuildHash(diff.sourceTargets)
     if (expectedBuildHash && expectedBuildHash !== buildHash) {
@@ -609,9 +613,9 @@ export async function applyChannelUpdate({ pluginRoot = DEFAULT_PLUGIN_ROOT, cha
         atomicWrite(safeJoin(pluginRoot, item.path), data)
       }
       atomicWrite(path.join(pluginRoot, INSTALLED_MANIFEST), JSON.stringify({
-        schemaVersion: 1, version: currentVersion, tag: 'dev-' + buildHash, channel: 'dev', layout, updatedAt: new Date().toISOString(), files: mappedFiles,
+        schemaVersion: 1, version: targetVersion, tag: 'dev-' + buildHash, channel: 'dev', layout, updatedAt: new Date().toISOString(), files: mappedFiles,
       }, null, 2) + '\n')
-      return { ok: true, applied: true, channel: 'dev', layout, version: currentVersion, buildHash, added: diff.added.length, updated: diff.updated.length, deleted: diff.deleted.length, keptLocal: diff.keptLocal.length, restartRequired: true }
+      return { ok: true, applied: true, channel: 'dev', layout, version: targetVersion, buildHash, added: diff.added.length, updated: diff.updated.length, deleted: diff.deleted.length, keptLocal: diff.keptLocal.length, restartRequired: true }
     } catch (e) {
       for (const rel of created) if (!existed.has(rel)) { try { fs.rmSync(safeJoin(pluginRoot, rel), { force: true }) } catch {} }
       for (const rel of existed) {

@@ -509,3 +509,49 @@ test('MCP runtime: tools/list and callTool stay consistent for Antigravity, dail
     }
   }
 })
+
+test('dev-channel reports source version, __global__ update works without project bound (stdio only), and project.html has single proposal form', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-dev-ver-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const srcDir = path.join(dir, 'src')
+  const instDir = path.join(dir, 'inst')
+  fs.mkdirSync(path.join(srcDir, '.antigravity-plugin'), { recursive: true })
+  fs.mkdirSync(path.join(srcDir, 'lib'), { recursive: true })
+  fs.mkdirSync(path.join(instDir, 'lib'), { recursive: true })
+  fs.writeFileSync(path.join(srcDir, '.antigravity-plugin/plugin.json'), JSON.stringify({ name: 'e2e-suite', version: '2.0.0' }))
+  fs.writeFileSync(path.join(srcDir, 'lib/a.mjs'), 'export const v = 2\n')
+  fs.writeFileSync(path.join(instDir, 'plugin.json'), JSON.stringify({ name: 'e2e-suite-dev', version: '1.9.0' }))
+  fs.writeFileSync(path.join(instDir, 'lib/a.mjs'), 'export const v = 1\n')
+  fs.writeFileSync(path.join(instDir, '.e2e-suite-channel.json'), JSON.stringify({ channel: 'dev', devSourceDir: srcDir }))
+  fs.writeFileSync(path.join(instDir, '.e2e-suite-installed-manifest.json'), JSON.stringify({
+    schemaVersion: 1, version: '1.9.0', tag: 'dev-old', channel: 'dev', layout: 'antigravity',
+    files: {
+      'plugin.json': { source: '.antigravity-plugin/plugin.json', sha256: sha256(fs.readFileSync(path.join(instDir, 'plugin.json'))) },
+      'lib/a.mjs': { source: 'lib/a.mjs', sha256: sha256(Buffer.from('export const v = 1\n')) },
+    },
+  }))
+
+  const chk = await checkChannelUpdate({ pluginRoot: instDir, channel: 'dev', devSourceDir: srcDir })
+  assert.equal(chk.ok, true)
+  assert.equal(chk.currentVersion, '1.9.0')
+  assert.equal(chk.latestVersion, '2.0.0')
+  const app = await applyChannelUpdate({ pluginRoot: instDir, channel: 'dev', devSourceDir: srcDir })
+  assert.equal(app.ok, true)
+  assert.equal(app.version, '2.0.0')
+  const savedManifest = JSON.parse(fs.readFileSync(path.join(instDir, '.e2e-suite-installed-manifest.json'), 'utf8'))
+  assert.equal(savedManifest.version, '2.0.0')
+  assert.equal(JSON.parse(fs.readFileSync(path.join(instDir, 'plugin.json'), 'utf8')).name, 'e2e-suite-dev')
+
+  // __global__ modules_manage without any project bound
+  const stdioSvc = createProjectService(undefined, { hostOptions: { surface: 'mcp-stdio' } })
+  stdioSvc.bind([])
+  const info = await stdioSvc.call('modules_manage', { binding: '__global__', action: 'channel_info' })
+  assert.equal(typeof info.channel, 'string')
+  const httpSvc = createProjectService(undefined, { hostOptions: { surface: 'mcp-http' } })
+  httpSvc.bind([])
+  await assert.rejects(() => Promise.resolve().then(() => httpSvc.call('modules_manage', { binding: '__global__', action: 'channel_info' })), /远程 HTTP/)
+
+  // Single proposal form in project.html
+  const html = fs.readFileSync(path.join(REPO, 'e2e-suite/mcp/project.html'), 'utf8')
+  assert.equal((html.match(/<form\s+id="proposal"/g) || []).length, 1, 'project.html 只能有一个 <form id="proposal">')
+})
