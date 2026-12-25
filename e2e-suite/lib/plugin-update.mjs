@@ -349,12 +349,33 @@ function collectDevFiles(devSourceDir) {
   return { srcRoot, files: Object.fromEntries(Object.entries(filtered).sort(([a], [b]) => a.localeCompare(b))) }
 }
 
+const DEV_MANIFEST_TARGETS = new Set(['plugin.json', '.zcode-plugin/plugin.json', '.codex-plugin/plugin.json'])
+// 开发版轨道清单身份保护：plugin.json 的 name 决定轨道身份（如 e2e-suite-dev，且反重力要求目录名==name），
+// 差异同步以源清单为基础合并本地 name，既不覆盖轨道身份，也不因 name 不同误报永久差异。
+function computeDevFileBytes(pluginRoot, srcRoot, source, target) {
+  const raw = fs.readFileSync(safeJoin(srcRoot, source))
+  if (!DEV_MANIFEST_TARGETS.has(target)) return normalizedContent(raw, target)
+  try {
+    const srcObj = JSON.parse(raw.toString('utf8'))
+    const localAbs = safeJoin(pluginRoot, target)
+    if (fs.existsSync(localAbs)) {
+      const localObj = JSON.parse(fs.readFileSync(localAbs, 'utf8'))
+      if (srcObj && localObj && typeof localObj.name === 'string' && localObj.name && localObj.name !== srcObj.name) {
+        return normalizedContent(Buffer.from(JSON.stringify({ ...srcObj, name: localObj.name }, null, 2) + '\n', 'utf8'), target)
+      }
+    }
+  } catch {}
+  return normalizedContent(raw, target)
+}
+
 function planDevUpdate(pluginRoot, layout, srcRoot, files) {
   // 把源文件按当前宿主布局映射到目标路径（复用 mapTarget，源本身若已是 zcode 布局直接按 layout 过滤）
   const sourceTargets = []
   for (const [source, meta] of Object.entries(files)) {
     const target = mapTarget(layout, source)
-    if (target) sourceTargets.push({ source, target, meta })
+    if (!target) continue
+    const buf = computeDevFileBytes(pluginRoot, srcRoot, source, target)
+    sourceTargets.push({ source, target, meta: { sha256: sha256(buf), size: buf.length } })
   }
   const targetSet = new Set(sourceTargets.map(x => x.target))
   const added = [], updated = [], deleted = []
@@ -434,10 +455,9 @@ export async function applyChannelUpdate({ pluginRoot = DEFAULT_PLUGIN_ROOT, cha
   for (const item of [...diff.updated, ...diff.deleted]) backup(item.path)
   try {
     for (const item of [...diff.added, ...diff.updated]) {
-      const { target } = diff.sourceTargets.find(x => x.target === item.path)
-      const sourceFile = safeJoin(srcRoot, item.source)
-      const data = normalizedContent(fs.readFileSync(sourceFile), target)
-      if (sha256(data) !== item.sha256) throw Error('checksum-mismatch: ' + target)
+      const { target, source } = diff.sourceTargets.find(x => x.target === item.path)
+      const data = computeDevFileBytes(pluginRoot, srcRoot, source, target)
+      if (sha256(data) !== item.sha256 || data.length !== item.size) throw Error('checksum-mismatch: ' + target)
       if (!existed.has(item.path)) created.push(item.path)
       atomicWrite(safeJoin(pluginRoot, item.path), data)
     }
