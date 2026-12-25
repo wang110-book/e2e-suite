@@ -5514,7 +5514,6 @@
     const makeCard = (id, title, desc, method) => {
       const btn = el('button'); btn.type = 'button'; btn.className = 'upd-card'; btn.id = id
       btn.append(el('strong', title), el('small', desc), el('small', method))
-      btn.onclick = () => { updateChannelChoice = title.startsWith('正式版') ? 'stable' : 'dev'; checkPluginUpdate(btn.title.startsWith('正式版') ? 'stable' : 'dev', window.__devSourceDir || '') }
       // 用稳定 dataset 标识通道避免文案差异
       btn.dataset.channel = id === 'pickStableChannel' ? 'stable' : 'dev'
       btn.onclick = () => { updateChannelChoice = btn.dataset.channel; checkPluginUpdate(btn.dataset.channel, window.__devSourceDir || '') }

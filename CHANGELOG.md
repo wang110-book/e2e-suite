@@ -16,7 +16,7 @@
 
 ### 门禁引擎、证据采集与面板修复
 - **修复门禁引擎与证据采集**：修复 `e2eSuite.runner: "pytest"` 解析崩溃与 `observedFailureNames` 兜底返回结构错误；修复 `node-evidence.cjs` 在 `execFile(..., opts, cb)` / `exec(cmd, cb)` 重载下漏剥 `NODE_TEST_CONTEXT`；补齐 `auto-baseline.mjs` 1 小时预算上限、Stop Hook 超时（1320s）与失败工具调用过滤。
-- **修复控制面板与 MCP Schema 缺口**：`modules_manage` 补齐 `id` 参数、`gate_model` 补齐 `maxInputChars` 参数（同时保持 `projectTools` 字节预算 `< 13,500 B`）、HTTP/wire Schema 支持不限时预算值；修复面板历史基线点击报错处理、`[object HTMLSpanElement]` 渲染、多处 `el()` 传参错误、`preview.ontoggle` 忙碌态等待与升级完成刷新提示；修复项目级 `enabledSkills` 启用状态覆盖全局禁用且不污染全局配置。
+- **修复控制面板与 MCP Schema 缺口**：`modules_manage` 补齐 `id` 参数、`gate_model` 补齐 `maxInputChars` 参数（同时保持 `projectTools` 字节预算 `< 13,500 B`）、HTTP/wire Schema 支持不限时预算值；修复 Antigravity 无 `roots` 模式下 `project_pick_folder` / `project_recent` 被 `isToolVisibleInCatalog` 误拦的问题（`tools/list` 与 `callTool` 共享 `hostExtraTools()` 单一清单）；修复面板历史基线点击报错处理、`[object HTMLSpanElement]` 渲染、多处 `el()` 传参错误、`preview.ontoggle` 忙碌态等待与升级完成刷新提示；修复项目级 `enabledSkills` 启用状态覆盖全局禁用且不污染全局配置。
 
 ## 1.4.8 — 2026-12-25
 

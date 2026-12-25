@@ -400,3 +400,112 @@ test('P2-03 & P3: diagnostics redacts common raw tokens and project.html fixes s
   assert.doesNotMatch(html, /el\([^)]+,\s*'muted'\)/)
   assert.doesNotMatch(html, /function\s+buildDefectForm\b/)
 })
+
+test('MCP runtime: tools/list and callTool stay consistent for Antigravity, daily toolset, and restricted hosts', async () => {
+  const NOT_ENABLED = /未在当前目录或宿主中启用/
+  const initMsg = (id, params) => ({ jsonrpc: '2.0', id, method: 'initialize', params })
+  const listMsg = id => ({ jsonrpc: '2.0', id, method: 'tools/list' })
+  const callMsg = (id, name, args = {}) => ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } })
+  const textOf = res => res?.result?.content?.[0]?.text || ''
+
+  // 1. Antigravity (no roots, full toolset)
+  {
+    const rt = createMcpRuntime({
+      env: { E2E_SUITE_HOST: 'antigravity', E2E_SUITE_FOLDER_PICKER: '1', E2E_SUITE_RECENT_PROJECTS: '1' },
+      surface: 'mcp-stdio',
+    })
+    try {
+      await rt.handleMessage(initMsg(1, {
+        clientInfo: { name: 'Antigravity' },
+        capabilities: { extensions: { 'com.google.antigravity/ui': {}, 'io.modelcontextprotocol/ui': {} } },
+      }))
+      const listed = (await rt.handleMessage(listMsg(2))).result.tools.map(t => t.name)
+      assert.ok(listed.includes('project_recent'), 'Antigravity tools/list must include project_recent')
+      assert.ok(listed.includes('project_pick_folder'), 'Antigravity tools/list must include project_pick_folder')
+
+      const recentRes = await rt.handleMessage(callMsg(3, 'project_recent', {}))
+      assert.equal(recentRes.result.isError, false, textOf(recentRes))
+      assert.ok(Array.isArray(recentRes.result.structuredContent?.recent))
+
+      const pickRes = await rt.handleMessage(callMsg(4, 'project_pick_folder', { choice: 'non-existent-choice' }))
+      assert.equal(pickRes.result.isError, true)
+      assert.doesNotMatch(textOf(pickRes), NOT_ENABLED)
+      assert.match(textOf(pickRes), /项目路径已变化，请刷新项目列表/)
+
+      let seq = 10
+      for (const name of listed) {
+        if (name === 'project_pick_folder') continue // empty args would open a native OS folder dialog
+        const res = await rt.handleMessage(callMsg(seq++, name, {}))
+        assert.doesNotMatch(textOf(res), NOT_ENABLED, `Listed tool ${name} must not be rejected as disabled`)
+      }
+    } finally {
+      rt.cleanup()
+    }
+  }
+
+  // 2. Antigravity (E2E_SUITE_TOOLSET=daily, no roots)
+  {
+    const rt = createMcpRuntime({
+      env: { E2E_SUITE_HOST: 'antigravity', E2E_SUITE_FOLDER_PICKER: '1', E2E_SUITE_RECENT_PROJECTS: '1', E2E_SUITE_TOOLSET: 'daily' },
+      surface: 'mcp-stdio',
+    })
+    try {
+      await rt.handleMessage(initMsg(1, {
+        clientInfo: { name: 'Antigravity' },
+        capabilities: { extensions: { 'com.google.antigravity/ui': {}, 'io.modelcontextprotocol/ui': {} } },
+      }))
+      const listed = (await rt.handleMessage(listMsg(2))).result.tools.map(t => t.name)
+      assert.ok(listed.includes('project_recent'))
+      assert.ok(listed.includes('project_pick_folder'))
+      assert.equal(listed.includes('modules_manage'), false)
+
+      const recentRes = await rt.handleMessage(callMsg(3, 'project_recent', {}))
+      assert.equal(recentRes.result.isError, false, textOf(recentRes))
+      const pickRes = await rt.handleMessage(callMsg(4, 'project_pick_folder', { choice: 'non-existent-choice' }))
+      assert.doesNotMatch(textOf(pickRes), NOT_ENABLED)
+      assert.match(textOf(pickRes), /项目路径已变化，请刷新项目列表/)
+
+      const modRes = await rt.handleMessage(callMsg(5, 'modules_manage', { action: 'get' }))
+      assert.equal(modRes.result.isError, true)
+      assert.match(textOf(modRes), NOT_ENABLED)
+    } finally {
+      rt.cleanup()
+    }
+  }
+
+  // 3. Restricted hosts: mcp-http strictRoots, client with roots, and ZCODE_PROJECT_DIR set
+  const restrictedCases = [
+    {
+      label: 'mcp-http strictRoots',
+      opts: { env: { E2E_SUITE_HOST: 'antigravity', E2E_SUITE_FOLDER_PICKER: '1', E2E_SUITE_RECENT_PROJECTS: '1' }, surface: 'mcp-http', strictRoots: true, initialRoots: [os.tmpdir()] },
+      caps: { extensions: { 'com.google.antigravity/ui': {}, 'io.modelcontextprotocol/ui': {} } },
+    },
+    {
+      label: 'antigravity with roots',
+      opts: { env: { E2E_SUITE_HOST: 'antigravity', E2E_SUITE_FOLDER_PICKER: '1', E2E_SUITE_RECENT_PROJECTS: '1' }, surface: 'mcp-stdio' },
+      caps: { roots: { listChanged: true }, extensions: { 'com.google.antigravity/ui': {}, 'io.modelcontextprotocol/ui': {} } },
+    },
+    {
+      label: 'ZCODE_PROJECT_DIR set',
+      opts: { env: { E2E_SUITE_HOST: 'antigravity', E2E_SUITE_FOLDER_PICKER: '1', E2E_SUITE_RECENT_PROJECTS: '1', ZCODE_PROJECT_DIR: os.tmpdir() }, surface: 'mcp-stdio' },
+      caps: { extensions: { 'com.google.antigravity/ui': {}, 'io.modelcontextprotocol/ui': {} } },
+    },
+  ]
+  for (const rc of restrictedCases) {
+    const rt = createMcpRuntime(rc.opts)
+    try {
+      await rt.handleMessage(initMsg(1, { clientInfo: { name: 'Antigravity' }, capabilities: rc.caps }))
+      const listed = (await rt.handleMessage(listMsg(2))).result.tools.map(t => t.name)
+      assert.equal(listed.includes('project_recent'), false, `${rc.label}: must not list project_recent`)
+      assert.equal(listed.includes('project_pick_folder'), false, `${rc.label}: must not list project_pick_folder`)
+      const r1 = await rt.handleMessage(callMsg(3, 'project_recent', {}))
+      assert.equal(r1.result.isError, true, `${rc.label}: project_recent must fail`)
+      assert.match(textOf(r1), NOT_ENABLED, rc.label)
+      const r2 = await rt.handleMessage(callMsg(4, 'project_pick_folder', {}))
+      assert.equal(r2.result.isError, true, `${rc.label}: project_pick_folder must fail`)
+      assert.match(textOf(r2), NOT_ENABLED, rc.label)
+    } finally {
+      rt.cleanup()
+    }
+  }
+})

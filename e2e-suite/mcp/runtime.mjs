@@ -305,7 +305,23 @@ export function createMcpRuntime(options = {}) {
     return null
   }
 
+  function hostExtraTools() {
+    if (canListRecent()) {
+      return [
+        RECENT_TOOL,
+        {
+          ...PICKER_TOOL,
+          description: '选择已列出的 Antigravity 项目，或打开系统文件夹选择器。',
+          inputSchema: { ...PICKER_TOOL.inputSchema, properties: { choice: { type: 'string' } } },
+        },
+      ]
+    }
+    if (canPick()) return [PICKER_TOOL]
+    return []
+  }
+
   function isToolVisibleInCatalog(toolName, checkRoot) {
+    if (hostExtraTools().some(t => t.name === toolName)) return true
     if (env.E2E_SUITE_TOOLSET === 'daily') return catalog.some(t => t.name === toolName)
     // projectAppTools (project_reset / modules_manage / qa_assist) are exposed only when the host supports MCP Apps UI.
     if (projectAppTools.some(t => t.name === toolName)) return canUseAppUi()
@@ -485,28 +501,11 @@ export function createMcpRuntime(options = {}) {
         const appTools = canUseAppUi() && env.E2E_SUITE_TOOLSET !== 'daily'
           ? projectAppTools.map(t => chatgpt ? decorateToolForChatGpt(t, true) : t)
           : []
-        if (canListRecent()) {
-          return {
-            jsonrpc: '2.0',
-            id,
-            result: {
-              tools: [
-                ...visibleCatalog,
-                ...appTools,
-                RECENT_TOOL,
-                {
-                  ...PICKER_TOOL,
-                  description: '选择已列出的 Antigravity 项目，或打开系统文件夹选择器。',
-                  inputSchema: { ...PICKER_TOOL.inputSchema, properties: { choice: { type: 'string' } } },
-                },
-              ],
-            },
-          }
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: { tools: [...visibleCatalog, ...appTools, ...hostExtraTools()] },
         }
-        if (canPick()) {
-          return { jsonrpc: '2.0', id, result: { tools: [...visibleCatalog, ...appTools, PICKER_TOOL] } }
-        }
-        return { jsonrpc: '2.0', id, result: { tools: [...visibleCatalog, ...appTools] } }
       }
       if (method === 'tools/call') {
         const notifyPacksChanged = params?.name === 'modules_manage' && params.arguments?.action === 'set_packs'
