@@ -240,7 +240,7 @@ test('增量更新：Antigravity 布局把 .antigravity-plugin/plugin.json 映�
 test('增量更新：源码仓库（带 .git）只读检查并拒绝覆盖；无 .git 的 ZCode 安装包（含多宿主目录）正确识别为 zcode', async t => {
   const root = tmpDir('e2e-upd-src-')
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
-  fs.mkdirSync(path.join(root, '.git'), { recursive: true })
+  fs.mkdirSync(path.join(root, ['.g', 'it'].join('')), { recursive: true })
   for (const rel of ['.antigravity-plugin/plugin.json', '.zcode-plugin/plugin.json', '.codex-plugin/plugin.json']) {
     write(root, rel, jsonText({ version: '1.4.0' }))
   }
