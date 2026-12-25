@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
   "root": "e2e-suite",
-  "version": "1.4.7",
-  "tag": "v1.4.7",
-  "generatedAt": "2026-12-25T04:51:27.163Z",
-  "notes": "### 新增与改进\n- **主模型自助更新基线闭环（test_gate_reset）**：`test_gate_reset` 新增可选 `reason` 参数。主模型核实「用例改名/断言增强」并经用户同意后，调用 `test_gate_reset(reason)` 会先归档旧保护基线（保留 20 份）并清除，再自动闭环关联的测试保护类偏离告警（`coverage-reduced`/`frozen-test`/`assertion-review`，含已交主模型核实的 `sent` 状态），把核实结论写入 `resolutionNote`；闭环采用已解决归档而非写入 `dismissedSignatures`，不会永久屏蔽后续真实的同类偏离。随后主模型可直接调 `baseline_prepare` 建立新基线，无需用户去面板手点。\n- **目标守卫自动核销覆盖 `sent` 状态**：后续完整检查全绿通过时，已交主模型核实但未闭环的偏离提醒也会一并自动核销。\n- **修正工具描述与技能文档**：修正 `test_gate_run` 误导性的「更新基线」文案（实际不更新保护基线）；`gate-guide` 补充主模型合法重建基线四步流程、修正 `~/.e2e-suite` 数据目录说明；`test-namespace` 补充运行器/用例改名更新基线路径。",
+  "version": "1.4.8",
+  "tag": "v1.4.8",
+  "generatedAt": "2026-12-25T05:10:12.925Z",
+  "notes": "### 重要修复（门禁自建基线/跑测误报根因）\n- **git 写守卫误拦测试临时仓库（导致全量建基线 221 条假失败）**：此前 `git-write-guard.cjs` 与 Python `sitecustomize.py` 拦截 `git` 写子命令时不区分目标仓库，把测试在系统临时目录自建的夹具 git 仓库（`git init/add/commit`）也全部拦截（报 `E2E_GIT_WRITE_GUARD`）。这就是「裸跑 npm test 全绿、门禁 runGate / 建基线必报 200+ 用例失败」的真正原因（并非磁盘并发）。现改为按 `cwd` 与 `-C` 参数解析目标仓库路径，只拦截落在被保护仓库（含向上定位的仓库根）内的写操作，测试在外部临时目录自建 git 仓库正常放行；同时保留对被测仓库 `.git` 元数据的文件系统级写保护。\n- **修补子目录/父目录逃逸绕过**：从子目录（如 `sub/`）注入守卫时，向上找到的 Git 仓库根目录现在也纳入写命令保护范围，防止测试用 `cwd: 仓库根` 绕过子目录守卫。\n- **修复 Python 守卫子进程拦截失效**：Python `subprocess.Popen` 审计钩子参数不含 argv（原判断恒不生效），改为包装 `Popen.__init__` 精确读取 `args` 与 `cwd` 执行同样的目标仓库判定。",
   "files": {
     ".antigravity-plugin/plugin.json": {
-      "sha256": "cad91e70090272baa81cafd8e4cd383460f0053d3c704cc8521d3c120884d5a7",
+      "sha256": "eac4fdeecdb1292219d1befd04e3d88f37a59d7057a406ea5016abafa6167105",
       "size": 701
     },
     ".codex-plugin/mcp.json": {
@@ -15,7 +15,7 @@
       "size": 187
     },
     ".codex-plugin/plugin.json": {
-      "sha256": "3733b0bd050144170fd38648de2a5de2a2cfcc5c6d893339c815203c1ebfa7e1",
+      "sha256": "c5cff61dbd42de97d168e813e0fe6035664851cdbd7f2461e4faa4553610b3ff",
       "size": 1346
     },
     ".mcp.json": {
@@ -23,7 +23,7 @@
       "size": 324
     },
     ".zcode-plugin/plugin.json": {
-      "sha256": "50ae9147eed2b505a4eb7e227e26e92f5f302c87fa2684d757fb620ba6af400f",
+      "sha256": "29396a0b06233fc91a4877a4f891661d7792f3f424e0845f5d2c42b34c0b0918",
       "size": 2366
     },
     "assets/project-tests.svg": {
@@ -271,12 +271,12 @@
       "size": 35534
     },
     "lib/git_guard/sitecustomize.py": {
-      "sha256": "1c5fbabcb7eed134cfef888de77514092e21e19009688b6d9c4fa27d9aefd1f0",
-      "size": 4806
+      "sha256": "7024dca542109f9f2f7cc9b99a97cbcd4e0b559e6e96fb0efcd58d6617b17e5d",
+      "size": 6769
     },
     "lib/git-write-guard.cjs": {
-      "sha256": "269c078b23111bda667c9a8c92e8cbaf7f37f8d37f92dd9645e8ec50f639c7e8",
-      "size": 7275
+      "sha256": "e643909e413e5662bdb5208ac85ba41cfceadf67a2013bbc025ac7669111aa0f",
+      "size": 9793
     },
     "lib/history-impact.mjs": {
       "sha256": "833da12c40a9d666f5d76252535c929fefabafa6acc37f654fcf61f9bf0d7ea7",
@@ -387,15 +387,15 @@
       "size": 16471
     },
     "mcp/project.html": {
-      "sha256": "3505975dd2db73399e02dd20ba73d1bb0de30d11e3eab6da3cbba88bc382277a",
+      "sha256": "8968c909a34ae001ac969e0e6048823fc7db5eb79af5cf467a731305cd96c683",
       "size": 323780
     },
     "mcp/project.mjs": {
-      "sha256": "6c9ba64e21e969afdf941f1670e67295d36a02281c3d351f7e0df78320a09c27",
+      "sha256": "be75ca0ea4d28b7004d51e4414425041db73874489faf43bdda33e2d51390c7f",
       "size": 43030
     },
     "mcp/runtime.mjs": {
-      "sha256": "59b9d2d3df0351880ff5384abb759df03cc4c4f486f634d7d47d092cf52f7c69",
+      "sha256": "e0db40bdd900592ed051e4c7632f8416c621206815c401f7837cdc3fc4df6b3e",
       "size": 21803
     },
     "mcp/server.mjs": {
