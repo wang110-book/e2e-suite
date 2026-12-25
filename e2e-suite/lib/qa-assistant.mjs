@@ -563,7 +563,7 @@ export function reconcileGoalDrift(root, runData = {}) {
   const greenPassed = runData.decision === 'pass' && runData.testResult === 'passed'
 
   for (const alert of store.alerts) {
-    if (!['active', 'in-review'].includes(alert.status)) continue
+    if (!['active', 'in-review', 'sent'].includes(alert.status)) continue
     if (alert.status === 'in-review' && Date.parse(alert.lastSeenAt || alert.createdAt || '') + REVIEW_TTL_MS < nowMs) {
       alert.status = 'archived'
       alert.resolvedAt = now
@@ -599,7 +599,7 @@ export function listGoalDriftAlerts(root) {
   return { active, history }
 }
 
-export function resolveGoalDrift(root, alertId, { action, newGoalText } = {}) {
+export function resolveGoalDrift(root, alertId, { action, newGoalText, note: optsNote } = {}) {
   const store = readQa(root, 'drift-alerts.json', { alerts: [], dismissedSignatures: [] })
   if (action === 'clear_resolved') {
     const before = (store.alerts || []).length
@@ -607,13 +607,25 @@ export function resolveGoalDrift(root, alertId, { action, newGoalText } = {}) {
     writeQa(root, 'drift-alerts.json', store)
     return { ok: true, cleared: before - store.alerts.length }
   }
+  if (alertId === 'baseline-related' && action === 'resolve') {
+    const BASELINE_REASONS = new Set(['coverage-reduced', 'frozen-test', 'assertion-review'])
+    const openAlerts = (store.alerts || []).filter(a => ['active', 'in-review', 'sent'].includes(a.status) && BASELINE_REASONS.has(a.reason))
+    const noteText = String(optsNote || '关联基线已重建，告警闭环。').slice(0, 500)
+    for (const a of openAlerts) { a.status = 'resolved'; a.resolvedAt = nowIso(); a.resolutionNote = noteText }
+    writeQa(root, 'drift-alerts.json', store)
+    return { ok: true, resolvedCount: openAlerts.length }
+  }
   const alert = (store.alerts || []).find(a => a.id === alertId)
   if (!alert) throw Error('找不到对应的偏离提醒：' + alertId)
-  if (!['send_to_main', 'update_goal', 'ignore', 'start_review', 'dismiss_one'].includes(action)) {
-    throw Error('action 可选 send_to_main、update_goal、ignore、start_review、dismiss_one')
+  if (!['send_to_main', 'update_goal', 'ignore', 'start_review', 'dismiss_one', 'resolve'].includes(action)) {
+    throw Error('action 可选 send_to_main、update_goal、ignore、start_review、dismiss_one、resolve')
   }
   const now = nowIso()
-  if (action === 'start_review') {
+  if (action === 'resolve') {
+    alert.status = 'resolved'
+    alert.resolvedAt = now
+    alert.resolutionNote = String(optsNote || '已核实并处理完毕。').slice(0, 500)
+  } else if (action === 'start_review') {
     alert.status = 'in-review'
     delete alert.resolvedAt
     delete alert.resolutionNote

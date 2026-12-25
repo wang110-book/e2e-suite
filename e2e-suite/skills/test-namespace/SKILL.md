@@ -105,4 +105,4 @@ tests/
 1. **唯一对外测试入口**：项目的标准测试入口统一放在包管理器的 `test` 脚本（`npm test` / `pnpm test`），CI、门禁与开发者都调用它；包装脚本只是 `test` 的内部实现，不要在 CI 写一套、门禁写另一套。
 2. **只收集 `tests/` 下的用例**：避免裸 `node --test` 把 `lib/`、`src/` 下名为 `test-*.mjs` 的非测试库文件误收为测试。因 Node 22 不支持目录参数，可用集中 runner 脚本显式收集 `tests/**/*.test.*` 后传给 `node --test`（如 `node tools/run-tests.mjs`）。
 3. **包装脚本运行器声明一致**：包装脚本内部用 `node --test` 执行（输出 TAP），运行器身份就是 `node-test`。门禁会自动读取包装脚本内容识别内部运行器；对于复杂脚本也可在 `package.json` 中显式声明 `"e2eSuite": { "runner": "node-test" }` 消除歧义，避免因包装形式变化触发 `runner-changed`。
-4. **运行器类型变更需显式处理**：如果确需把测试栈从 `node-test` 换成 `vitest`/`pytest` 等，应同步在面板点击「重建保护基线并运行」更新保护基线，不要让旧 `node-test` 基线与新入口长期混用。
+4. **运行器类型或测试改名需显式更新基线**：如果确需把测试栈从 `node-test` 换成 `vitest`/`pytest`，或批量改名受保护用例，先核实确认非删测试并经用户同意，然后调用 `test_gate_reset({ reason: "<变更原因>" })`（旧基线自动归档、关联偏离告警闭环）→ `baseline_prepare({ binding, fromHead: true })` 重建保护基线（也可在面板点击「重建保护基线并运行」）。不要让旧基线与新入口/新用例名长期混用。

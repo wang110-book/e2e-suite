@@ -69,10 +69,19 @@ description: 测试门禁和任务验收。当用户要求开发功能并保护�
 ## MCP 工具（主动查询/触发，不等 Stop）
 
 - `test_gate_status` — 只读。检测栈、脏文件、基线、隔离区（quarantine）、**changeSurface 改动面分类**（`jointE2eSuggested=true` 表示本回合前后端双侧都有改动，该做一轮 e2e-suite 联动回归——只提示不自动跑）、日志尾部。
-- `test_gate_run` — 立即运行项目完整测试入口。（代码规范：任何门禁测试执行必须经 `runGate()` 进入，不允许绕过 `runGate()` 裸 spawn 测试命令；包装测试脚本需在 `package.json` `e2eSuite.runner` 声明运行器或内部调用对应测试器，避免 `runner-changed`。）分别读取 `decision`、`testResult`、`scope`，同时查看证据或缺失原因。这个调用会更新开发门禁状态。
+- `test_gate_run` — 立即运行项目完整测试入口并更新绿史/脏标记（**不会覆盖保护基线**）。（代码规范：任何门禁测试执行必须经 `runGate()` 进入，不允许绕过 `runGate()` 裸 spawn 测试命令；包装测试脚本需在 `package.json` `e2eSuite.runner` 声明运行器或内部调用对应测试器，避免 `runner-changed`。）分别读取 `decision`、`testResult`、`scope`，同时查看证据或缺失原因。
 - `project_resume` — 用户要求后台复验时，传入最新超时或待复验记录的 ID。查看新记录后再报告结果。
 - `run_review` — 仅根据用户明确反馈记录确认、误拦、漏测或假绿。
-- `test_gate_reset` — 清除修改前保护、观察基线、绿史、隔离区和脏标记。仅在用户明确要求重置时使用。
+- `test_gate_reset` — 清除保护基线、观察基线、绿史、隔离区和脏标记。旧保护基线会先自动归档到 `~/.e2e-suite/projects/<项目>/protection-history/`（最多保留 20 份），不会真丢。仅在用户明确要求时使用。
+- `baseline_prepare` — 在**当前没有保护基线**时基于干净提交或 HEAD 建立保护基线（已有基线时不会覆盖；需要换基线时先经用户同意后调用 `test_gate_reset`）。
+
+### 合法改名或运行器升级时如何重建保护基线（主模型流程）
+
+当 `coverage-reduced` 或目标守卫报「用例缺失」，但你核实发现只是**用例改名 / 断言增强 / 测试入口升级**，而非删除或跳过测试：
+1. **核实证据**：用 `git log -S <旧用例名>` 或 `git diff` 对比基线提交，确认旧用例只是改名/扩充，且本次 `skipped` 没有异常增加。
+2. **征得用户同意**：说明「改名映射关系」和「旧基线会自动归档」，得到用户确认后再动手；**不要自行静默重置基线来消除回归**。
+3. **带原因重置闭环告警**：调用 `test_gate_reset(project_root, reason="<核实结论与改名依据>")`。它会：① 归档旧基线并清除；② 把与该基线关联的测试保护类偏离告警（含已交主模型核实的 `sent` 状态）标记为已解决并写入你的 `reason`，不会把同类告警加入永久屏蔽名单。
+4. **重建基线**：紧接着调用 `baseline_prepare({ binding, requirement: "...", fromHead: true })`（不带 `fromHead` 则在干净工作区直接跑全量建基线），并在重建后跑一次 `project_run` 确认新基线有效。
 
 ## 与 e2e-suite 家族的接合（gate-preflight，env 槽）
 
@@ -83,7 +92,7 @@ description: 测试门禁和任务验收。当用户要求开发功能并保护�
 - `TEST_GATE_SKIP=1` — 单次收工跳过。
 - `TEST_GATE_NS=0` — 关闭测试文件命名空间检查。
 - `TEST_GATE_GIT_CHECK=0` — 关闭"无脏标记时用 git 工作区兜底"的检测（默认开启：Bash/sed/生成器改的文件不会记脏，靠 git 兜底才不会误判成 clean-turn）。
-- 状态目录：`%TEMP%\zcode-test-gate\<项目哈希>\`（gate.log / baseline.json / quarantine.json / ever-green）。
+- 数据目录：共享目录 `~/.e2e-suite/projects/<项目哈希>/`（`protection.json` 保护基线、`protection-history/` 归档基线、`runs/` 运行记录、`settings/` 项目设置）与 `%TEMP%\zcode-test-gate\<项目哈希>\`（运行日志与兼容状态）。
 
 ## 测试文件命名空间（v1.2.2 起）
 
