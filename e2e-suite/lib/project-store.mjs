@@ -1,3 +1,4 @@
+import { resolveEffectiveDataHome } from './plugin-channel.mjs'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -46,8 +47,9 @@ export function projectIdentity(root) {
 }
 
 const digest = value => createHash('sha256').update(value).digest('hex')
-function home() {
-  const dir = process.env.E2E_SUITE_HOME || path.join(os.homedir(), '.e2e-suite')
+export const home = () => {
+  const dir = resolveEffectiveDataHome()
+  if (process.env.E2E_SUITE_HOME && !path.isAbsolute(process.env.E2E_SUITE_HOME)) throw Error('E2E_SUITE_HOME 必须为绝对路径')
   if (!path.isAbsolute(dir)) throw Error('E2E_SUITE_HOME 必须为绝对路径')
   return dir
 }

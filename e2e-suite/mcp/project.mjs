@@ -11,7 +11,8 @@ import { ensureAutoBaseline, prepareBaselineFromHead, readAutoBaselineState } fr
 import { discoverFamily, buildPlan, importSkill, enableSkill, disableSkill, uninstallSkill, applySkillPreset } from '../lib/family.mjs'
 import { modulesConfig, updateModulesConfig } from '../lib/modules-store.mjs'
 import { diagnoseFailure, updateBlindSpots, shouldAutoDeliverBrief, consumeBlindSpotBrief, autoDraftL5, evaluateGoalDrift, resolveGoalDrift, reconcileGoalDrift, listGoalDriftAlerts, reviewSkillImport, getQaStatus, suggestRunReview, bulkReviewUnreviewed, summarizeRunReasons } from '../lib/qa-assistant.mjs'
-import { checkForPluginUpdate, applyPluginUpdate } from '../lib/plugin-update.mjs'
+import { checkChannelUpdate, applyChannelUpdate } from '../lib/plugin-update.mjs'
+import { getCurrentChannel, readChannelMarker } from '../lib/plugin-channel.mjs'
 import { inventory } from '../lib/task-assets.mjs'
 import { dismissDefect } from '../lib/l5-assets.mjs'
 import { refuse } from '../lib/task-guidance.mjs'
@@ -157,12 +158,12 @@ export const projectAppTools = [
     _meta: { ui: { visibility: ['app'] } } },
   { ...tool('modules_manage', '管理当前项目或全局的工具能力包、三层技能启停/导入/卸载与设计目标，并检查/应用插件增量更新。', {
     binding,
-    action: { enum: ['get', 'set_packs', 'set_goals', 'skill_enable', 'skill_disable', 'skill_uninstall', 'skill_preset', 'skill_review', 'skill_import', 'check_update', 'apply_update', 'baseline_history', 'baseline_detail', 'test_cases', 'test_case_detail'] },
-    scope: { enum: ['project', 'global'] },
+    action: { enum: ['get', 'set_packs', 'set_goals', 'skill_enable', 'skill_disable', 'skill_uninstall', 'skill_preset', 'skill_review', 'skill_import', 'check_update', 'apply_update', 'channel_info', 'baseline_history', 'baseline_detail', 'test_cases', 'test_case_detail'] },
+    scope: { enum: ['project', 'global'] }, channel: { enum: ['stable', 'dev'] },
     toolPacks: { type: 'object' },
     designGoals: { type: 'object' },
     driftSensitivity: { enum: ['low', 'medium', 'high'] },
-    name: text, file: text, tier: { enum: ['project', 'global', 'builtin'] }, preset: { enum: ['all', 'backend', 'core'] },
+    name: text, file: text, devSourceDir: text, tier: { enum: ['project', 'global', 'builtin'] }, preset: { enum: ['all', 'backend', 'core'] },
     content: text, contract: { type: 'object' }, sourceLabel: text, tag: text,
   }, ['binding', 'action']),
     _meta: { ui: { visibility: ['app'] } } },
@@ -480,8 +481,9 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
       if (args.action === 'skill_preset') return { members: applySkillPreset(root, args.preset, args.scope || 'project'), modules: modulesConfig(root) }
       if (args.action === 'skill_review') return reviewSkillImport(root, { name: args.name, content: args.content, scope: args.scope || 'project' })
       if (args.action === 'skill_import') return importSkill(root, { name: args.name, content: args.content, scope: args.scope || 'project', contract: args.contract || {}, sourceLabel: args.sourceLabel || 'panel' })
-      if (args.action === 'check_update') return checkForPluginUpdate()
-      if (args.action === 'apply_update') return applyPluginUpdate({ tag: args.tag })
+      if (args.action === 'check_update') return checkChannelUpdate({ channel: args.channel, devSourceDir: args.devSourceDir })
+      if (args.action === 'apply_update') return applyChannelUpdate({ channel: args.channel, tag: args.tag, devSourceDir: args.devSourceDir })
+      if (args.action === 'channel_info') { const m = readChannelMarker(); return { channel: getCurrentChannel(), dataHome: m.dataHome || null } }
       if (args.action === 'baseline_history') return { history: listProtectionHistory(root).map(h => ({ historyId: h.historyId, id: h.id, commit: h.commit, runner: h.runner, total: h.total, failing: h.failing?.length || 0, skipped: h.skipped || 0, at: h.at, archivedAt: h.archivedAt, reason: h.reason, requirement: h.requirement || '' })) }
       if (args.action === 'baseline_detail') return { detail: protectionDetail(root, args.id || null) }
       if (args.action === 'test_cases') return { items: listTestCases(root) }
@@ -668,7 +670,8 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
       reasonBreakdown,
       timeline: window.items.map(({id,at,decision,testResult,pending,durationMs}) => ({id,at,decision,testResult,pending,durationMs})), taskFlow: taskFlow(root),
       l5, gateModel, gateStatus, family, modules, qa,
-      host: hostInfo(), buildId:runtimeBuild(), serverVersion: '1.4.4', recentFailures:recentFailures(observed,baseline?.id),
+      channelInfo: (() => { const m = readChannelMarker(); return { channel: m.channel || 'stable', devSourceDir: m.devSourceDir || null } })(),
+      host: hostInfo(), buildId:runtimeBuild(), serverVersion: '1.4.5', recentFailures:recentFailures(observed,baseline?.id),
       protection, background: activeBackground, autoBaseline, task,
       autoRepair: old?.autoRepair ?? config.values.autoRepair,
       lastRun: runs.items[0] || legacy(root, 'last-run.json'),
