@@ -551,7 +551,13 @@ test('dev-channel reports source version, __global__ update works without projec
   httpSvc.bind([])
   await assert.rejects(() => Promise.resolve().then(() => httpSvc.call('modules_manage', { binding: '__global__', action: 'channel_info' })), /远程 HTTP/)
 
-  // Single proposal form in project.html
+  // Single proposal form & collapsible grouped failure inspector in project.html
   const html = fs.readFileSync(path.join(REPO, 'e2e-suite/mcp/project.html'), 'utf8')
   assert.equal((html.match(/<form\s+id="proposal"/g) || []).length, 1, 'project.html 只能有一个 <form id="proposal">')
+  assert.match(html, /fBox\.className = 'failure-box'/, 'failure-box 应保持存在')
+  assert.match(html, /el\('details'\);\s*fBox\.className = 'failure-box'/, 'failure-box 应为可折叠 <details>')
+  assert.match(html, /failure-group/, '应有分类折叠 failure-group')
+  assert.match(html, /meta-grid/, '应有紧凑属性网格 meta-grid')
+  assert.match(html, /scroll-list/, '长列表应限制高度并滚动')
+  assert.equal(html.includes('id="taskFoldBox" class="fold-main" open'), false, 'taskFoldBox 默认应折叠，让运行记录首屏可见')
 })

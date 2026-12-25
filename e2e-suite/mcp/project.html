@@ -94,16 +94,18 @@
   }
   .plain:hover:enabled { background:var(--soft); color:var(--ink); border-color:var(--line) }
   .link,.plain.link {
-    background:var(--accent-bg); color:var(--accent);
-    border:1px solid color-mix(in oklab,var(--accent) 18%,transparent);
-    padding:5px 11px; min-height:30px; border-radius:var(--radius-sm);
+    background:transparent; color:var(--muted);
+    border:1px solid transparent;
+    padding:5px 10px; min-height:30px; border-radius:var(--radius-sm);
     font-weight:500; box-shadow:none; text-decoration:none
   }
   .link:hover:enabled,.plain.link:hover:enabled {
-    background:color-mix(in oklab,var(--accent) 16%,var(--paper));
-    border-color:color-mix(in oklab,var(--accent) 34%,transparent);
-    color:var(--accent-hover); text-decoration:none
+    background:var(--soft);
+    border-color:var(--line);
+    color:var(--ink); text-decoration:none
   }
+  .accent-link { color:var(--accent) }
+  .accent-link:hover:enabled { color:var(--accent-hover); background:var(--accent-bg); border-color:var(--accent-border) }
   .ghost-btn {
     border:1px solid var(--line); background:var(--paper); color:var(--muted);
     padding:5px 11px; min-height:30px; border-radius:var(--radius-sm); box-shadow:var(--shadow-xs)
@@ -322,6 +324,11 @@
     padding:16px; border:1px solid var(--line); border-radius:var(--radius); background:var(--paper)
   }
   .card-soft { background:var(--surface) }
+  #runCard { border-top:3px solid var(--line); transition:border-color .18s ease }
+  #runCard[data-tone="ok"] { border-top-color:var(--ok) }
+  #runCard[data-tone="danger"] { border-top-color:var(--danger) }
+  #runCard[data-tone="warn"] { border-top-color:var(--warn) }
+  #runCard[data-tone="accent"] { border-top-color:var(--accent) }
   #result { font-weight:650; font-size:21px; line-height:1.3 }
   .result-line { margin:9px 0 7px }
   #resultIcon { color:var(--accent); background:var(--accent-bg); padding:6px; border-radius:10px }
@@ -385,7 +392,59 @@
   .field select,.field input:not([type=checkbox]) { width:46%; min-width:150px }
   .field>span { flex:1 1 140px }
   .field-head { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-weight:540 }
-  .source-tag { font-size:11px; color:var(--faint); font-weight:400 }
+  .source-tag {
+    font-size:11px; color:var(--muted); font-weight:500;
+    background:var(--soft); border:1px solid var(--line);
+    padding:1px 7px; border-radius:999px
+  }
+  .meta-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(136px,1fr)); gap:8px; margin:12px 0 }
+  .meta-grid-2 { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin:10px 0 }
+  .meta-cell {
+    padding:9px 11px; border:1px solid var(--line); border-radius:var(--radius-sm);
+    background:var(--surface); display:flex; flex-direction:column; gap:2px; min-width:0
+  }
+  .meta-cell small { font-size:11px; color:var(--faint); font-weight:500 }
+  .meta-cell strong { font-size:13px; color:var(--ink); font-weight:600; font-variant-numeric:tabular-nums; overflow-wrap:anywhere }
+  .detail-header {
+    display:flex; flex-wrap:wrap; align-items:flex-start; justify-content:space-between; gap:10px;
+    padding-bottom:12px; margin-bottom:12px; border-bottom:1px solid var(--line)
+  }
+  .detail-header-left { display:flex; flex-direction:column; gap:4px; min-width:0; flex:1 1 200px }
+  .detail-title-row { display:flex; align-items:center; flex-wrap:wrap; gap:8px }
+  .detail-title-row .detail-title { font-size:15px; font-weight:600; letter-spacing:-.01em }
+  .detail-toolbar { display:flex; align-items:center; flex-wrap:wrap; gap:4px }
+  .detail-callout {
+    padding:10px 12px; border-radius:var(--radius-sm); margin:10px 0;
+    background:var(--warn-bg); border:1px solid color-mix(in oklab,var(--warn) 26%,var(--line));
+    font-size:12.5px; line-height:1.55; color:var(--ink); display:flex; flex-direction:column; align-items:flex-start; gap:6px
+  }
+  .detail-callout.is-ok {
+    background:var(--ok-bg); border-color:color-mix(in oklab,var(--ok) 24%,var(--line))
+  }
+  .detail-callout p { margin:0; overflow-wrap:anywhere }
+  .scroll-list {
+    max-height:260px; overflow:auto; border-top:1px solid var(--line);
+    margin-top:8px; padding-top:4px; overscroll-behavior:contain
+  }
+  .fail-toolbar {
+    display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px;
+    margin-top:8px
+  }
+  .fail-search {
+    flex:1 1 180px; min-height:30px!important; padding:4px 10px!important;
+    font-size:12px!important; background:var(--paper)!important
+  }
+  .fail-row {
+    display:flex; align-items:flex-start; justify-content:space-between; gap:10px;
+    padding:6px 4px; border-bottom:1px solid var(--line); font-size:12.5px; line-height:1.45
+  }
+  .fail-row:last-child { border-bottom:0 }
+  .fail-idx {
+    font-size:11px; color:var(--faint); font-variant-numeric:tabular-nums;
+    min-width:28px; flex:none; padding-top:1px
+  }
+  .fail-name { flex:1; min-width:0; overflow-wrap:anywhere; color:var(--ink) }
+  .fail-name.is-danger { color:var(--danger) }
   .section-card {
     background:var(--paper); border:1px solid var(--line); border-radius:var(--radius);
     padding:clamp(14px,2.2vw,22px); box-shadow:0 1px 3px rgb(15 31 65 / .03)
@@ -479,11 +538,6 @@
     transform:rotate(-90deg); transition:transform .16s ease, background-color .14s ease
   }
   details[open] > summary::after { transform:rotate(0deg); background-color:var(--accent) }
-  details::details-content { interpolate-size:allow-keywords }
-  @media (prefers-reduced-motion: no-preference) {
-    details::details-content { transition:block-size .2s ease, content-visibility .2s allow-discrete }
-    details:not([open])::details-content { block-size:0 }
-  }
   details.fold-main > summary { padding:14px 2px; font-size:14px; font-weight:600 }
   details.fold-main > summary:hover { background:transparent; color:var(--accent) }
   details.fold-main[open] > summary { border-bottom:1px solid var(--line); margin-bottom:12px }
@@ -500,8 +554,12 @@
   #range label { display:flex; flex-direction:column; gap:4px; margin:6px 0 }
   #range input { max-width:340px }
   .record-detail-inline {
-    margin:0 0 12px; padding:12px 14px 14px; background:var(--soft);
-    border-left:3px solid var(--accent); border-bottom:1px solid var(--line); border-radius:0 0 10px 10px;
+    margin:0; padding:12px 14px 16px; background:var(--surface);
+    border-bottom:1px solid var(--line); border-left:0; border-radius:0
+  }
+  .record-detail-inline > #detail {
+    background:var(--paper); border:1px solid var(--line-strong);
+    border-radius:var(--radius); padding:16px 18px; box-shadow:var(--shadow-sm)
   }
   .record-detail-head { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:8px }
   .record-detail-head strong { font-size:13px; font-weight:600; color:var(--muted) }
@@ -530,15 +588,15 @@
   #globalSettings > .global-body { display:flex; flex-direction:column; gap:12px; margin-top:14px }
   .settings-jump {
     display:inline-flex; align-items:center; gap:4px; font-size:12px; font-weight:500;
-    color:var(--accent); background:var(--accent-bg);
-    border:1px solid color-mix(in oklab,var(--accent) 18%,transparent);
-    padding:4px 11px; min-height:28px; border-radius:999px;
-    text-decoration:none; flex:none; box-shadow:none
+    color:var(--muted); background:var(--paper);
+    border:1px solid var(--line);
+    padding:4px 10px; min-height:28px; border-radius:999px;
+    text-decoration:none; flex:none; box-shadow:var(--shadow-xs)
   }
   .settings-jump:hover:enabled {
-    background:color-mix(in oklab,var(--accent) 16%,var(--paper));
-    border-color:color-mix(in oklab,var(--accent) 34%,transparent);
-    color:var(--accent-hover); text-decoration:none
+    background:var(--soft);
+    border-color:var(--line-strong);
+    color:var(--ink); text-decoration:none
   }
   @keyframes guidePulse {
     0% { box-shadow:0 0 0 0 color-mix(in srgb,var(--accent) 55%,transparent) }
@@ -663,12 +721,23 @@
   .check-item:last-child { border-bottom:0 }
   .check-head { display:flex; align-items:flex-start; justify-content:space-between; gap:8px }
   .check-head strong { font-size:13px; font-weight:560 }
-  .failure-box {
-    margin:12px 0; padding:10px 12px; border-radius:var(--radius-sm);
-    background:var(--danger-bg); border:1px solid color-mix(in srgb,var(--danger) 30%,var(--line))
+  details.failure-box {
+    margin:12px 0; padding:0 14px; border-radius:var(--radius);
+    background:var(--danger-bg); border:1px solid color-mix(in oklab,var(--danger) 28%,var(--line))
   }
-  .failure-box h3 { margin:0 0 6px; color:var(--danger); font-size:13px }
-  .failure-box .stat { border-color:color-mix(in srgb,var(--danger) 18%,var(--line)) }
+  details.failure-box > summary {
+    padding:12px 0; color:var(--danger); font-size:13px; font-weight:600
+  }
+  details.failure-box > summary:hover { background:transparent }
+  details.failure-box > summary .pill { margin-left:4px }
+  details.failure-box[open] { padding-bottom:12px }
+  details.failure-box[open] > summary { border-bottom:1px solid color-mix(in oklab,var(--danger) 18%,var(--line)); margin-bottom:10px }
+  details.fold-sub.failure-group {
+    background:var(--paper); border-color:color-mix(in oklab,var(--danger) 20%,var(--line)); margin:8px 0; padding:8px 12px
+  }
+  details.fold-sub.failure-group > summary { font-size:12.5px; font-weight:600; color:var(--ink) }
+  details.fold-sub.failure-group > summary .fail-group-head { display:inline-flex; align-items:center; gap:6px }
+  .failure-box .stat { border-color:color-mix(in oklab,var(--danger) 16%,var(--line)) }
   .failure-box .stat:last-child { border-bottom:0 }
   #settings,#task,#assetsTab { display:flex; flex-direction:column; gap:16px; background:transparent; border:0; padding:0 }
   #history { background:var(--paper); padding:clamp(12px,2vw,22px); border:1px solid var(--line); border-radius:var(--radius) }
@@ -856,7 +925,7 @@
             <button type="button" id="askFailure" class="plain link" hidden>发到当前对话排查</button>
           </div>
           <div class="row" id="runOptions">
-            <button type="button" id="custom" class="plain link sm">单次设置</button>
+            <button type="button" id="custom" class="sm ghost-btn">单次设置</button>
             <button type="button" id="explainModes" class="sm ghost-btn" aria-expanded="false" aria-controls="modeHelp">如何选择？</button>
           </div>
           <div id="modeHelp" class="muted" hidden>
@@ -942,7 +1011,7 @@
         <label>模块相对路径<input id="module" placeholder="全部模块（Enter 应用）"></label>
         <div class="actions row start"><button type="button" id="applyFilter">应用筛选</button></div>
       </details>
-      <details id="taskFoldBox" class="fold-main" open>
+      <details id="taskFoldBox" class="fold-main">
         <summary>按条件验收任务（高级）</summary>
         <div id="taskBody">
       <div class="task-section-inner">
@@ -2951,6 +3020,7 @@
     $('result').textContent = r ? outcome(r) : value.runner ? '还没有运行过测试' : '没找到测试入口'
     $('result').dataset.state = r?.decision === 'block' ? 'failed' : r?.testResult || ''
     const tone = runTone(r)
+    $('runCard').dataset.tone = tone || 'accent'
     const signs = {ok:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM8 12l3 3 5-6',
       danger:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM9 9l6 6m0-6-6 6',
       warn:'M12 3 2 21h20ZM12 10v4m0 3v.2'}
@@ -3036,13 +3106,22 @@
     const native = automatic && value.host.host === 'antigravity'
     const agUnknownRoot = !isWorkspaceRoot && c.automatic && value.host?.surfaces?.stopHook &&
       value.host.host === 'antigravity' && !value.host?.surfaces?.rootsBinding
-    const summaryLevel = stat('可用能力', (c.level === 2 && !automatic ? 'L2 · 运行测试' : fields.level[1][c.level]) + (v.level !== c.level ? '（你设置了 L' + v.level + '，差解锁条件）' : ''))
-    summaryLevel.querySelector('span:last-child').title = '实际生效等级由保护基线、任务内修复、修复预算、运行模式共同决定；设置里填的 L' + v.level + ' 只是期望目标。'
-    $('summary').replaceChildren(
-      stat('测试工具', value.runner || '未识别'),
-      stat('运行方式', native ? '会话工作区自动收工检查' : automatic ? '回复结束时自动检查' : agUnknownRoot ? '会话挂载时自动收工 / 否则手动' : '手动运行'),
-      stat('检查强度', profiles[v.profile] + ' · ' + valueText('foregroundBudgetMs', v.foregroundBudgetMs)),
-      summaryLevel)
+    const metaCell = (label, value, title) => {
+      const cell = el('div'); cell.className = 'meta-cell'
+      const vEl = el('strong', value)
+      if (title) vEl.title = title
+      cell.append(el('small', label), vEl)
+      return cell
+    }
+    const levelLabel = (c.level === 2 && !automatic ? 'L2 · 运行测试' : fields.level[1][c.level]) + (v.level !== c.level ? '（目标 L' + v.level + '）' : '')
+    const sumGrid = el('div'); sumGrid.className = 'meta-grid-2'
+    sumGrid.append(
+      metaCell('测试工具', value.runner || '未识别'),
+      metaCell('运行方式', native ? '自动收工检查' : automatic ? '回复结束自动检查' : agUnknownRoot ? '挂载时自动 / 否则手动' : '手动运行'),
+      metaCell('检查强度', profiles[v.profile] + ' · ' + valueText('foregroundBudgetMs', v.foregroundBudgetMs)),
+      metaCell('可用能力', levelLabel, '实际生效等级由保护基线、任务内修复、修复预算、运行模式共同决定；设置里填的 L' + v.level + ' 只是期望目标。')
+    )
+    $('summary').replaceChildren(sumGrid)
     renderLevelUnlock(value, b)
     const lb = $('levelBar')
     lb.replaceChildren()
@@ -3151,19 +3230,21 @@
     }
     body.append(stat('最近全绿记录', gs.everGreen ? when(gs.everGreen) : '暂无'))
     if (dirtyCount) {
-      const dirtyHead = el('h3', '待检改动文件 · ' + dirtyCount)
-      dirtyHead.title = '上次检查通过后又有改动的文件，跑一次检查并通过后自动清零'
+      const wrap = el('details'); wrap.className = 'fold-sub'
+      wrap.open = dirtyCount <= 8
+      wrap.append(el('summary', '待检改动文件 · ' + dirtyCount))
       const dirtySub = el('small', '上次通过检查后有改动的文件，验证通过后自动清空')
       dirtySub.className = 'muted'
       dirtySub.style.display = 'block'
-      dirtySub.style.marginBottom = '4px'
-      body.append(dirtyHead, dirtySub)
-      for (const f of gs.dirty.slice(0, 20)) {
+      const list = el('div'); list.className = 'scroll-list'
+      for (const f of gs.dirty.slice(0, 60)) {
         const row = el('div'); row.className = 'list-item'
         row.append(fileLink(f))
-        body.append(row)
+        list.append(row)
       }
-      if (dirtyCount > 20) body.append(el('small', '其余 ' + (dirtyCount - 20) + ' 个文件省略'))
+      if (dirtyCount > 60) list.append(el('small', '其余 ' + (dirtyCount - 60) + ' 个文件省略'))
+      wrap.append(dirtySub, list)
+      body.append(wrap)
     }
     if (qKeys.length) {
       body.append(el('h3', '抖动隔离用例 · ' + qKeys.length))
@@ -4631,18 +4712,16 @@
     const panel = $('detail')
     panel.replaceChildren()
 
-    const head = el('div'); head.className = 'row'
-    const titleWrap = el('div'); titleWrap.className = 'inline'
+    const head = el('div'); head.className = 'detail-header'
+    const headLeft = el('div'); headLeft.className = 'detail-header-left'
+    const titleWrap = el('div'); titleWrap.className = 'detail-title-row'
     const h2 = el('strong', '运行详情'); h2.className = 'detail-title'
-    const closeDetailBtn = el('button', '收起'); closeDetailBtn.type = 'button'; closeDetailBtn.className = 'plain link sm'
-    closeDetailBtn.onclick = (e) => { e.stopPropagation(); collapseRunDetail() }
-    titleWrap.append(h2, pill(outcome(run), runTone(run)), closeDetailBtn)
-    const toolBtns = el('div'); toolBtns.className = 'inline'
-    const copyId = el('button', '复制 ID'); copyId.type = 'button'; copyId.className = 'plain link sm'
-    copyId.onclick = () => copyText(run.id, '已复制运行 ID', copyId)
-    toolBtns.append(copyId)
+    titleWrap.append(h2, pill(outcome(run), runTone(run)))
+    const subInfo = el('small', info(run)); subInfo.className = 'muted'
+    headLeft.append(titleWrap, subInfo)
+    const toolBtns = el('div'); toolBtns.className = 'detail-toolbar'
     if (run.decision === 'block' || run.testResult === 'failed') {
-      const diagBtn = el('button', '失败归因诊断'); diagBtn.type = 'button'; diagBtn.className = 'plain link sm'
+      const diagBtn = el('button', '失败归因诊断'); diagBtn.type = 'button'; diagBtn.className = 'ghost-btn sm'
       diagBtn.onclick = () => perform(async () => {
         await bound('qa_assist', { action: 'diagnose', runId: run.id })
         current.qa = await bound('qa_assist', { action: 'status' })
@@ -4662,27 +4741,61 @@
       toolBtns.append(diagBtn)
     }
     if (hostCapabilities?.message && (run.decision === 'block' || run.testResult === 'failed')) {
-      const ask = el('button', '发到当前对话排查'); ask.type = 'button'; ask.className = 'plain link sm'
+      const ask = el('button', '发到当前对话排查'); ask.type = 'button'; ask.className = 'ghost-btn sm'
       ask.onclick = () => {
         const failing = (run.attempts || []).flatMap(a => a.failing || []).slice(0, 10)
         sendToChat(`请帮我排查项目「${current.project.name}」的测试运行 ${run.id}：${outcome(run)}（${reasons[run.reason] || run.reason || ''}）。${failing.length ? '失败用例：' + failing.join('、') : ''}`, { actionLabel: '发送失败排查请求' })
       }
       toolBtns.append(ask)
     }
-    head.append(titleWrap, toolBtns)
-    panel.append(head, el('p', info(run)),
-      stat('触发方式', triggers[run.trigger] || run.trigger || '未知'),
-      stat('耗时', formatDuration(run.durationMs)),
-      stat('模块', run.module === '.' || !run.module ? '项目根目录' : run.module))
-    if (run.messages?.length) { const p = el('p', run.messages.join(' ')); p.className = 'muted'; panel.append(p) }
-    if (run.referenceOnly) { const p = el('p', '注意：本次运行入口与保护基线不一致，结果仅供参考，未修改保护基线。'); p.className = 'muted'; panel.append(p) }
-    if (run.schedule) panel.append(stat('选择依据', ({
+    const copyId = el('button', '复制 ID'); copyId.type = 'button'; copyId.className = 'ghost-btn sm'
+    copyId.onclick = () => copyText(run.id, '已复制运行 ID', copyId)
+    const closeDetailBtn = el('button', '收起'); closeDetailBtn.type = 'button'; closeDetailBtn.className = 'plain sm'
+    closeDetailBtn.onclick = (e) => { e.stopPropagation(); collapseRunDetail() }
+    toolBtns.append(copyId, closeDetailBtn)
+    head.append(headLeft, toolBtns)
+
+    const metaGrid = el('div'); metaGrid.className = 'meta-grid'
+    const addMeta = (label, value) => {
+      const cell = el('div'); cell.className = 'meta-cell'
+      cell.append(el('small', label), el('strong', value))
+      metaGrid.append(cell)
+    }
+    addMeta('触发方式', triggers[run.trigger] || run.trigger || '未知')
+    addMeta('耗时', formatDuration(run.durationMs))
+    addMeta('模块', run.module === '.' || !run.module ? '项目根目录' : run.module)
+    if (run.schedule) addMeta('选择依据', ({
       prepare:'采集修改前基线', strict:'严格全量', affected:'受影响目标', unmapped:'无法完整映射，检查全部',
       'full-requested':'指定全量', 'shared-config':'配置或依赖变化', 'shared-code':'公共代码变化',
       'large-change':'大范围改动', 'subset-fallback':'子集失败，回退全量'
-    })[run.schedule.reason] || run.schedule.reason))
-    if (run.repeatOf) panel.append(stat('重复问题', run.repeatOf))
-    if (run.parentRunId) panel.append(stat('复验来源', run.parentRunId))
+    })[run.schedule.reason] || run.schedule.reason)
+    if (run.repeatOf) addMeta('重复问题', run.repeatOf)
+    if (run.parentRunId) addMeta('复验来源', run.parentRunId)
+    panel.append(head, metaGrid)
+
+    if (run.messages?.length) {
+      const fullMsg = run.messages.join(' ')
+      const callout = el('div'); callout.className = 'detail-callout' + (runTone(run) === 'ok' ? ' is-ok' : '')
+      if (fullMsg.length > 160) {
+        const p = el('p', fullMsg.slice(0, 150) + '…')
+        const toggle = el('button', '展开完整说明'); toggle.type = 'button'; toggle.className = 'ghost-btn sm'
+        let expanded = false
+        toggle.onclick = () => {
+          expanded = !expanded
+          p.textContent = expanded ? fullMsg : fullMsg.slice(0, 150) + '…'
+          toggle.textContent = expanded ? '收起说明' : '展开完整说明'
+        }
+        callout.append(p, toggle)
+      } else {
+        callout.append(el('p', fullMsg))
+      }
+      panel.append(callout)
+    }
+    if (run.referenceOnly) {
+      const callout = el('div'); callout.className = 'detail-callout'
+      callout.append(el('p', '注意：本次运行入口与保护基线不一致，结果仅供参考，未修改保护基线。'))
+      panel.append(callout)
+    }
     const diagnostic = current?.qa?.recentDiagnoses?.find(item=>item.runId === run.id)
     if (diagnostic) {
       const diag = el('details')
@@ -4703,24 +4816,122 @@
     const alertCount = failingNames.length + problems.length + (run.changedAssertions?.length || 0) +
       (run.assetChanges?.length || 0) + (run.missingCases?.length || 0)
     if (alertCount) {
-      const fBox = el('div'); fBox.className = 'failure-box'
-      fBox.append(el('h3', '失败与异常摘要 · ' + alertCount))
-      for (const msg of problems) fBox.append(el('p', msg))
-      for (const name of failingNames) {
-        const row = el('div'); row.className = 'row stat'
-        const nm = el('span', name); nm.style.color = 'var(--danger)'
-        const cp = el('button', '复制'); cp.type = 'button'; cp.className = 'plain link sm'
-        cp.onclick = () => copyText(name, '已复制失败用例名', cp)
-        row.append(nm, cp)
-        fBox.append(row)
+      const fBox = el('details'); fBox.className = 'failure-box'; fBox.open = true
+      const fSum = el('summary')
+      const fTitle = el('span', '失败与异常摘要')
+      fTitle.append(' ', pill(alertCount + ' 项', 'danger'))
+      fSum.append(fTitle)
+      fBox.append(fSum)
+
+      const buildFailureGroup = (title, items, { defaultOpen = false, searchable = false, copyTextFn, renderItem } = {}) => {
+        if (!items?.length) return
+        const grp = el('details'); grp.className = 'fold-sub failure-group'; grp.open = defaultOpen
+        const sum = el('summary')
+        const headSpan = el('span'); headSpan.className = 'fail-group-head'
+        headSpan.append(el('span', title), pill(items.length + ' 项', 'danger'))
+        sum.append(headSpan)
+        grp.append(sum)
+
+        const list = el('div'); list.className = 'scroll-list'
+        const toolbar = el('div'); toolbar.className = 'fail-toolbar'
+        let searchInput = null
+        let countNote = null
+        const drawRows = q => {
+          const kw = String(q || '').trim().toLowerCase()
+          const matched = kw
+            ? items.map((item, idx) => ({ item, idx })).filter(({ item }) => String(typeof item === 'string' ? item : (item?.file || item)).toLowerCase().includes(kw))
+            : items.map((item, idx) => ({ item, idx }))
+          list.replaceChildren()
+          if (!matched.length) {
+            const empty = el('p', '没有匹配的项目'); empty.className = 'muted'
+            empty.style.padding = '10px 4px'
+            list.append(empty)
+          } else {
+            for (const { item, idx } of matched) list.append(renderItem(item, idx))
+          }
+          if (countNote) countNote.textContent = kw ? `匹配 ${matched.length} / ${items.length}` : `共 ${items.length} 项`
+        }
+        if (searchable && items.length > 8) {
+          searchInput = el('input'); searchInput.type = 'search'; searchInput.className = 'fail-search'
+          searchInput.placeholder = `筛选${title}…`
+          searchInput.setAttribute('aria-label', `筛选${title}`)
+          searchInput.oninput = () => drawRows(searchInput.value)
+          countNote = el('small', `共 ${items.length} 项`); countNote.className = 'muted'
+          toolbar.append(searchInput, countNote)
+        }
+        if (copyTextFn && items.length > 1) {
+          const copyAll = el('button', '复制全部'); copyAll.type = 'button'; copyAll.className = 'ghost-btn sm'
+          copyAll.onclick = () => copyText(copyTextFn(), `已复制全部${title}`, copyAll)
+          toolbar.append(copyAll)
+        }
+        if (toolbar.childElementCount) grp.append(toolbar)
+        grp.append(list)
+        drawRows('')
+        fBox.append(grp)
       }
-      for (const name of run.changedAssertions || []) fBox.append(stat('请核对原测试断言', name))
-      for (const d of run.assetChanges || []) {
-        const w = el('div'); w.className = 'row stat'
-        w.append(fileLink(d.file), el('span', d.reason === 'samples' ? '输入或预期变化 · ' + d.previous + ' → ' + d.current + ' 项' : d.reason === 'range' ? '覆盖区间缩减' : '调用入口或模板变化'))
-        fBox.append(w)
-      }
-      for (const name of run.missingCases || []) fBox.append(stat('缺少受保护用例', name))
+
+      buildFailureGroup('运行异常', problems, {
+        defaultOpen: true,
+        copyTextFn: () => problems.join('\n'),
+        renderItem: (msg, idx) => {
+          const row = el('div'); row.className = 'fail-row'
+          const n = el('span', '#' + (idx + 1)); n.className = 'fail-idx'
+          const txt = el('span', msg); txt.className = 'fail-name is-danger'
+          row.append(n, txt)
+          return row
+        },
+      })
+      buildFailureGroup('失败用例', failingNames, {
+        defaultOpen: failingNames.length <= 8,
+        searchable: true,
+        copyTextFn: () => failingNames.join('\n'),
+        renderItem: (name, idx) => {
+          const row = el('div'); row.className = 'fail-row'
+          const n = el('span', '#' + (idx + 1)); n.className = 'fail-idx'
+          const nm = el('span', name); nm.className = 'fail-name is-danger'
+          const cp = el('button', '复制'); cp.type = 'button'; cp.className = 'ghost-btn sm'
+          cp.onclick = () => copyText(name, '已复制失败用例名', cp)
+          row.append(n, nm, cp)
+          return row
+        },
+      })
+      buildFailureGroup('原测试断言变更', run.changedAssertions || [], {
+        defaultOpen: (run.changedAssertions?.length || 0) <= 5,
+        searchable: true,
+        copyTextFn: () => (run.changedAssertions || []).join('\n'),
+        renderItem: (name, idx) => {
+          const row = el('div'); row.className = 'fail-row'
+          const n = el('span', '#' + (idx + 1)); n.className = 'fail-idx'
+          const nm = el('span', name); nm.className = 'fail-name'
+          row.append(n, nm)
+          return row
+        },
+      })
+      buildFailureGroup('测试资产变化', run.assetChanges || [], {
+        defaultOpen: (run.assetChanges?.length || 0) <= 5,
+        renderItem: (d, idx) => {
+          const row = el('div'); row.className = 'fail-row'
+          const n = el('span', '#' + (idx + 1)); n.className = 'fail-idx'
+          const reason = el('span', d.reason === 'samples' ? '输入或预期变化 · ' + d.previous + ' → ' + d.current + ' 项' : d.reason === 'range' ? '覆盖区间缩减' : '调用入口或模板变化')
+          reason.className = 'muted'
+          row.append(n, fileLink(d.file), reason)
+          return row
+        },
+      })
+      buildFailureGroup('缺少受保护用例', run.missingCases || [], {
+        defaultOpen: (run.missingCases?.length || 0) <= 5,
+        searchable: true,
+        copyTextFn: () => (run.missingCases || []).join('\n'),
+        renderItem: (name, idx) => {
+          const row = el('div'); row.className = 'fail-row'
+          const n = el('span', '#' + (idx + 1)); n.className = 'fail-idx'
+          const nm = el('span', name); nm.className = 'fail-name'
+          const cp = el('button', '复制'); cp.type = 'button'; cp.className = 'ghost-btn sm'
+          cp.onclick = () => copyText(name, '已复制用例名', cp)
+          row.append(n, nm, cp)
+          return row
+        },
+      })
       panel.append(fBox)
     }
 
@@ -4855,10 +5066,12 @@
     if (run.changedFiles?.length) {
       const files = el('details')
       files.append(el('summary', '改动文件 · ' + run.changedFiles.length))
-      for (const file of run.changedFiles) files.append(fileLink(file))
+      const flist = el('div'); flist.className = 'scroll-list'
+      for (const file of run.changedFiles) flist.append(fileLink(file))
+      files.append(flist)
       panel.append(files)
     }
-    for (const d of panel.querySelectorAll('details')) d.classList.add('fold-sub')
+    for (const d of panel.querySelectorAll(':scope > details:not(.failure-box)')) d.classList.add('fold-sub')
     mountDetailUnderRecord(run.id)
   }
 
