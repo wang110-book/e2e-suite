@@ -877,14 +877,18 @@ export function runGate(projectRoot, options = {}) {
   }
   const escalateAdaptiveStrict = delivery && (options.delivery === true || hasProtectionBaseline)
   const strict = options.entryChanged || escalateAdaptiveStrict || options.ci || !!options.taskId || values.profile === 'strict'
+  // 不限时（UNLIMITED_BUDGET_MS）仅在手动运行 / 建基线 / 后台任务下生效；自动收工回落安全上限防卡死
+  const UNL = 2147483647
+  const canUnlimited = Boolean(options.force || options.prepare || options.ci || options.parentRunId || options.taskId)
+  const effBudgetMs = values.foregroundBudgetMs === UNL ? (canUnlimited ? null : Math.max(600000, 1200000)) : values.foregroundBudgetMs
   const policy = { values, sources, revision, capabilities, strict: !!strict,
-    budgetMs: options.ci ? null : values.foregroundBudgetMs }
+    budgetMs: options.ci ? null : effBudgetMs }
   if (!options.prepare && !options.force && !options.ci && !capabilities.automatic) {
     return { decision: 'pass', reason: 'automation-disabled', testResult: 'not-run', scope: 'none', policy }
   }
   const started = Date.now()
   const attempts = []
-  const deadline = started + (policy.budgetMs ?? Infinity)
+  const deadline = started + (policy.budgetMs == null ? (options.ci ? Infinity : 86400000) : policy.budgetMs)
   const context = { ...options, workspace, explicitDelivery: options.delivery === true, commit: undefined, delivery, strict, policy, attempts, deadline, layers: config.layers }
   if (options.prepare) {
     context.full = context.force = true
