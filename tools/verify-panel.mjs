@@ -393,6 +393,7 @@ async function check(ag) {
     await loc('[name=dirtyFiles]').fill('price.js')
     await loc('[name=expectedTargets]').fill('price.test.mjs')
     await click('#saveProposal')
+    await loc('#refresh:enabled').waitFor()
     if (ag) {
       await loc('.candidate-card').getByRole('button', { name: '重放验证' }).first().click()
       await click('#confirmSubmit')

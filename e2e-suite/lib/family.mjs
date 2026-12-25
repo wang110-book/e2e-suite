@@ -118,15 +118,16 @@ export function parseContract(md) {
 
 export function renderContractBlock(contract = {}) {
   const phase = KNOWN_PHASES.has(contract.phase) ? contract.phase : 'custom'
+  const cleanLine = v => String(v).replace(/[\r\n]+/g, ' ').trim()
   const lines = [
     CONTRACT_START,
     '## 家族契约（e2e-suite）',
     `- phase: ${phase}`,
   ]
-  if (contract.before) lines.push(`- before: ${String(contract.before).trim()}`)
-  if (contract.after) lines.push(`- after: ${String(contract.after).trim()}`)
-  if (contract.inputs) lines.push(`- inputs: ${String(contract.inputs).trim()}`)
-  if (contract.outputs) lines.push(`- outputs: ${String(contract.outputs).trim()}`)
+  if (contract.before) lines.push(`- before: ${cleanLine(contract.before)}`)
+  if (contract.after) lines.push(`- after: ${cleanLine(contract.after)}`)
+  if (contract.inputs) lines.push(`- inputs: ${cleanLine(contract.inputs)}`)
+  if (contract.outputs) lines.push(`- outputs: ${cleanLine(contract.outputs)}`)
   lines.push(CONTRACT_END)
   return lines.join('\n')
 }
@@ -324,9 +325,14 @@ export function disableSkill(projectRoot, { name, tier, scope = 'project' } = {}
     }
   }
   const cfg = modulesConfig(projectRoot)
-  const next = new Set(cfg.layers?.[scope === 'global' ? 'global' : 'project']?.disabledSkills || [])
+  const layerKey = scope === 'global' ? 'global' : 'project'
+  const next = new Set(cfg.layers?.[layerKey]?.disabledSkills || [])
   next.add(cleanName)
-  updateModulesConfig(projectRoot, { scope, disabledSkills: [...next] })
+  const patch = { scope, disabledSkills: [...next] }
+  if (layerKey === 'project' && Array.isArray(cfg.layers?.project?.enabledSkills) && cfg.layers.project.enabledSkills.includes(cleanName)) {
+    patch.enabledSkills = cfg.layers.project.enabledSkills.filter(s => s !== cleanName)
+  }
+  updateModulesConfig(projectRoot, patch)
   return { name: cleanName, tier: targetTier || 'builtin', enabled: false, mode: 'config-disabled' }
 }
 
@@ -349,21 +355,24 @@ export function enableSkill(projectRoot, { name, tier, scope = 'project' } = {})
     }
   }
   const cfg = modulesConfig(projectRoot)
-  const targetLayer = cfg.layers?.[scope === 'global' ? 'global' : 'project']
+  const layerKey = scope === 'global' ? 'global' : 'project'
+  const targetLayer = cfg.layers?.[layerKey]
   const currentDisabled = Array.isArray(targetLayer?.disabledSkills) ? targetLayer.disabledSkills : []
+  const patch = { scope }
+  let shouldUpdate = false
   if (currentDisabled.includes(cleanName)) {
-    updateModulesConfig(projectRoot, {
-      scope,
-      disabledSkills: currentDisabled.filter(s => s !== cleanName),
-    })
+    patch.disabledSkills = currentDisabled.filter(s => s !== cleanName)
+    shouldUpdate = true
   }
-  // 如果 global 禁用但 project 显式启用，无法从 project 层减掉 global，提示清理或更新对应层
+  // 如果 global 禁用但 project 显式启用，仅在项目层记录 enabledSkills 覆盖，绝不静默篡改全局配置
   if (scope === 'project' && Array.isArray(cfg.layers?.global?.disabledSkills) && cfg.layers.global.disabledSkills.includes(cleanName)) {
-    updateModulesConfig(projectRoot, {
-      scope: 'global',
-      disabledSkills: cfg.layers.global.disabledSkills.filter(s => s !== cleanName),
-    })
+    const curEnabled = Array.isArray(cfg.layers?.project?.enabledSkills) ? cfg.layers.project.enabledSkills : []
+    if (!curEnabled.includes(cleanName)) {
+      patch.enabledSkills = [...curEnabled, cleanName]
+      shouldUpdate = true
+    }
   }
+  if (shouldUpdate) updateModulesConfig(projectRoot, patch)
   return { name: cleanName, tier: targetTier || 'builtin', enabled: true }
 }
 
@@ -381,7 +390,13 @@ export function applySkillPreset(projectRoot, preset, scope = 'project') {
   if (!['all', 'backend', 'core'].includes(preset)) throw Error('未知预设：' + preset)
   const all = discoverFamily(projectRoot, { includeDisabled: true })
   if (preset === 'all') {
-    updateModulesConfig(projectRoot, { scope, disabledSkills: [] })
+    const cfg = modulesConfig(projectRoot)
+    const patch = { scope, disabledSkills: [] }
+    if (scope === 'project' && Array.isArray(cfg.layers?.global?.disabledSkills) && cfg.layers.global.disabledSkills.length) {
+      const curEnabled = Array.isArray(cfg.layers?.project?.enabledSkills) ? cfg.layers.project.enabledSkills : []
+      patch.enabledSkills = [...new Set([...curEnabled, ...cfg.layers.global.disabledSkills])]
+    }
+    updateModulesConfig(projectRoot, patch)
     for (const m of all) {
       if (m.managed && !m.enabled) enableSkill(projectRoot, { name: m.name, tier: m.tier, scope })
     }

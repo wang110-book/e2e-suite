@@ -30,6 +30,7 @@ try {
   const session = hostSession() || input.session_id || input.sessionId
 
   if (event === 'PostToolUse') {
+    if (input.error || input.tool_response?.is_error) process.exit(0)
     const fp = input?.tool_input?.file_path || input?.tool_input?.notebook_path || ''
     if (fp) {
       try {

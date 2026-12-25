@@ -406,7 +406,7 @@ export function detect(projectRoot, { allowEmpty = false } = {}) {
       else if (has('jest.config.js') || has('jest.config.ts') || has('jest.config.cjs') || pkg.jest) runner = 'jest'
       else if (has('vitest.config.js') || has('vitest.config.ts') || has('vitest.config.mjs')) runner = 'vitest'
       else if (has('.mocharc.json') || has('.mocharc.js') || has('.mocharc.yml')) runner = 'mocha'
-      const parser = { 'node-test': nodeFailures, jest: parseJest, vitest: parseVitest, mocha: parseMocha, generic: parseGeneric }[runner]
+      const parser = { 'node-test': nodeFailures, jest: parseJest, vitest: parseVitest, mocha: parseMocha, pytest: parsePytest, generic: parseGeneric }[runner]
       // 仅宿主显式启用。存在生命周期脚本或自定义入口时始终使用包管理器。
       const native = process.env.E2E_SUITE_NODE_ENTRY === 'native' && pm === 'npm' &&
         script.trim() === 'node --test' && !pkg.scripts.pretest && !pkg.scripts.posttest &&
@@ -418,7 +418,7 @@ export function detect(projectRoot, { allowEmpty = false } = {}) {
           { cmd: pm, args: pm === 'npm' ? ['test', '--silent'] : ['run', 'test'] },
         ...(runner === 'node-test' ? { select: selectNode(projectRoot) } : {}),
         parse: (o) => parser(stripAnsi(o)),
-        failCount: runner === 'node-test' ? nodeFailCount : runner === 'vitest' ? vitestFailCount : runner === 'jest' ? jestFailCount : testCount,
+        failCount: runner === 'node-test' ? nodeFailCount : runner === 'vitest' ? vitestFailCount : runner === 'jest' ? jestFailCount : runner === 'pytest' ? pytestFailCount : testCount,
       }
     }
   }

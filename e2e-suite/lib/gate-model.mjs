@@ -74,6 +74,15 @@ function maskKey(key) {
   return key.slice(0, 3) + '***' + key.slice(-4)
 }
 
+const FORBIDDEN_ENV_RE = /^(?:GITHUB_|GH_|AWS_|AZURE_(?!OPENAI)|GCP_|GOOGLE_APPLICATION_|FIREBASE_|E2E_SUITE_|SSH_|NPM_|NODE_|DOCKER_|KUBE|PG|MYSQL_|REDIS_|DB_|DATABASE_|STRIPE_|SLACK_|DISCORD_|TELEGRAM_|TWILIO_|SENDGRID_|SENTRY_|VERCEL_|CLOUDFLARE_|HF_HUB_|COOKIE|SESSION)/i
+const ALLOWED_MODEL_ENV_RE = /^(?:OPENAI|ANTHROPIC|CLAUDE|GEMINI|GOOGLE_API|DEEPSEEK|ZHIPU|GLM|MOONSHOT|KIMI|DASHSCOPE|QWEN|OPENROUTER|GROQ|MISTRAL|COHERE|AZURE_OPENAI|SILICONFLOW|VOLCENGINE|ARK|XAI|TOGETHER|FIREWORKS|PERPLEXITY|OLLAMA|VLLM|LITELLM|E2E_TEST_MODEL|GATE_MODEL|LLM|MODEL)[A-Z0-9_]*$/i
+
+export function isAllowedModelEnvVar(name) {
+  if (typeof name !== 'string' || !name) return false
+  if (FORBIDDEN_ENV_RE.test(name)) return false
+  return ALLOWED_MODEL_ENV_RE.test(name)
+}
+
 function validateBaseUrl(raw) {
   if (raw === '' || raw === null || raw === undefined) return ''
   if (typeof raw !== 'string') throw Error('baseUrl 必须是字符串')
@@ -126,6 +135,9 @@ function validatePatch(patch) {
   if (patch.apiKeyEnv !== undefined) {
     const v = String(patch.apiKeyEnv || '').trim()
     if (v && !/^[A-Z_][A-Z0-9_]*$/i.test(v)) throw Error('apiKeyEnv 必须是合法环境变量名')
+    if (v && !isAllowedModelEnvVar(v)) {
+      throw Error('apiKeyEnv 仅允许模型服务相关环境变量名（如 OPENAI_API_KEY、ANTHROPIC_API_KEY、GEMINI_API_KEY）')
+    }
     out.apiKeyEnv = v
   }
   if (patch.dataScope !== undefined) {
@@ -501,12 +513,15 @@ export function configureGateModel(root, patch = {}) {
     if (effective.authMode === 'env' && !effective.apiKeyEnv) throw Error('authMode=env 时必须填写 apiKeyEnv')
   }
   writeJson(target.config, next)
+  const urlChanged = cleaned.baseUrl !== undefined && Boolean(nextBase.baseUrl) && cleaned.baseUrl !== nextBase.baseUrl
   if (patch.clearApiKey === true) {
     fs.rmSync(target.secret, { force: true })
   } else if (patch.apiKey !== undefined) {
     writeJson(target.secret, { apiKey: patch.apiKey.trim(), updatedAt: new Date().toISOString() })
   } else if (copiedSecret !== null) {
     writeJson(target.secret, { apiKey: copiedSecret, updatedAt: new Date().toISOString() })
+  } else if (urlChanged) {
+    fs.rmSync(target.secret, { force: true })
   }
   return gateModelConfig(root)
 }
@@ -716,7 +731,7 @@ export async function invokeStructuredModel(root, { prompt, systemText, schemaSp
   }
 }
 
-export async function testGateModelConnection(root, { fetchImpl, draft } = {}) {
+export async function testGateModelConnection(root, { fetchImpl, draft, forbidCrossUrlCopy = false, forbidDraftEnv = false } = {}) {
   const { merged, activeKey, globalCfg, projectCfg, globalSecret, projectSecret } = resolveRaw(root)
   let effective = merged
   let testKey = activeKey
@@ -751,12 +766,28 @@ export async function testGateModelConnection(root, { fetchImpl, draft } = {}) {
       if (effective.authMode === 'authorized-host') {
         testKey = ''
       } else if (effective.authMode === 'env') {
+        const ownCfg = scope === 'global' ? globalCfg : projectCfg
+        const envChanged = cleaned.apiKeyEnv !== undefined && cleaned.apiKeyEnv !== ownCfg.apiKeyEnv
+        const urlChanged = cleaned.baseUrl !== undefined && Boolean(ownCfg.baseUrl) && cleaned.baseUrl !== ownCfg.baseUrl
+        if (forbidDraftEnv && (envChanged || urlChanged || (cleaned.authMode === 'env' && ownCfg.authMode !== 'env'))) {
+          throw Error('远程 HTTP 连接器不允许通过草稿读取宿主环境变量')
+        }
+        if ((envChanged || urlChanged) && effective.apiKeyEnv && !isAllowedModelEnvVar(effective.apiKeyEnv)) {
+          throw Error('apiKeyEnv 仅允许模型服务相关环境变量名')
+        }
         testKey = effective.apiKeyEnv ? (process.env[effective.apiKeyEnv] || '') : ''
       } else {
         const explicitKey = typeof draft.apiKey === 'string' ? draft.apiKey.trim() : ''
-        const copiedKey = draft.copySecretFrom
-          ? (readJson(pathsFor(root, draft.copySecretFrom).secret, null)?.apiKey || '')
-          : ''
+        let copiedKey = ''
+        if (draft.copySecretFrom) {
+          const srcCfg = draft.copySecretFrom === 'global' ? globalCfg : projectCfg
+          const srcUrl = String(srcCfg.baseUrl || '').replace(/\/+$/, '')
+          const dstUrl = String(effective.baseUrl || '').replace(/\/+$/, '')
+          if (forbidCrossUrlCopy && srcUrl && dstUrl && srcUrl !== dstUrl) {
+            throw Error('跨地址复制密钥已被拒绝：目标 baseUrl 与来源作用域不一致，请显式输入新密钥')
+          }
+          copiedKey = readJson(pathsFor(root, draft.copySecretFrom).secret, null)?.apiKey || ''
+        }
         // Never implicitly carry a saved key to a different Base URL: that would leak credentials.
         // Explicit apiKey or an explicit copySecretFrom action (user chose to copy key for the new URL) is allowed.
         let implicitKey = ''

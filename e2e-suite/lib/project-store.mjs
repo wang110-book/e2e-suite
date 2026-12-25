@@ -33,9 +33,14 @@ export function validateSettings(values, allowReset = false) {
     if (!Object.hasOwn(fields, key)) throw Error('未知设置 ' + key)
     if (value === null && allowReset) continue
     const spec = fields[key]
+    if (key === 'foregroundBudgetMs') {
+      if (value !== UNLIMITED_BUDGET_MS && (!Number.isInteger(value) || value < 1 || value > 3600000)) {
+        throw Error('foregroundBudgetMs 必须是 1 至 3600000 的整数')
+      }
+      continue
+    }
     if (spec.enum && !spec.enum.includes(value)) throw Error(key + ' 可选 ' + spec.enum.join('、'))
     if (spec.type === 'boolean' && typeof value !== 'boolean') throw Error(key + ' 必须是布尔值')
-    if (key === 'foregroundBudgetMs' && value === UNLIMITED_BUDGET_MS) continue
     if (spec.type === 'integer' && (!Number.isInteger(value) || value < spec.minimum || value > spec.maximum)) {
       throw Error(key + ' 必须是 ' + spec.minimum + ' 至 ' + spec.maximum + ' 的整数')
     }

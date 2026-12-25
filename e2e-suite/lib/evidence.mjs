@@ -94,7 +94,7 @@ export function observedFailureNames(runner, output, caseEvents, status) {
     const names = caseEvents.filter(e => e && e.outcome === 'failing').map(e => e.name)
     if (names.length || status === 0) return [...new Set(names)]
   }
-  return nodeFailures(output)
+  return nodeFailures(output).map(x => x.name)
 }
 
 export function passedNames(runner, output) {

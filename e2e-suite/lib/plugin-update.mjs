@@ -10,14 +10,24 @@ import { fileURLToPath } from 'node:url'
 const DEFAULT_REPO = process.env.E2E_SUITE_UPDATE_REPO || 'wang110-book/e2e-suite'
 const DEFAULT_PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const INSTALLED_MANIFEST = '.e2e-suite-installed-manifest.json'
-const TAGS_PER_PAGE = 30
+const TAGS_PER_PAGE = 100
+const MAX_TAG_PAGES = 3
+const NETWORK_TIMEOUT_MS = 20000
+const DEV_MANIFEST_TARGETS = new Set(['plugin.json', '.zcode-plugin/plugin.json', '.codex-plugin/plugin.json'])
+const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true })
+const CASE_INSENSITIVE_FS = process.platform === 'win32' || process.platform === 'darwin'
+const normKey = rel => CASE_INSENSITIVE_FS ? rel.toLowerCase() : rel
 let applying = false
 
 const sha256 = buf => crypto.createHash('sha256').update(buf).digest('hex')
-const BINARY_EXT = /\.(?:png|jpe?g|gif|ico|dll|exe|zip|gz|woff2?|ttf|eot|pdf|docx|xlsx|pptx)$/i
+const BINARY_EXT = /\.(?:png|jpe?g|gif|ico|dll|exe|zip|gz|woff2?|ttf|eot|pdf|docx|xlsx|pptx|webp|avif|bmp|wasm|node|sqlite|db|mp4|mp3|tar|7z|pyc)$/i
 function normalizedContent(buf, rel) {
-  if (BINARY_EXT.test(rel)) return buf
-  return Buffer.from(buf.toString('utf8').replace(/\r\n/g, '\n'), 'utf8')
+  if (BINARY_EXT.test(rel) || buf.includes(0)) return buf
+  try {
+    return Buffer.from(UTF8_DECODER.decode(buf).replace(/\r\n/g, '\n'), 'utf8')
+  } catch {
+    return buf
+  }
 }
 const semverParts = v => { const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(String(v || '')); return m ? m.slice(1).map(Number) : null }
 function compareSemver(a, b) {
@@ -39,14 +49,15 @@ export function detectPluginLayout(pluginRoot) {
   const hasGitAbove = fs.existsSync(path.join(pluginRoot, '..', '.git'))
   const hasMarketAbove = fs.existsSync(path.join(pluginRoot, '..', '.claude-plugin', 'marketplace.json'))
   if (has('.antigravity-plugin/plugin.json') && (hasGitHere || hasGitAbove || hasMarketAbove)) return 'source'
-  if (has('.zcode-plugin/plugin.json')) return 'zcode'
-  if (has('.codex-plugin/plugin.json')) return 'codex'
-  if (has('plugin.json')) return 'antigravity'
-  // 回退读取已安装清单记录的布局
+  // 已安装清单记录了真实宿主布局，优先尊重以避免多清单目录下误判或二次更新自翻转。
   try {
     const saved = JSON.parse(fs.readFileSync(path.join(pluginRoot, INSTALLED_MANIFEST), 'utf8'))
     if (['zcode', 'antigravity', 'codex'].includes(saved?.layout)) return saved.layout
   } catch {}
+  if (process.env.E2E_SUITE_HOST === 'codex' && has('.codex-plugin/plugin.json')) return 'codex'
+  if (has('.zcode-plugin/plugin.json')) return 'zcode'
+  if (has('.codex-plugin/plugin.json')) return 'codex'
+  if (has('plugin.json')) return 'antigravity'
   return 'unknown'
 }
 
@@ -73,10 +84,44 @@ function safeRel(rel) {
 function safeJoin(root, rel) {
   const norm = safeRel(rel)
   if (!norm) throw Error('unsafe-path: ' + rel)
-  const abs = path.resolve(root, norm)
   const base = path.resolve(root)
+  const abs = path.resolve(base, norm)
   if (abs !== base && !abs.startsWith(base + path.sep)) throw Error('path-outside-root: ' + rel)
+  let realBase = base
+  try { realBase = fs.realpathSync.native(base) } catch {}
+  const checkBase = CASE_INSENSITIVE_FS ? realBase.toLowerCase() : realBase
+  const parts = norm.split('/')
+  let cur = base
+  for (const part of parts) {
+    cur = path.join(cur, part)
+    let stat = null
+    try { stat = fs.lstatSync(cur) } catch {}
+    if (!stat) break
+    if (stat.isSymbolicLink()) {
+      let realCur
+      try { realCur = fs.realpathSync.native(cur) } catch { throw Error('symlink-outside-root: ' + rel) }
+      const checkCur = CASE_INSENSITIVE_FS ? realCur.toLowerCase() : realCur
+      if (checkCur !== checkBase && !checkCur.startsWith(checkBase + path.sep)) {
+        throw Error('symlink-outside-root: ' + rel)
+      }
+    }
+  }
   return abs
+}
+
+function mergePreservedManifestName(pluginRoot, target, buf) {
+  if (!DEV_MANIFEST_TARGETS.has(target)) return buf
+  try {
+    const srcObj = JSON.parse(buf.toString('utf8'))
+    const localAbs = safeJoin(pluginRoot, target)
+    if (fs.existsSync(localAbs)) {
+      const localObj = JSON.parse(fs.readFileSync(localAbs, 'utf8'))
+      if (srcObj && localObj && typeof localObj.name === 'string' && localObj.name && localObj.name !== srcObj.name) {
+        return normalizedContent(Buffer.from(JSON.stringify({ ...srcObj, name: localObj.name }, null, 2) + '\n', 'utf8'), target)
+      }
+    }
+  } catch {}
+  return buf
 }
 
 // 每个宿主安装布局对应的源路径 → 目标路径映射；返回 null 表示该文件不属于该宿主。
@@ -92,7 +137,12 @@ function mapTarget(layout, sourceRel) {
     if (sourceRel.startsWith('.antigravity-plugin/') || sourceRel === 'hooks.json' || sourceRel === 'mcp_config.json') return null
     return sourceRel
   }
-  if (layout === 'codex') return sourceRel
+  if (layout === 'codex') {
+    if (sourceRel.startsWith('.zcode-plugin/') || sourceRel.startsWith('.antigravity-plugin/') ||
+        sourceRel === 'hooks.json' || sourceRel === 'hooks/hooks.json' ||
+        sourceRel === '.mcp.json' || sourceRel === 'mcp_config.json') return null
+    return sourceRel
+  }
   return null
 }
 
@@ -117,7 +167,10 @@ function validateManifest(raw) {
 }
 
 async function fetchText(fetchImpl, url) {
-  const res = await fetchImpl(url, { headers: { 'User-Agent': 'e2e-suite-updater', Accept: 'application/json, text/plain, */*' } })
+  const res = await fetchImpl(url, {
+    headers: { 'User-Agent': 'e2e-suite-updater', Accept: 'application/json, text/plain, */*' },
+    signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS),
+  })
   if (!res || !res.ok) {
     const err = Error('http-' + (res?.status || 'error'))
     err.status = res?.status || 0
@@ -127,7 +180,10 @@ async function fetchText(fetchImpl, url) {
 }
 
 async function fetchBytes(fetchImpl, url) {
-  const res = await fetchImpl(url, { headers: { 'User-Agent': 'e2e-suite-updater', Accept: '*/*' } })
+  const res = await fetchImpl(url, {
+    headers: { 'User-Agent': 'e2e-suite-updater', Accept: '*/*' },
+    signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS),
+  })
   if (!res || !res.ok) {
     const err = Error('http-' + (res?.status || 'error'))
     err.status = res?.status || 0
@@ -153,9 +209,21 @@ function readInstalledManifest(pluginRoot) {
   return data
 }
 
+function localManifestComparableHash(pluginRoot, target, buf) {
+  if (!DEV_MANIFEST_TARGETS.has(target)) return normalizedContent(buf, target)
+  try {
+    const obj = JSON.parse(buf.toString('utf8'))
+    if (obj && typeof obj === 'object' && typeof obj.name === 'string') {
+      return normalizedContent(Buffer.from(JSON.stringify({ ...obj, name: 'e2e-suite' }, null, 2) + '\n', 'utf8'), target)
+    }
+  } catch {}
+  return normalizedContent(buf, target)
+}
+
 export function planUpdate(pluginRoot, layout, manifest) {
   const targets = buildTargets(layout, manifest)
   const targetPaths = new Set([...targets.values()].map(v => v.target))
+  const targetKeys = new Set([...targetPaths].map(normKey))
   const added = [], updated = [], deleted = [], keptLocal = []
   let unchanged = 0
   for (const [source, { target, meta }] of targets) {
@@ -165,30 +233,68 @@ export function planUpdate(pluginRoot, layout, manifest) {
     const norm = normalizedContent(buf, target)
     const hash = sha256(norm)
     if (hash === meta.sha256 && norm.length === meta.size) { unchanged++; continue }
+    if (DEV_MANIFEST_TARGETS.has(target)) {
+      const cmpLocal = localManifestComparableHash(pluginRoot, target, buf)
+      // If manifest differs only by preserved local track name, avoid spurious update loops.
+      if (sha256(cmpLocal) === meta.sha256 && cmpLocal.length === meta.size) { unchanged++; continue }
+    }
     updated.push({ path: target, source, sha256: meta.sha256, size: meta.size })
   }
   const old = readInstalledManifest(pluginRoot)
+  const renamedKeys = new Set()
   if (old && old.layout === layout) {
     for (const [oldPath, oldMeta] of Object.entries(old.files || {})) {
       const rel = safeRel(oldPath)
       if (!rel || targetPaths.has(rel)) continue
       const abs = safeJoin(pluginRoot, rel)
       if (!fs.existsSync(abs)) continue
+      // Case-only rename on case-insensitive FS: old entry shares normKey with a new target entry.
+      // Queue it in deleted so it is unlinked BEFORE the new-cased target is written, and force-queue the new target.
+      const isCaseRename = CASE_INSENSITIVE_FS && targetKeys.has(normKey(rel))
+      if (isCaseRename) renamedKeys.add(normKey(rel))
+      const expectedHash = typeof oldMeta?.sha256 === 'string' && oldMeta.sha256 ? oldMeta.sha256.toLowerCase() : null
       const current = sha256(normalizedContent(fs.readFileSync(abs), rel))
-      if (current === String(oldMeta?.sha256 || '').toLowerCase()) deleted.push({ path: rel, sha256: current })
+      if (isCaseRename || expectedHash === null || current === expectedHash) deleted.push({ path: rel, sha256: current, caseRename: isCaseRename })
       else keptLocal.push({ path: rel, reason: 'modified-locally' })
+    }
+  }
+  if (renamedKeys.size) {
+    for (const [source, { target, meta }] of targets) {
+      if (!renamedKeys.has(normKey(target))) continue
+      if (!added.some(x => x.path === target) && !updated.some(x => x.path === target)) {
+        updated.push({ path: target, source, sha256: meta.sha256, size: meta.size })
+        unchanged = Math.max(0, unchanged - 1)
+      }
     }
   }
   return { added, updated, deleted, keptLocal, unchanged }
 }
 
 async function fetchLatestTag(fetchImpl, repo) {
-  const text = await fetchText(fetchImpl, `https://api.github.com/repos/${repo}/tags?per_page=${TAGS_PER_PAGE}`)
-  const arr = JSON.parse(text)
-  if (!Array.isArray(arr)) return null
-  const tags = arr.map(x => String(x?.name || '')).filter(t => /^v\d+\.\d+\.\d+$/.test(t))
-  tags.sort((a, b) => compareSemver(b.slice(1), a.slice(1)))
-  return tags[0] || null
+  let nextUrl = `https://api.github.com/repos/${repo}/tags?per_page=${TAGS_PER_PAGE}`
+  const seenTags = []
+  for (let page = 0; page < MAX_TAG_PAGES && nextUrl; page++) {
+    const res = await fetchImpl(nextUrl, {
+      headers: { 'User-Agent': 'e2e-suite-updater', Accept: 'application/json, text/plain, */*' },
+      signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS),
+    })
+    if (!res || !res.ok) {
+      const err = Error('http-' + (res?.status || 'error'))
+      err.status = res?.status || 0
+      throw err
+    }
+    const arr = JSON.parse(await res.text())
+    if (!Array.isArray(arr)) break
+    for (const x of arr) {
+      const name = String(x?.name || '')
+      if (/^v\d+\.\d+\.\d+$/.test(name)) seenTags.push(name)
+    }
+    const link = typeof res.headers?.get === 'function' ? res.headers.get('link') : null
+    const nextMatch = link && /<([^>]+)>;\s*rel="next"/i.exec(link)
+    nextUrl = arr.length >= TAGS_PER_PAGE && nextMatch ? nextMatch[1] : null
+  }
+  seenTags.sort((a, b) => compareSemver(b.slice(1), a.slice(1)))
+  return seenTags[0] || null
 }
 
 async function fetchManifest(fetchImpl, repo, tag) {
@@ -268,19 +374,27 @@ export async function applyPluginUpdate({ pluginRoot = DEFAULT_PLUGIN_ROOT, tag,
       fs.mkdirSync(path.dirname(dst), { recursive: true })
       fs.copyFileSync(abs, dst)
     }
-    for (const item of diff.updated) backup(item.path)
-    for (const item of diff.deleted) backup(item.path)
     try {
+      for (const item of diff.updated) backup(item.path)
+      for (const item of diff.deleted) backup(item.path)
+      // 先下载并校验所有新增/更新内容到内存（防止网络失败时已删旧文件）
+      const pendingWrites = []
       for (const item of [...diff.added, ...diff.updated]) {
         const rawUrl = `https://raw.githubusercontent.com/${repo}/${tag}/${manifest.root}/${item.source.split('/').map(encodeURIComponent).join('/')}`
         const buf = normalizedContent(await fetchBytes(fetchImpl, rawUrl), item.path)
         if (sha256(buf) !== item.sha256) throw Error('checksum-mismatch: ' + item.path)
-        if (!existed.has(item.path)) created.push(item.path)
-        atomicWrite(safeJoin(pluginRoot, item.path), buf)
+        pendingWrites.push({ item, data: mergePreservedManifestName(pluginRoot, item.path, buf) })
       }
+      // 先删后写：保证大小写重命名（lib/Foo.mjs → lib/foo.mjs）和文件↔目录替换安全
       for (const item of diff.deleted) {
         const abs = safeJoin(pluginRoot, item.path)
-        if (fs.existsSync(abs) && sha256(normalizedContent(fs.readFileSync(abs), item.path)) === item.sha256) fs.unlinkSync(abs)
+        if (fs.existsSync(abs) && (item.caseRename || sha256(normalizedContent(fs.readFileSync(abs), item.path)) === item.sha256)) {
+          fs.unlinkSync(abs)
+        }
+      }
+      for (const { item, data } of pendingWrites) {
+        if (!existed.has(item.path)) created.push(item.path)
+        atomicWrite(safeJoin(pluginRoot, item.path), data)
       }
       const files = {}
       for (const [source, { target, meta }] of buildTargets(layout, manifest)) {
@@ -289,7 +403,6 @@ export async function applyPluginUpdate({ pluginRoot = DEFAULT_PLUGIN_ROOT, tag,
       atomicWrite(path.join(pluginRoot, INSTALLED_MANIFEST), JSON.stringify({
         schemaVersion: 1, version: manifest.version, tag, layout, updatedAt: new Date().toISOString(), files,
       }, null, 2) + '\n')
-      fs.rmSync(backupDir, { recursive: true, force: true })
       return {
         ok: true, applied: true, layout, version: manifest.version, tag,
         added: diff.added.length, updated: diff.updated.length, deleted: diff.deleted.length,
@@ -297,20 +410,21 @@ export async function applyPluginUpdate({ pluginRoot = DEFAULT_PLUGIN_ROOT, tag,
       }
     } catch (e) {
       // 回滚：恢复备份文件、删除本次新增文件、恢复旧清单
-      for (const rel of existed) {
-        const src = path.join(backupDir, ...rel.split('/'))
-        try { atomicWrite(safeJoin(pluginRoot, rel), fs.readFileSync(src)) } catch {}
-      }
       for (const rel of created) {
         if (existed.has(rel)) continue
         try { fs.rmSync(safeJoin(pluginRoot, rel), { force: true }) } catch {}
+      }
+      for (const rel of existed) {
+        const src = path.join(backupDir, ...rel.split('/'))
+        try { atomicWrite(safeJoin(pluginRoot, rel), fs.readFileSync(src)) } catch {}
       }
       try {
         if (oldManifestRaw === null) fs.rmSync(path.join(pluginRoot, INSTALLED_MANIFEST), { force: true })
         else atomicWrite(path.join(pluginRoot, INSTALLED_MANIFEST), oldManifestRaw)
       } catch {}
-      fs.rmSync(backupDir, { recursive: true, force: true })
       return { ok: false, reason: 'apply-failed', error: String(e.message || e), rolledBack: true, layout, currentVersion }
+    } finally {
+      fs.rmSync(backupDir, { recursive: true, force: true })
     }
   } finally {
     applying = false
@@ -349,36 +463,35 @@ function collectDevFiles(devSourceDir) {
   return { srcRoot, files: Object.fromEntries(Object.entries(filtered).sort(([a], [b]) => a.localeCompare(b))) }
 }
 
-const DEV_MANIFEST_TARGETS = new Set(['plugin.json', '.zcode-plugin/plugin.json', '.codex-plugin/plugin.json'])
 // 开发版轨道清单身份保护：plugin.json 的 name 决定轨道身份（如 e2e-suite-dev，且反重力要求目录名==name），
 // 差异同步以源清单为基础合并本地 name，既不覆盖轨道身份，也不因 name 不同误报永久差异。
 function computeDevFileBytes(pluginRoot, srcRoot, source, target) {
-  const raw = fs.readFileSync(safeJoin(srcRoot, source))
-  if (!DEV_MANIFEST_TARGETS.has(target)) return normalizedContent(raw, target)
-  try {
-    const srcObj = JSON.parse(raw.toString('utf8'))
-    const localAbs = safeJoin(pluginRoot, target)
-    if (fs.existsSync(localAbs)) {
-      const localObj = JSON.parse(fs.readFileSync(localAbs, 'utf8'))
-      if (srcObj && localObj && typeof localObj.name === 'string' && localObj.name && localObj.name !== srcObj.name) {
-        return normalizedContent(Buffer.from(JSON.stringify({ ...srcObj, name: localObj.name }, null, 2) + '\n', 'utf8'), target)
-      }
-    }
-  } catch {}
-  return normalizedContent(raw, target)
+  const raw = normalizedContent(fs.readFileSync(safeJoin(srcRoot, source)), target)
+  return mergePreservedManifestName(pluginRoot, target, raw)
+}
+
+function computeDevBuildHash(sourceTargets) {
+  const mappedFiles = {}
+  for (const { source, target, meta } of sourceTargets) {
+    mappedFiles[target] = { source, sha256: meta.sha256, size: meta.size }
+  }
+  mappedFiles.__sorted = undefined
+  const ordered = Object.fromEntries(Object.entries(mappedFiles).filter(([, v]) => v).sort(([a], [b]) => a.localeCompare(b)))
+  return { mappedFiles: ordered, buildHash: crypto.createHash('sha256').update(JSON.stringify(ordered)).digest('hex').slice(0, 12) }
 }
 
 function planDevUpdate(pluginRoot, layout, srcRoot, files) {
   // 把源文件按当前宿主布局映射到目标路径（复用 mapTarget，源本身若已是 zcode 布局直接按 layout 过滤）
   const sourceTargets = []
-  for (const [source, meta] of Object.entries(files)) {
+  for (const [source] of Object.entries(files)) {
     const target = mapTarget(layout, source)
     if (!target) continue
     const buf = computeDevFileBytes(pluginRoot, srcRoot, source, target)
     sourceTargets.push({ source, target, meta: { sha256: sha256(buf), size: buf.length } })
   }
   const targetSet = new Set(sourceTargets.map(x => x.target))
-  const added = [], updated = [], deleted = []
+  const targetKeys = new Set(sourceTargets.map(x => normKey(x.target)))
+  const added = [], updated = [], deleted = [], keptLocal = []
   for (const { source, target, meta } of sourceTargets) {
     const abs = safeJoin(pluginRoot, target)
     if (!fs.existsSync(abs)) added.push({ path: target, source, sha256: meta.sha256, size: meta.size })
@@ -388,17 +501,31 @@ function planDevUpdate(pluginRoot, layout, srcRoot, files) {
     }
   }
   const old = readInstalledManifest(pluginRoot)
-  if (old && old.files) {
-    for (const oldPath of Object.keys(old.files)) {
+  const renamedKeys = new Set()
+  if (old && old.layout === layout && old.files) {
+    for (const [oldPath, oldMeta] of Object.entries(old.files)) {
       const rel = safeRel(oldPath)
       if (!rel || targetSet.has(rel)) continue
       const abs = safeJoin(pluginRoot, rel)
       if (!fs.existsSync(abs)) continue
-      // 只删除上次托管清单中记录过的文件；用户后来自己放进去的文件（不在旧清单里）绝不删
-      deleted.push({ path: rel })
+      // 只删除上次托管清单中记录且本地未改动的文件；大小写重命名时旧路径必须先删再写新路径。
+      const isCaseRename = CASE_INSENSITIVE_FS && targetKeys.has(normKey(rel))
+      if (isCaseRename) renamedKeys.add(normKey(rel))
+      const expectedHash = typeof oldMeta?.sha256 === 'string' && oldMeta.sha256 ? oldMeta.sha256.toLowerCase() : null
+      const current = sha256(normalizedContent(fs.readFileSync(abs), rel))
+      if (isCaseRename || expectedHash === null || current === expectedHash) deleted.push({ path: rel, sha256: current, caseRename: isCaseRename })
+      else keptLocal.push({ path: rel, reason: 'modified-locally' })
     }
   }
-  return { added, updated, deleted, sourceTargets }
+  if (renamedKeys.size) {
+    for (const { source, target, meta } of sourceTargets) {
+      if (!renamedKeys.has(normKey(target))) continue
+      if (!added.some(x => x.path === target) && !updated.some(x => x.path === target)) {
+        updated.push({ path: target, source, sha256: meta.sha256, size: meta.size })
+      }
+    }
+  }
+  return { added, updated, deleted, keptLocal, sourceTargets }
 }
 
 export async function checkChannelUpdate({ pluginRoot = DEFAULT_PLUGIN_ROOT, channel, devSourceDir, fetchImpl = globalThis.fetch, repo = DEFAULT_REPO } = {}) {
@@ -412,20 +539,19 @@ export async function checkChannelUpdate({ pluginRoot = DEFAULT_PLUGIN_ROOT, cha
     const { srcRoot, files } = collectDevFiles(source)
     const diff = planDevUpdate(pluginRoot, layout, srcRoot, files)
     const hasUpdate = diff.added.length + diff.updated.length + diff.deleted.length > 0
-    let headCommit = ''
-    try { headCommit = crypto.createHash('sha256').update(JSON.stringify(files)).digest('hex').slice(0, 12) } catch {}
+    const { buildHash } = computeDevBuildHash(diff.sourceTargets)
     return {
       ok: true, updatable: true, channel: 'dev', layout, currentVersion,
-      latestVersion: currentVersion, latestTag: 'dev-' + headCommit, buildHash: headCommit,
+      latestVersion: currentVersion, latestTag: 'dev-' + buildHash, buildHash,
       hasUpdate, notes: `本机开发版同步（源码：${srcRoot}）`,
-      diff: { added: diff.added, updated: diff.updated, deleted: diff.deleted, keptLocal: [] },
+      diff: { added: diff.added, updated: diff.updated, deleted: diff.deleted, keptLocal: diff.keptLocal },
     }
   }
   const res = await checkForPluginUpdate({ pluginRoot, fetchImpl, repo })
   return { ...res, channel: 'stable' }
 }
 
-export async function applyChannelUpdate({ pluginRoot = DEFAULT_PLUGIN_ROOT, channel, devSourceDir, tag, fetchImpl = globalThis.fetch, repo = DEFAULT_REPO } = {}) {
+export async function applyChannelUpdate({ pluginRoot = DEFAULT_PLUGIN_ROOT, channel, devSourceDir, tag, expectedBuildHash, fetchImpl = globalThis.fetch, repo = DEFAULT_REPO } = {}) {
   const marker = readChannelMarker(pluginRoot)
   const resolvedChannel = channel || marker.channel || 'stable'
   if (resolvedChannel === 'stable') {
@@ -434,54 +560,73 @@ export async function applyChannelUpdate({ pluginRoot = DEFAULT_PLUGIN_ROOT, cha
   }
   const layout = detectPluginLayout(pluginRoot)
   const currentVersion = readInstalledVersion(pluginRoot, layout)
+  if (layout === 'source' || layout === 'unknown') {
+    return { ok: false, reason: 'source-repo', channel: 'dev', layout, currentVersion }
+  }
   const source = devSourceDir || marker.devSourceDir
   if (!source || !fs.existsSync(source)) return { ok: false, reason: 'dev-source-missing', channel: 'dev', currentVersion }
-  const { srcRoot, files } = collectDevFiles(source)
-  const diff = planDevUpdate(pluginRoot, layout, srcRoot, files)
-  if (!diff.added.length && !diff.updated.length && !diff.deleted.length) {
-    return { ok: true, applied: false, reason: 'up-to-date', channel: 'dev', layout, currentVersion, added: 0, updated: 0, deleted: 0, restartRequired: false }
-  }
-  // 备份被覆盖/删除的文件用于失败回滚；写前计算文件哈希以便后续增量检查准确
-  const backupDir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-dev-update-'))
-  const existed = new Set(), created = []
-  const backup = rel => {
-    const abs = safeJoin(pluginRoot, rel)
-    if (!fs.existsSync(abs)) return
-    existed.add(rel)
-    const dst = path.join(backupDir, ...rel.split('/'))
-    fs.mkdirSync(path.dirname(dst), { recursive: true })
-    fs.copyFileSync(abs, dst)
-  }
-  for (const item of [...diff.updated, ...diff.deleted]) backup(item.path)
+  if (applying) return { ok: false, reason: 'busy', channel: 'dev', layout, currentVersion }
+  applying = true
   try {
-    for (const item of [...diff.added, ...diff.updated]) {
-      const { target, source } = diff.sourceTargets.find(x => x.target === item.path)
-      const data = computeDevFileBytes(pluginRoot, srcRoot, source, target)
-      if (sha256(data) !== item.sha256 || data.length !== item.size) throw Error('checksum-mismatch: ' + target)
-      if (!existed.has(item.path)) created.push(item.path)
-      atomicWrite(safeJoin(pluginRoot, item.path), data)
+    const { srcRoot, files } = collectDevFiles(source)
+    const diff = planDevUpdate(pluginRoot, layout, srcRoot, files)
+    const { mappedFiles, buildHash } = computeDevBuildHash(diff.sourceTargets)
+    if (expectedBuildHash && expectedBuildHash !== buildHash) {
+      return { ok: false, reason: 'plan-stale', error: '源码在预览后已变化，请重新检查更新', channel: 'dev', layout, currentVersion }
     }
-    for (const item of diff.deleted) {
-      const abs = safeJoin(pluginRoot, item.path)
-      if (fs.existsSync(abs)) fs.unlinkSync(abs)
+    if (!diff.added.length && !diff.updated.length && !diff.deleted.length) {
+      return { ok: true, applied: false, reason: 'up-to-date', channel: 'dev', layout, currentVersion, added: 0, updated: 0, deleted: 0, keptLocal: diff.keptLocal.length, restartRequired: false }
     }
-    // 记录本次托管文件清单（只含本次同步的托管文件；旧托管文件中已删除的不再记录）
-    const mappedFiles = {}
-    for (const { source: s, target, meta } of diff.sourceTargets) mappedFiles[target] = { source: s, sha256: meta.sha256, size: meta.size }
-    const buildHash = crypto.createHash('sha256').update(JSON.stringify(mappedFiles)).digest('hex').slice(0, 12)
-    atomicWrite(path.join(pluginRoot, INSTALLED_MANIFEST), JSON.stringify({
-      schemaVersion: 1, version: currentVersion, tag: 'dev-' + buildHash, channel: 'dev', layout, updatedAt: new Date().toISOString(), files: mappedFiles,
-    }, null, 2) + '\n')
-    // 同步更新插件清单中声明的 build/version 标记文件（不改版本号，仅保留版本）
-    fs.rmSync(backupDir, { recursive: true, force: true })
-    return { ok: true, applied: true, channel: 'dev', layout, version: currentVersion, buildHash, added: diff.added.length, updated: diff.updated.length, deleted: diff.deleted.length, restartRequired: true }
-  } catch (e) {
-    for (const rel of existed) {
-      const src = path.join(backupDir, ...rel.split('/'))
-      try { atomicWrite(safeJoin(pluginRoot, rel), fs.readFileSync(src)) } catch {}
+    const backupDir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-dev-update-'))
+    const oldManifestRaw = fs.existsSync(path.join(pluginRoot, INSTALLED_MANIFEST)) ? fs.readFileSync(path.join(pluginRoot, INSTALLED_MANIFEST), 'utf8') : null
+    const existed = new Set(), created = []
+    const backup = rel => {
+      const abs = safeJoin(pluginRoot, rel)
+      if (!fs.existsSync(abs)) return
+      existed.add(rel)
+      const dst = path.join(backupDir, ...rel.split('/'))
+      fs.mkdirSync(path.dirname(dst), { recursive: true })
+      fs.copyFileSync(abs, dst)
     }
-    for (const rel of created) if (!existed.has(rel)) { try { fs.rmSync(safeJoin(pluginRoot, rel), { force: true }) } catch {} }
-    fs.rmSync(backupDir, { recursive: true, force: true })
-    return { ok: false, reason: 'apply-failed', error: String(e.message || e), rolledBack: true, channel: 'dev', currentVersion }
+    try {
+      for (const item of [...diff.updated, ...diff.deleted]) backup(item.path)
+      const pendingWrites = []
+      for (const item of [...diff.added, ...diff.updated]) {
+        const { target, source: s } = diff.sourceTargets.find(x => x.target === item.path)
+        const data = computeDevFileBytes(pluginRoot, srcRoot, s, target)
+        if (sha256(data) !== item.sha256 || data.length !== item.size) throw Error('checksum-mismatch: ' + target)
+        pendingWrites.push({ item, data })
+      }
+      // 先删后写：防止 Windows/macOS 大小写重命名时把刚写入的新文件删除
+      for (const item of diff.deleted) {
+        const abs = safeJoin(pluginRoot, item.path)
+        if (fs.existsSync(abs) && (item.caseRename || sha256(normalizedContent(fs.readFileSync(abs), item.path)) === item.sha256)) {
+          fs.unlinkSync(abs)
+        }
+      }
+      for (const { item, data } of pendingWrites) {
+        if (!existed.has(item.path)) created.push(item.path)
+        atomicWrite(safeJoin(pluginRoot, item.path), data)
+      }
+      atomicWrite(path.join(pluginRoot, INSTALLED_MANIFEST), JSON.stringify({
+        schemaVersion: 1, version: currentVersion, tag: 'dev-' + buildHash, channel: 'dev', layout, updatedAt: new Date().toISOString(), files: mappedFiles,
+      }, null, 2) + '\n')
+      return { ok: true, applied: true, channel: 'dev', layout, version: currentVersion, buildHash, added: diff.added.length, updated: diff.updated.length, deleted: diff.deleted.length, keptLocal: diff.keptLocal.length, restartRequired: true }
+    } catch (e) {
+      for (const rel of created) if (!existed.has(rel)) { try { fs.rmSync(safeJoin(pluginRoot, rel), { force: true }) } catch {} }
+      for (const rel of existed) {
+        const src = path.join(backupDir, ...rel.split('/'))
+        try { atomicWrite(safeJoin(pluginRoot, rel), fs.readFileSync(src)) } catch {}
+      }
+      try {
+        if (oldManifestRaw === null) fs.rmSync(path.join(pluginRoot, INSTALLED_MANIFEST), { force: true })
+        else atomicWrite(path.join(pluginRoot, INSTALLED_MANIFEST), oldManifestRaw)
+      } catch {}
+      return { ok: false, reason: 'apply-failed', error: String(e.message || e), rolledBack: true, channel: 'dev', currentVersion }
+    } finally {
+      fs.rmSync(backupDir, { recursive: true, force: true })
+    }
+  } finally {
+    applying = false
   }
 }

@@ -3,7 +3,7 @@
 前后端联动测试的**技能家族 + 测试门禁**，设计为可跨平台迁移的测试能力资产。
 本仓库同时是一个**插件市场**——客户端添加市场后可直接安装（一个整包，全功能）。
 
-**v1.4.0** 包含[项目控制台与配置服务](docs/design/configuration.md)、Antigravity 原生钩子与控制面板交互升级、L3–L5 任务验收与可验证资产闭环（[Phase 5](docs/design/phase-5.md)）、可选独立门禁分析模型以及多运行器证据与宿主兼容矩阵（[Phase 6](docs/design/phase-6.md)）。[产品需求](docs/design/product.md)与[实施路线](docs/design/roadmap.md)记录各阶段能力和后期可选扩展。
+**v1.4.9** 包含[项目控制台与配置服务](docs/design/configuration.md)、Antigravity 原生钩子与控制面板交互升级、开发版/正式版双通道独立更新（数据共享 `~/.e2e-suite`）、主模型合法重建基线闭环（`test_gate_reset(reason)`）、预算预设档位（最高 1 小时 / 不限时）、L3–L5 任务验收与可验证资产闭环（[Phase 5](docs/design/phase-5.md)）、可选独立门禁分析模型以及多运行器证据与宿主兼容矩阵（[Phase 6](docs/design/phase-6.md)）。[产品需求](docs/design/product.md)与[实施路线](docs/design/roadmap.md)记录各阶段能力和后期可选扩展。
 
 [第七阶段工作区说明](docs/design/phase-7.md)涵盖执行证据、选测保护、冲突恢复和模型请求权限。连接测试及失败请求均计入每日上限，技能正文需单独授权。旧版已验证但尚未应用的候选可能需要重新验证。
 
@@ -34,11 +34,10 @@ Phase 7.1–7.3 在严格模式和 L5 自主模式下拦截零执行、缺少测
 
 | 面板 | 常用操作 |
 | --- | --- |
-| 总览 | 选择全部测试、交付检查或局部反馈。查看运行结果、门禁判定和实际生效的能力。最近最多 50 次运行按时间排列，柱高代表耗时，点击柱子打开详情。 |
-| 运行记录 | 按判定、待复核拦截、会话、日期和模块筛选。提交复核前需确认，漏测或假绿会登记为项目缺陷。 |
-| 任务 | 从干净的 Git 提交新建任务，填写验收条件和对应测试名。授权文件留空表示不授予修复范围。可切换最近 20 项任务，有会话标识时按会话隔离。 |
-| 资产与技能 | 登记缺陷，再为缺陷登记回归测试、选测规则或共享方法。展开候选核对内容，重放并验证。应用需要有效 L5 权限，写入文件前请核对完整内容。 |
-| 设置 | 检查策略和分析模型分别保存。模型的项目配置可以恢复继承，清除已存密钥需单独操作。API Key 模式使用本机明文文件，推荐环境变量模式。 |
+| 总览 | 选择全部测试、交付检查或局部反馈。查看运行结果、门禁判定和实际生效的能力。最近 25 次运行按时间排列，柱高代表耗时，点击柱子跳转到对应记录行展开详情。支持查看基线详情与历史基线弹窗。 |
+| 运行记录 | 每页 20 条真分页，支持按判定、待复核拦截、会话、日期和模块筛选；详情直接展开在记录行下方并原位复核。高级「按条件验收任务」折叠框收容任务创建与查找。 |
+| 资产与技能 | 默认展开「测试用例资产」（合并保护基线、项目测试与 L5 回归资产，可分页搜索并预览源码片段）；折叠区含「回归资产候选（L5）」流水线与可搜索分页的「测试技能库」。 |
+| 设置 | 检查策略（预设等待上限档位：跟随上级 / 1–60 分钟 / 不限时）、功能模块、目标守卫与分析模型统一为两级可折叠卡片。API Key 模式使用本机明文文件，推荐环境变量模式。 |
 
 运行判定为「放行」时仍可能存在已知失败。柱图按门禁判定着色，点击指标进入对应的全部历史记录。仅局部反馈不足以证明完整回归通过。
 
@@ -113,13 +112,15 @@ e2e-suite/                 唯一插件（一体化）
   ├─ mcp/runtime.mjs                  共享 MCP 协议分发核心（stdio / HTTP 共用）
   ├─ hooks.json                       Antigravity 钩子配置（PostToolUse / Stop）
   ├─ mcp_config.json                  Antigravity MCP 服务配置
-  ├─ skills/<22 个技能>
+  ├─ skills/                          3 个常驻入口技能（frontend-backend-e2e / gate-guide / test-namespace）
+  ├─ catalog/skills/                  19 个按需子技能（经 family_skills 读取）
   ├─ lib/gate-core.mjs                平台无关判定引擎
   ├─ lib/gate-cli.mjs                 任意宿主 CLI 入口
   ├─ lib/family.mjs                   家族成员发现与 before/after 拓扑编排
   ├─ hooks/                           ZCode / Antigravity Stop & PostToolUse 薄壳
   └─ mcp/                             MCP stdio 薄壳（`server.mjs`）、控制台面板（`project.html`）、后台执行器（`tool-worker.mjs`）
 tools/install.mjs                     本机热调部署（支持 `--antigravity` / `--all`）
+tools/install-dev.mjs                 安装独立开发版轨道（`e2e-suite-dev`，共享 `~/.e2e-suite` 数据）
 tests/unit/gate-core.test.mjs         门禁与编排的回归测试（node --test，零依赖）
 .github/workflows/test.yml     CI：Node 20/22 × Ubuntu/Windows + 版本号一致性
 tools/bump.mjs             统一版本号（发版必跑，否则客户端更新不到）
@@ -171,8 +172,8 @@ zcode plugins update e2e-suite@e2e-suite   # 先刷新市场再拉新版本
 | `run_review` | 将用户反馈关联到运行 ID | 确认拦截、误拦、漏测或假绿 |
 | `runs_list` / `run_detail` | 分页查询历史和运行快照 | 查某次失败的改动范围、执行证据与当时配置 |
 | `test_gate_status` | 只读查询：检测到的测试栈、脏文件、基线（已知失败）、抖动隔离区、日志尾部 | 想知道"门禁现在怎么看这个项目" |
-| `test_gate_run` | 立即完整跑一次判定（构建+测试+基线比对），不等 Stop 事件。**会更新基线/绿史/脏标记**（与 Stop hook 共用同一份状态），不是只读查询 | 想现在就要红绿灯结论（CI 式触发） |
-| `test_gate_reset` | 清除修改前保护基线、观察基线、绿史、隔离区和脏标记，保留运行历史 | 仅在用户明确要求重置时 |
+| `test_gate_run` | 立即完整跑一次判定（构建+测试+基线比对），不等 Stop 事件（不更新保护基线） | 想现在就要红绿灯结论（CI 式触发） |
+| `test_gate_reset` | 归档并清除修改前保护基线、观察基线、绿史、隔离区和脏标记，保留运行历史；可选 `reason` 参数在核实后自动闭环关联保护类偏离告警 | 用户明确要求重置或合法重建基线（配合 `baseline_prepare`） |
 | `family_skills` | **家族测试入口**：扫描契约块发现全部在册成员，返回清单（phase/inputs/outputs）+ 按 `before`/`after` 拓扑排出的执行计划（env→design→exec→assert→report，custom 按约束插入；成环会显式报告 conflicts） | 想知道"这个项目装了哪些家族成员、联动该按什么顺序跑"；拿到计划后用宿主 Skill 工具逐个加载执行 |
 
 拦截本身在 hooks（Stop 收工把关）——MCP 工具只能被模型主动调用，无强制力；两者配合：hook 管"别忘了跑"，MCP 管"随时可查可触发"。`family_skills` 默认只发现与排程，不自动加载技能；传入 `skill` 参数可按需读取单个已开启技能的正文（供主模型核对契约与步骤），实际加载与计划确认仍是宿主/用户的职责（编排红线不变）。
