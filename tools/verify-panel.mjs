@@ -280,8 +280,8 @@ async function check(ag) {
     assert.equal(await loc('#profile').inputValue(),'')
     if (ag) {
       await click('#custom')
-      await ui.getByRole('button',{name:'15 分钟',exact:true}).click()
-      assert.equal(await loc('#foregroundBudgetMs').inputValue(),'900')
+      await loc('#foregroundBudgetMs').selectOption('900000')
+      assert.equal(await loc('#foregroundBudgetMs').inputValue(),'900000')
       await click('#save')
     } else await click('#run')
     await loc('#refresh:enabled').waitFor()

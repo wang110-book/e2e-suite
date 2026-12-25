@@ -2833,7 +2833,7 @@
     const rebuildBtn = $('rebuildBaseline')
     if (rebuildBtn) rebuildBtn.hidden = !(r?.reason === 'runner-changed' || r?.referenceOnly)
     $('lastLabel').textContent = r ? '最近一次测试' : '测试状态'
-    $('custom').textContent = '单次设置 · ' + (v.foregroundBudgetMs / 1000) + ' 秒'
+    $('custom').textContent = '单次设置 · ' + valueText('foregroundBudgetMs', v.foregroundBudgetMs)
     if (r?.pending && /timeout/.test(r.reason)) $('details').textContent += '。可在「单次设置」中延长等待时间。'
     const noRunner = !value.runner
     $('run').disabled = $('runDelivery').disabled = $('runFeedback').disabled = $('custom').disabled = noRunner
@@ -2896,7 +2896,7 @@
     $('summary').replaceChildren(
       stat('测试工具', value.runner || '未识别'),
       stat('运行方式', native ? '会话工作区自动收工检查' : automatic ? '回复结束时自动检查' : agUnknownRoot ? '会话挂载时自动收工 / 否则手动' : '手动运行'),
-      stat('检查强度', profiles[v.profile] + ' · ' + v.foregroundBudgetMs / 1000 + ' 秒'),
+      stat('检查强度', profiles[v.profile] + ' · ' + valueText('foregroundBudgetMs', v.foregroundBudgetMs)),
       summaryLevel)
     renderLevelUnlock(value, b)
     const lb = $('levelBar')
