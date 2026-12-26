@@ -945,13 +945,15 @@ export async function suggestRunReview(root, runId, { fetchImpl, preferModel = t
   const run = runDetail(root, runId)
   const isBlock = run.decision === 'block'
   const isCleanPass = run.decision === 'pass' && run.testResult === 'passed'
+  const isLargeChange = run.decision === 'unevaluated' && run.reason === 'large-change'
+  const isCoverageReduced = run.decision === 'unevaluated' && run.reason === 'coverage-reduced'
   const deterministicNote = buildDeterministicReview(run)
   const deterministic = {
     ok: false, source: 'deterministic', verdict: 'confirmed', note: deterministicNote, reason: 'model-unavailable',
   }
 
-  // Rule-determined states (unevaluated / baseline pass / known failures): 0ms exact note, never waste or mislead with model guessing.
-  if (!isBlock && !isCleanPass) {
+  // Rule-determined states (test-timeout / baseline pass / known failures / etc.): 0ms exact note, never waste or mislead with model guessing.
+  if (!isBlock && !isCleanPass && !isLargeChange && !isCoverageReduced) {
     return { ...deterministic, reason: 'rule-determined' }
   }
 
@@ -969,9 +971,10 @@ export async function suggestRunReview(root, runId, { fetchImpl, preferModel = t
   let tail = ''
   let snippets = []
 
-  if (isCleanPass) {
+  if (isCleanPass || isLargeChange) {
     codeDiff = canInspectCode ? extractReviewCodeDiff(root, run, 5500) : ''
     if (!codeDiff) {
+      if (isLargeChange) return { ...deterministic, reason: 'rule-determined' }
       return {
         ...deterministic,
         note: canInspectCode
@@ -981,6 +984,16 @@ export async function suggestRunReview(root, runId, { fetchImpl, preferModel = t
       }
     }
     evidenceUsed.push('git-diff')
+  } else if (isCoverageReduced) {
+    if (canInspectCode) {
+      tail = String(run.tail || run.attempts?.at(-1)?.tail || '').trim()
+      if (tail) evidenceUsed.push('error-tail')
+      snippets = extractFailingTestSnippets(root, failing, 2)
+      if (snippets.length) evidenceUsed.push('test-snippet')
+      codeDiff = extractReviewCodeDiff(root, run, 4000)
+      if (codeDiff) evidenceUsed.push('git-diff')
+    }
+    if (!evidenceUsed.length) return { ...deterministic, reason: 'rule-determined' }
   } else {
     // block run: gather all real evidence available
     if (canInspectCode) {
@@ -992,6 +1005,18 @@ export async function suggestRunReview(root, runId, { fetchImpl, preferModel = t
       if (codeDiff) evidenceUsed.push('git-diff')
     }
   }
+
+  const allowed = isBlock
+    ? ['confirmed', 'false-block']
+    : isCleanPass
+      ? ['confirmed', 'missed', 'false-green']
+      : ['confirmed', 'missed']
+
+  const optionHint = isBlock
+    ? 'confirmed（确认真拦截） 或 false-block（误拦）'
+    : isCleanPass
+      ? 'confirmed（确认结果正常）、missed（漏测） 或 false-green（假绿）'
+      : 'confirmed（确认属实：未完成验证） 或 missed（漏测）'
 
   const contextLines = [
     `判定：${run.decision}，原因：${reasonLabel(run.reason)} (${run.reason || ''})，测试状态：${run.testResult}`,
@@ -1005,12 +1030,16 @@ export async function suggestRunReview(root, runId, { fetchImpl, preferModel = t
     snippets.length ? `失败用例源码片段：\n${snippets.map(s => `--- ${s.file}:${s.startLine} (${s.name}) ---\n${s.snippet}`).join('\n')}` : '',
     tail ? `错误尾部节选：\n${redactDiagnostic(tail).slice(-1800)}` : '',
     `本次可用代码证据：${evidenceUsed.length ? evidenceUsed.join(', ') : '无（仅元数据摘要）'}`,
-    `可选结论：${isBlock ? 'confirmed（确认真拦截） 或 false-block（误拦）' : 'confirmed（确认结果正常）、missed（漏测） 或 false-green（假绿）'}`,
+    `可选结论：${optionHint}`,
   ].filter(Boolean).join('\n')
 
   const systemText = isBlock
     ? '你是测试门禁复核助手。请严格依据给定的报错堆栈、失败用例源码和代码改动 Diff，判断本次拦截是真实代码/回归问题（confirmed）还是环境/端口/工具误判（false-block）。证据不足时保守建议 confirmed，绝不凭空编造原因，绝不建议跳过真实失败。只输出一行严格 JSON。'
-    : '你是测试代码审计助手。本次运行虽然全绿通过，请严格检查给定的代码改动 Diff：1) 若改动了测试断言并明显弱化/删除校验/写死恒真，建议 false-green；2) 若新增了重要业务分支/错误处理/边界条件却没有相应测试改动，建议 missed；3) 若改动与测试覆盖匹配且断言合理，建议 confirmed。只输出一行严格 JSON。'
+    : isLargeChange
+      ? '你是测试代码审计助手。本次运行因改动范围较大被门禁判为无法评估（unevaluated / large-change，轻量交付证据不足），并非正式放行。请结合给定的代码改动 Diff：1) 若发现新增重要分支、错误处理或边界条件明显缺少测试覆盖，建议 missed 并指出漏测点；2) 若未见明确漏测证据，建议 confirmed，且理由必须点明改动范围较大/轻量交付证据不足（切勿说成“测试全绿无异常”）。只输出一行严格 JSON。'
+      : isCoverageReduced
+        ? '你是测试门禁复核助手。本次运行因受保护用例缺失或被跳过被门禁判为无法评估（unevaluated / coverage-reduced）。请结合报错堆栈、失败用例源码和代码 Diff 判断原因：1) 若证据显示存在明确漏测或未覆盖缺陷，建议 missed；2) 若因测试文件崩溃/语法错误/执行范围不全导致受保护用例未跑完，建议 confirmed 并指出具体崩溃文件或缺失原因。不要提及误拦。只输出一行严格 JSON。'
+        : '你是测试代码审计助手。本次运行虽然全绿通过，请严格检查给定的代码改动 Diff：1) 若改动了测试断言并明显弱化/删除校验/写死恒真，建议 false-green；2) 若新增了重要业务分支/错误处理/边界条件却没有相应测试改动，建议 missed；3) 若改动与测试覆盖匹配且断言合理，建议 confirmed。只输出一行严格 JSON。'
 
   const res = await invokeStructuredModel(root, {
     prompt: '请为这次门禁运行建议复核结论，只输出一行 JSON：{"verdict":"结论key","note":"50字以内的中文判断理由，直接引用证据"}\n\n' + contextLines,
@@ -1026,7 +1055,6 @@ export async function suggestRunReview(root, runId, { fetchImpl, preferModel = t
     fetchImpl,
   })
   const value = res.ok ? res.value : res.partial
-  const allowed = isBlock ? ['confirmed', 'false-block'] : ['confirmed', 'missed', 'false-green']
   if (value?.verdict && allowed.includes(value.verdict) && typeof value.note === 'string' && value.note.trim()) {
     return { ok: true, source: 'model', verdict: value.verdict, note: value.note.trim().slice(0, 480), evidenceUsed }
   }
