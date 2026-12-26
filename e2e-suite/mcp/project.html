@@ -1829,7 +1829,7 @@
   }
   function formatDuration(ms) {
     if (!Number.isFinite(ms)) return '未知'
-    if (ms < 1000) return Math.round(ms) + ' ms'
+    if (ms < 1000) return ms <= 0 ? '0 秒' : ms < 10 ? '< 0.01 秒' : (ms / 1000).toFixed(2) + ' 秒'
     if (ms < 60000) return (ms / 1000).toFixed(ms < 10000 ? 2 : 1) + ' 秒'
     const totalSec = Math.round(ms / 1000)
     const min = Math.floor(totalSec / 60)
@@ -2596,7 +2596,7 @@
     const capturedFaults = history.reduce((n, h) => n + (h.faultEvidence?.length || 0), 0)
     if (capturedFaults) telemetry.append(stat('捕获精确故障输入', capturedFaults + ' 组'))
     const runs = history.filter(h => Number.isFinite(h.elapsedMs))
-    if (runs.length) telemetry.append(stat('完整验证耗时', runs.at(-1).elapsedMs + ' ms · 累计 ' + runs.reduce((s, r) => s + r.elapsedMs, 0) + ' ms'))
+    if (runs.length) telemetry.append(stat('完整验证耗时', formatDuration(runs.at(-1).elapsedMs) + ' · 累计 ' + formatDuration(runs.reduce((s, r) => s + r.elapsedMs, 0))))
     if (task.behavior) telemetry.append(stat('多样本断言 · 最近一次', task.behavior.passed + ' / ' + task.behavior.planned + ' 项通过'),
       stat('声明域内未抽样', String(task.behavior.gaps ?? '未知')),
       el('small','按组统计，多组可能重复。仅累计整组通过的输入。'))
@@ -4450,9 +4450,11 @@
     const maxCallsField = line('每日上限（含连接测试及失败请求）', maxCalls)
     maxCallsField.append(unlimitedWrap)
 
-    const timeoutMs = el('input'); timeoutMs.type = 'number'; timeoutMs.min = '1000'; timeoutMs.max = '60000'
-    timeoutMs.value = draft ? draft.timeoutMs : (layer.timeoutMs !== undefined ? String(layer.timeoutMs) : '')
-    timeoutMs.placeholder = `${fallbackPrefix('timeoutMs')}：${inherited.timeoutMs ?? 15000}`
+    const msToSecStr = v => v !== undefined && Number.isFinite(Number(v)) ? String(Math.max(1, Math.round(Number(v) / 1000))) : ''
+    const secToMs = v => Math.round(Number(v) * 1000)
+    const timeoutSec = el('input'); timeoutSec.type = 'number'; timeoutSec.min = '1'; timeoutSec.max = '3600'; timeoutSec.step = '1'
+    timeoutSec.value = draft ? (draft.timeoutSec ?? '') : msToSecStr(layer.timeoutMs)
+    timeoutSec.placeholder = `${fallbackPrefix('timeoutMs')}：${Math.round((inherited.timeoutMs ?? 300000) / 1000)} 秒`
     const maxOutputTokens = el('input'); maxOutputTokens.type = 'number'; maxOutputTokens.min = '64'; maxOutputTokens.max = '8192'
     maxOutputTokens.value = draft ? draft.maxOutputTokens : (layer.maxOutputTokens !== undefined ? String(layer.maxOutputTokens) : '')
     maxOutputTokens.placeholder = `${fallbackPrefix('maxOutputTokens')}：${inherited.maxOutputTokens ?? 2048}`
@@ -4534,7 +4536,7 @@
     const metricsWrap = el('div'); metricsWrap.className = 'inline'
     metricsWrap.append(
       pill('校验通过率 ' + schemaRate),
-      pill('均值 ' + (health.avgLatencyMs || 0) + 'ms'),
+      pill('均值 ' + formatDuration(health.avgLatencyMs || 0)),
     )
     if (health.circuitOpen) metricsWrap.append(pill('试探恢复中', 'warn'))
     healthRow.append(metricsWrap)
@@ -4575,7 +4577,7 @@
       if (!envRow.hidden) setIfChanged('apiKeyEnv', apiKeyEnv.value.trim(), layer.apiKeyEnv, v => v, true)
       const maxCallsRaw = unlimitedChk.checked ? '0' : maxCalls.value.trim()
       setIfChanged('maxCallsPerDay', maxCallsRaw, layer.maxCallsPerDay, Number)
-      setIfChanged('timeoutMs', timeoutMs.value.trim(), layer.timeoutMs, Number)
+      setIfChanged('timeoutMs', timeoutSec.value.trim(), layer.timeoutMs, secToMs)
       setIfChanged('maxOutputTokens', maxOutputTokens.value.trim(), layer.maxOutputTokens, Number)
       setIfChanged('maxInputChars', maxInputChars.value.trim(), layer.maxInputChars, Number)
       setIfChanged('reasoningEffort', reasoningSel.value, layer.reasoningEffort)
@@ -4609,7 +4611,7 @@
       apiKey: apiKey.value,
       maxCallsPerDay: maxCalls.value,
       unlimitedCalls: unlimitedChk.checked,
-      timeoutMs: timeoutMs.value,
+      timeoutSec: timeoutSec.value,
       maxOutputTokens: maxOutputTokens.value,
       maxInputChars: maxInputChars.value,
       reasoningEffort: reasoningSel.value,
@@ -4659,7 +4661,7 @@
 
     const adv = el('details')
     adv.append(el('summary', '高级参数（超时 / Token / 上下文 / 推理强度）'),
-      line('超时时间（ms）', timeoutMs), line('最大输出 Token', maxOutputTokens),
+      line('超时时间（秒）', timeoutSec), line('最大输出 Token', maxOutputTokens),
       line('单次上下文上限（字符，500–128000）', maxInputChars), line('推理强度', reasoningSel))
     const keySourceText = !cfg.apiKeySource ? ''
       : cfg.apiKeySource === 'global' ? '个人全局默认'
@@ -4687,7 +4689,7 @@
         if (projLayer.model !== undefined) model.value = projLayer.model
         if (projLayer.apiKeyEnv !== undefined) apiKeyEnv.value = projLayer.apiKeyEnv
         if (projLayer.maxCallsPerDay !== undefined) { maxCalls.value = projLayer.maxCallsPerDay === 0 ? '' : String(projLayer.maxCallsPerDay); unlimitedChk.checked = projLayer.maxCallsPerDay === 0 }
-        if (projLayer.timeoutMs !== undefined) timeoutMs.value = String(projLayer.timeoutMs)
+        if (projLayer.timeoutMs !== undefined) timeoutSec.value = msToSecStr(projLayer.timeoutMs)
         if (projLayer.maxOutputTokens !== undefined) maxOutputTokens.value = String(projLayer.maxOutputTokens)
         if (projLayer.maxInputChars !== undefined) maxInputChars.value = String(projLayer.maxInputChars)
         if (projLayer.reasoningEffort !== undefined) reasoningSel.value = projLayer.reasoningEffort || ''
@@ -4724,7 +4726,7 @@
         apiKey.value = ''
         maxCalls.value = ''
         unlimitedChk.checked = layer.maxCallsPerDay === 0
-        timeoutMs.value = ''
+        timeoutSec.value = ''
         maxOutputTokens.value = ''
         maxInputChars.value = ''
         reasoningSel.value = ''
@@ -4763,7 +4765,7 @@
     const saveBtn = el('button', `保存到${scopeLabel}`); saveBtn.type = 'button'; saveBtn.className = 'primary'
     saveBtn.disabled = !packEnabled
     saveBtn.onclick = () => {
-      for (const input of [maxCalls, timeoutMs, maxOutputTokens, maxInputChars]) {
+      for (const input of [maxCalls, timeoutSec, maxOutputTokens, maxInputChars]) {
         if (!input.validity.valid) { adv.open = true; input.reportValidity(); return }
       }
       return saveModel()
@@ -4790,7 +4792,7 @@
       addStr('baseUrl', baseUrl.value.trim())
       addStr('model', model.value.trim())
       if (!envRow.hidden) addStr('apiKeyEnv', apiKeyEnv.value.trim())
-      if (timeoutMs.value.trim() !== '') draftArgs.timeoutMs = Number(timeoutMs.value.trim())
+      if (timeoutSec.value.trim() !== '') draftArgs.timeoutMs = secToMs(timeoutSec.value.trim())
       else if (layer.timeoutMs !== undefined) inherit.push('timeoutMs')
       if (maxOutputTokens.value.trim() !== '') draftArgs.maxOutputTokens = Number(maxOutputTokens.value.trim())
       if (maxInputChars.value.trim() !== '') draftArgs.maxInputChars = Number(maxInputChars.value.trim())
@@ -4853,7 +4855,7 @@
     }
 
     testBtn.onclick = async () => {
-      if (timeoutMs.value && !timeoutMs.validity.valid) { adv.open = true; timeoutMs.reportValidity(); return }
+      if (timeoutSec.value && !timeoutSec.validity.valid) { adv.open = true; timeoutSec.reportValidity(); return }
       await perform(async () => {
         const currentChanged = buildModelPatch().changed > 0
         const res = await call('gate_model', { action: 'test_connection', ...buildTestDraft() })
@@ -4908,6 +4910,15 @@
     box.append(actions, testHint, testResultBox)
   }
 
+  function isRuleDeterminedRun(run) {
+    if (!run) return false
+    const isBlock = run.decision === 'block'
+    const isCleanPass = run.decision === 'pass' && run.testResult === 'passed'
+    const isLargeChange = run.decision === 'unevaluated' && run.reason === 'large-change'
+    const isCoverageReduced = run.decision === 'unevaluated' && run.reason === 'coverage-reduced'
+    return !isBlock && !isCleanPass && !isLargeChange && !isCoverageReduced
+  }
+
   function buildRecordButton(r) {
     const item = el('button')
     item.type = 'button'
@@ -4919,8 +4930,13 @@
     const dot = el('span'); dot.className = 'dot dot-' + (runTone(r) || 'muted')
     title.append(dot, el('span', outcome(r)))
     const metaRight = el('span'); metaRight.className = 'inline'
-    if (r.review) metaRight.append(pill(verdicts[r.review.verdict] || '已复核', r.review.verdict === 'confirmed' ? 'ok' : 'warn'))
-    else if (Number.isFinite(r.durationMs)) metaRight.append(el('small', formatDuration(r.durationMs)))
+    if (r.review) {
+      metaRight.append(pill(verdicts[r.review.verdict] || '已复核', r.review.verdict === 'confirmed' ? 'ok' : 'warn'))
+    } else {
+      if (isRuleDeterminedRun(r)) metaRight.append(pill('规则已定性'))
+      else if (r.decision === 'block') metaRight.append(pill('待复核', 'warn'))
+      if (Number.isFinite(r.durationMs)) metaRight.append(el('small', formatDuration(r.durationMs)))
+    }
     head.append(title, metaRight)
     const sub = el('small', [relativeTime(r.at) || when(r.at), r.trigger === 'stop' ? '自动收工检查' : triggers[r.trigger] || '', r.runner,
       { full:'全部测试', subset:'部分测试', none:'未执行' }[r.scope],
@@ -5188,6 +5204,12 @@
       if (run.review.note) rv.append(el('p', run.review.note))
       if (run.review.at) rv.append(el('small', when(run.review.at)))
       panel.append(rv)
+    } else if (isRuleDeterminedRun(run) && !canReviseModelReview) {
+      const rv = el('div'); rv.className = 'card card-soft'
+      const rh = el('div'); rh.className = 'row'
+      rh.append(el('strong', '门禁判定'), pill('规则已定性'))
+      rv.append(rh, el('p', '该状态已由门禁规则直接定性（' + (reasons[run.reason] || run.reason || '规则定性') + '），无需人工复核或调用分析模型。'))
+      panel.append(rv)
     } else {
       const review = el('details'); review.open = run.decision === 'block'
       const box = el('div'); box.className = 'review-box'
@@ -5220,8 +5242,8 @@
           perform(async () => {
             const s = await bound('qa_assist', { action: 'suggest_review', runId: run.id })
             if (s.verdict && options.includes(s.verdict)) { verdict.value = s.verdict; verdict.dispatchEvent(new Event('change')) }
-            if (s.note) { note.value = s.note; note.dispatchEvent(new Event('input')) }
-            const evLabels = { 'git-diff': '代码 Diff', 'protected-diff': '受保护测试基线 Diff', 'error-tail': '报错堆栈', 'test-snippet': '相关用例源码', 'gate-diagnostics': '门禁诊断与测试配置' }
+            if (s.note && s.reason !== 'insufficient-evidence') { note.value = s.note; note.dispatchEvent(new Event('input')) }
+            const evLabels = { 'git-diff': '代码 Diff', 'commit-diff': '基线提交 Diff', 'protected-diff': '受保护测试基线 Diff', 'error-tail': '报错堆栈', 'test-snippet': '相关用例源码', 'gate-diagnostics': '门禁诊断与测试配置' }
           const used = Array.isArray(s.evidenceUsed) && s.evidenceUsed.length
             ? s.evidenceUsed.map(k => evLabels[k] || k).join(' + ')
             : ''
@@ -5234,7 +5256,11 @@
                   ? (s.note || '缺少可核对的运行证据或输入预算不足，未调用模型')
                   : s.reason === 'reasoning-token-exhausted'
                     ? '模型思考耗尽了最大输出 Token，已按本地规则预填（可在设置调高最大输出 Token）'
-                    : '模型未给出建议，已按本地规则预填，可自行修改',
+                    : s.reason === 'request-timeout'
+                      ? `分析模型请求超时（${s.timeoutSec || Math.round((current?.gateModel?.timeoutMs || 300000) / 1000)} 秒），已按本地规则预填，可在设置调大超时`
+                      : s.reason === 'request-failed'
+                        ? `分析模型请求失败，已按本地规则预填${s.error ? '：' + String(s.error).slice(0, 80) : ''}`
+                        : '模型未给出建议，已按本地规则预填，可自行修改',
             s.source === 'model' ? 'ok' : undefined,
           )
           }).finally(() => { if (suggestBtn.isConnected) { suggestBtn.disabled = false; suggestBtn.textContent = '让分析模型建议结论' } })

@@ -32,7 +32,7 @@ const DEFAULTS = {
   allowReviewDiff: true,
   allowReviewTests: true,
   maxCallsPerDay: 20,
-  timeoutMs: 25000,
+  timeoutMs: 300000,
   maxOutputTokens: 2048,
   maxInputChars: 24000,
   reasoningEffort: '',
@@ -159,7 +159,7 @@ function validatePatch(patch) {
     out[name] = v
   }
   intField('maxCallsPerDay', 0, 500)
-  intField('timeoutMs', 1000, 60000)
+  intField('timeoutMs', 1000, 3600000)
   intField('maxOutputTokens', 64, 8192)
   intField('maxInputChars', 500, 128000)
   if (patch.reasoningEffort !== undefined) {
@@ -771,7 +771,16 @@ export async function invokeStructuredModel(root, { prompt, systemText, schemaSp
       return {ok:false,usedModel:false,reason:e.message}
     }
     const nextHealth = recordHealthOutcome(root, { ok: false, latencyMs: e.latencyMs || 0, error: e.message || e })
-    return { ok: false, usedModel: true, circuitOpen: nextHealth.circuitOpen, error: String(e.message || e), status: e.status || null, reason: 'request-failed' }
+    const isTimeout = e?.name === 'TimeoutError' || /timed?\s*out|aborted due to timeout/i.test(String(e?.message || ''))
+    return {
+      ok: false,
+      usedModel: true,
+      circuitOpen: nextHealth.circuitOpen,
+      error: String(e.message || e),
+      status: e.status || null,
+      reason: isTimeout ? 'request-timeout' : 'request-failed',
+      ...(isTimeout ? { timeoutSec: Math.round(effectiveCfg.timeoutMs / 1000) } : {}),
+    }
   }
 }
 

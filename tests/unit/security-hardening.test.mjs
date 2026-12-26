@@ -7,7 +7,11 @@ import crypto from 'node:crypto'
 import { tmpProject, cleanup } from '../harness/project.mjs'
 import * as UPD from '../../e2e-suite/lib/plugin-update.mjs'
 import { writeSecret, readSecret, deleteSecret, clearSecretCache, secretBackendLabel } from '../../e2e-suite/lib/secret-store.mjs'
-import { configureGateModel, gateModelConfig } from '../../e2e-suite/lib/gate-model.mjs'
+import { configureGateModel, gateModelConfig, invokeStructuredModel } from '../../e2e-suite/lib/gate-model.mjs'
+import { suggestRunReview } from '../../e2e-suite/lib/qa-assistant.mjs'
+import { appendRun } from '../../e2e-suite/lib/project-store.mjs'
+import { execFileSync } from 'node:child_process'
+import { commitFixture } from '../harness/project.mjs'
 import { startHttpServer } from '../../e2e-suite/mcp/http-server.mjs'
 
 const sha = s => crypto.createHash('sha256').update(s).digest('hex')
@@ -316,4 +320,80 @@ test('OFFICIAL_PUBLIC_KEYS enrolls dual Ed25519 slots and enforces signature by 
   })
   assert.equal(check.ok, false)
   assert.equal(check.reason, 'signature-missing')
+})
+
+test('gate-model timeout defaults to 5m, allows up to 60m, and reports request-timeout', async t => {
+  const root = tmpProject({ 'package.json': JSON.stringify({ scripts: { test: 'node --test' } }) })
+  t.after(() => cleanup(root))
+
+  assert.equal(gateModelConfig(root).timeoutMs, 300000)
+  assert.equal(configureGateModel(root, { timeoutMs: 1800000 }).timeoutMs, 1800000)
+  assert.equal(configureGateModel(root, { timeoutMs: 3600000 }).timeoutMs, 3600000)
+  assert.throws(() => configureGateModel(root, { timeoutMs: 500 }))
+  assert.throws(() => configureGateModel(root, { timeoutMs: 3600001 }))
+
+  configureGateModel(root, {
+    enabled: true, provider: 'openai-compatible', authMode: 'api-key',
+    baseUrl: 'https://example.invalid/v1', model: 'm1', apiKey: 'sk-timeout-test', timeoutMs: 12000,
+  })
+  const res = await invokeStructuredModel(root, {
+    prompt: 'hello',
+    schemaSpec: { fields: { verdict: { type: 'string', required: true } } },
+    fetchImpl: async () => {
+      const err = new Error('The operation was aborted due to timeout')
+      err.name = 'TimeoutError'
+      throw err
+    },
+  })
+  assert.equal(res.ok, false)
+  assert.equal(res.reason, 'request-timeout')
+  assert.equal(res.timeoutSec, 12)
+})
+
+test('suggestRunReview reviews prepare baseline runs via anchored commit diff', async t => {
+  const root = tmpProject({
+    'package.json': JSON.stringify({ scripts: { test: 'node --test' } }),
+    'calc.mjs': 'export const f = x => x\n',
+  })
+  t.after(() => cleanup(root))
+  commitFixture(root)
+  fs.writeFileSync(path.join(root, 'calc.mjs'), 'export const f = x => x + 1\n')
+  execFileSync('git', ['add', 'calc.mjs'], { cwd: root, windowsHide: true })
+  execFileSync('git', ['commit', '-m', 'update calc'], { cwd: root, windowsHide: true })
+  const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8', windowsHide: true }).trim()
+
+  configureGateModel(root, {
+    enabled: true, provider: 'openai-compatible', authMode: 'api-key',
+    baseUrl: 'https://example.invalid/v1', model: 'm1', apiKey: 'sk-prepare-test',
+    dataScope: 'diff-and-errors', allowReviewDiff: true,
+  })
+  const prepRun = appendRun(root, null, {
+    decision: 'pass', reason: 'green', testResult: 'passed',
+    scope: 'full', trigger: 'prepare', durationMs: 1000, module: '.', runner: 'node-test',
+    commit: head, changedFiles: [],
+  })
+  const prompts = []
+  const res = await suggestRunReview(root, prepRun.id, {
+    fetchImpl: async (_, init) => {
+      prompts.push(JSON.parse(init.body).messages.at(-1).content)
+      return { ok: true, status: 200, body: null, text: async () => JSON.stringify({ choices: [{ message: { content: '{"verdict":"confirmed","note":"已核对基线提交改动"}' } }] }) }
+    },
+  })
+  assert.equal(res.ok, true, JSON.stringify(res))
+  assert.equal(res.source, 'model')
+  assert.deepEqual(res.evidenceUsed, ['commit-diff'])
+  assert.match(prompts[0], /\+export const f = x => x \+ 1/)
+})
+
+test('project.html eliminates user-visible ms units and labels timeout in seconds', () => {
+  const html = fs.readFileSync(path.resolve('e2e-suite/mcp/project.html'), 'utf8')
+  const visibleMsLines = html.split('\n')
+    .filter(l => /['"`]\s*ms\b|\+\s*['"`]\s*ms\b|毫秒|（ms）/.test(l) && !/animation-duration|transition-duration/.test(l))
+  assert.deepEqual(visibleMsLines, [], `found unexpected visible ms strings:\n${visibleMsLines.join('\n')}`)
+  assert.match(html, /超时时间（秒）/)
+  assert.match(html, /request-timeout/)
+  assert.match(html, /function isRuleDeterminedRun\(run\)/)
+  assert.match(html, /pill\('规则已定性'\)/)
+  assert.match(html, /pill\('待复核', 'warn'\)/)
+  assert.match(html, /else if \(isRuleDeterminedRun\(run\) && !canReviseModelReview\)/)
 })

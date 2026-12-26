@@ -246,7 +246,7 @@ test('分析模型默认值、推理截断诊断与 Route A 真实证据分流',
 
   const defaults = gateModelConfig(root)
   assert.equal(defaults.maxOutputTokens, 2048)
-  assert.equal(defaults.timeoutMs, 25000)
+  assert.equal(defaults.timeoutMs, 300000)
 
   configureGateModel(root, {
     scope: 'project', enabled: true, provider: 'openai-compatible', authMode: 'api-key',

@@ -1138,6 +1138,26 @@ function buildDeterministicReview(run) {
   return firstMsg ? `${head}。${firstMsg}` : `请结合运行明细（${head}）核对是否为真实问题。`
 }
 
+function extractCommitDiff(repoDir, commit, maxChars = 16000) {
+  if (!commit || !/^[a-f0-9]{7,40}$/i.test(String(commit))) return ''
+  try {
+    const raw = execFileSync('git', ['diff', '--no-color', '--unified=2', `${commit}~1`, String(commit)], {
+      cwd: repoDir,
+      encoding: 'utf8',
+      windowsHide: true,
+      maxBuffer: 8 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+    const clean = redactDiagnostic(raw).trim()
+    if (!clean) return ''
+    if (clean.length <= maxChars) return clean
+    const marker = '\n...[已按输入上限截断]'
+    return clean.slice(0, Math.max(200, maxChars - marker.length)) + marker
+  } catch {
+    return ''
+  }
+}
+
 // Human-verifiable prefill: model suggests a verdict only when real code evidence exists, never writes automatically.
 export async function suggestRunReview(root, runId, { fetchImpl, preferModel = true, automatic = false } = {}) {
   const run = runDetail(root, runId)
@@ -1205,8 +1225,19 @@ export async function suggestRunReview(root, runId, { fetchImpl, preferModel = t
     }
   }
   const combinedDiff = [codeDiff, untrackedPreviews].filter(Boolean).join('\n\n')
-  if ((isCleanPass || isLargeChange) && !combinedDiff) {
-    if (isLargeChange) return { ...deterministic, reason: 'rule-determined' }
+  let commitDiff = ''
+  if (run.trigger === 'prepare' && !combinedDiff && allowDiff && run.commit) {
+    let moduleDir = root
+    try {
+      const base = fs.realpathSync.native(root)
+      const cand = fs.realpathSync.native(path.resolve(base, run.module || '.'))
+      const rel = path.relative(base, cand)
+      if (!rel.startsWith('..') && !path.isAbsolute(rel)) moduleDir = cand
+    } catch {}
+    commitDiff = extractCommitDiff(moduleDir, run.commit, Math.max(4000, gm.maxInputChars))
+  }
+  if ((isCleanPass || isLargeChange) && !combinedDiff && !commitDiff) {
+    if (isLargeChange || (run.trigger === 'prepare' && allowDiff)) return { ...deterministic, reason: 'rule-determined' }
     return { ...deterministic, reason: 'insufficient-evidence',
       note: gm.dataScope !== 'diff-and-errors'
         ? '当前分析模型处于「仅发送运行摘要」模式，未向模型提供代码或报错证据；请到「设置 → 分析模型」开启扩展数据范围后再试。'
@@ -1244,6 +1275,7 @@ export async function suggestRunReview(root, runId, { fetchImpl, preferModel = t
   if (!isCleanPass && !isLargeChange && tail) include('error-tail', '错误尾部节选：\n' + tail)
   if (protectedDiff && (isBlock || isCoverageReduced)) include('protected-diff', '受保护测试相对基线 Diff：\n' + protectedDiff)
   if (combinedDiff) include('git-diff', '代码改动 Diff：\n' + combinedDiff)
+  if (commitDiff) include('commit-diff', '基线锚定提交 Diff（' + String(run.commit).slice(0, 8) + '）：\n' + commitDiff)
   if (!isCleanPass && !isLargeChange && snippets.length) include('test-snippet', (failing.length ? '失败用例源码片段：\n' : '受保护测试源码片段：\n') + snippets.map(s =>
     '--- ' + s.file + ':' + s.startLine + ' (' + s.name + ') ---\n' + s.snippet).join('\n'))
   if ((isBlock || isCoverageReduced) && gateDiagnostics) include('gate-diagnostics', '门禁诊断与测试配置：\n' + gateDiagnostics)
@@ -1308,7 +1340,12 @@ export async function suggestRunReview(root, runId, { fetchImpl, preferModel = t
   if (value?.verdict && allowed.includes(value.verdict) && typeof value.note === 'string' && value.note.trim()) {
     return { ok: true, source: 'model', verdict: value.verdict, note: value.note.trim().slice(0, 480), evidenceUsed, truncated: omittedEvidence || contextLines.length > remaining }
   }
-  return { ...deterministic, reason: res.reason || 'schema-mismatch' }
+  return {
+    ...deterministic,
+    reason: res.reason || 'schema-mismatch',
+    ...(res.timeoutSec ? { timeoutSec: res.timeoutSec } : {}),
+    ...(res.error ? { error: res.error } : {}),
+  }
 }
 
 // Optional auto review: only ever applies non-defect-generating verdicts (confirmed / false-block).
