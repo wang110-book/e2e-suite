@@ -85,7 +85,7 @@ description: 测试门禁和任务验收。当用户要求开发功能并保护�
 
 ### 需用户确认时的交互提问规范（事件驱动，不强绑工具）
 
-- **触发时机**：仅当门禁拦截原因需要人类拍板时（`frozen-test`、`assertion-review`、`runner-changed`、`baseline-unknown` 或重建保护基线）；普通代码 bug / 回归失败直接修复复验，不要打扰用户。
+- **触发时机**：仅当门禁拦截原因需要人类拍板且当前无红盘失败用例时（`frozen-test`、`assertion-review`、`runner-changed`，或人工确认重建保护基线）；普通代码 bug / 回归失败、或同时存在失败用例时先修复复验，不自动注入弹窗引导也不打扰用户。
 - **事件驱动注入**：Antigravity / ZCode 的 Stop Hook 会在命中上述原因时自动注入引导提示，不要求主模型去调用任何插件自定义弹窗工具。
 - **灵活填写原生弹窗**：可直接结合当前上下文（或参考 `run_detail` 返回的 `nextAction.askPrompt` 模板）用大白话自由调整 `question` 与 2–3 个清晰 `options`，优先填入宿主原生提问弹窗（如 `ask_question` / `AskUserQuestion`）供用户点选；若当前宿主无原生提问弹窗工具，则自然降级为编号文字选项。
 

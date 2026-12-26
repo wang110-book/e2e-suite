@@ -234,6 +234,8 @@ async function check(ag) {
       const gmGlobal = loc('#globalSettings [data-section="model"]')
       await gmGlobal.getByRole('button',{name:'从当前项目填入'}).click()
       await gmGlobal.getByRole('button',{name:'保存到个人全局默认'}).click()
+      await loc('#message').getByText(/分析模型配置/).waitFor()
+      await loc('#refresh:enabled').waitFor()
       await loc('#globalSettings [data-section="model"] summary').getByText(/分析模型/).waitFor()
       // Test global model connection with reasoningEffort + maxInputChars fields visible in Global Settings
       assert.equal(await gmGlobal.locator('#unlimitedCallsChk').isVisible(), true)

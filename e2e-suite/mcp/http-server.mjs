@@ -27,6 +27,11 @@ function digestToken(value) {
   return crypto.createHash('sha256').update(String(value), 'utf8').digest()
 }
 
+function isLoopbackHost(host) {
+  const normalized = String(host || '').trim().toLowerCase().replace(/^\[|\]$/g, '')
+  return normalized === '127.0.0.1' || normalized === 'localhost' || normalized === '::1'
+}
+
 function matchOriginPattern(origin, pattern) {
   if (pattern === origin) return true
   if (!pattern.includes('*')) return false
@@ -95,6 +100,9 @@ export function startHttpServer(options = {}) {
   const resolvedRoots = validateRoots(rawRoots)
   const token = typeof options.token === 'string' ? options.token : ''
   const expectedDigest = token ? digestToken(token) : null
+  if (!isLoopbackHost(host) && !expectedDigest && !options.allowInsecureNoToken) {
+    return Promise.reject(Error('非本机地址监听必须配置 --token（或 E2E_SUITE_HTTP_TOKEN）以防未授权远程访问'))
+  }
   const allowedOrigins = Array.isArray(options.allowedOrigins) && options.allowedOrigins.length
     ? options.allowedOrigins
     : DEFAULT_ALLOWED_ORIGINS
@@ -102,6 +110,32 @@ export function startHttpServer(options = {}) {
   const env = options.env || process.env
   const sessionTtlMs = options.sessionTtlMs ?? 2 * 60 * 60 * 1000
   const maxSessions = options.maxSessions ?? 64
+  const rateLimitWindowMs = options.rateLimitWindowMs ?? 60_000
+  const rateLimitMax = options.rateLimitMax !== undefined ? Number(options.rateLimitMax) : 120
+  const rateBuckets = new Map()
+
+  function checkRateLimit(req) {
+    if (!(rateLimitMax > 0) || !(rateLimitWindowMs > 0)) return { ok: true }
+    const ip = req.socket?.remoteAddress || 'unknown'
+    const now = Date.now()
+    const cutoff = now - rateLimitWindowMs
+    if (rateBuckets.size > 512) {
+      for (const [key, list] of rateBuckets) {
+        const kept = list.filter(ts => ts > cutoff)
+        if (!kept.length) rateBuckets.delete(key)
+        else rateBuckets.set(key, kept)
+      }
+    }
+    const list = (rateBuckets.get(ip) || []).filter(ts => ts > cutoff)
+    if (list.length >= rateLimitMax) {
+      const retryAfter = Math.max(1, Math.ceil((list[0] + rateLimitWindowMs - now) / 1000))
+      rateBuckets.set(ip, list)
+      return { ok: false, retryAfter }
+    }
+    list.push(now)
+    rateBuckets.set(ip, list)
+    return { ok: true }
+  }
 
   const sessions = new Map()
   let statelessRuntime = null
@@ -229,6 +263,11 @@ export function startHttpServer(options = {}) {
         res.writeHead(204)
         res.end()
         return
+      }
+
+      const rl = checkRateLimit(req)
+      if (!rl.ok) {
+        return sendJson(res, 429, { error: 'Too many requests' }, { 'Retry-After': String(rl.retryAfter) })
       }
 
       if (!isAuthorized(req)) {
@@ -400,6 +439,7 @@ function parseCliArgs(argv) {
     port: process.env.E2E_SUITE_HTTP_PORT ? Number(process.env.E2E_SUITE_HTTP_PORT) : 8787,
     roots: [],
     token: process.env.E2E_SUITE_HTTP_TOKEN || '',
+    rateLimitMax: process.env.E2E_SUITE_HTTP_RATE_LIMIT !== undefined ? Number(process.env.E2E_SUITE_HTTP_RATE_LIMIT) : 120,
     allowedOrigins: process.env.E2E_SUITE_ALLOWED_ORIGINS
       ? process.env.E2E_SUITE_ALLOWED_ORIGINS.split(',').map(s => s.trim()).filter(Boolean)
       : null,
@@ -417,12 +457,14 @@ function parseCliArgs(argv) {
     else if (a === '--port' && argv[i + 1]) args.port = Number(argv[++i])
     else if (a === '--root' && argv[i + 1]) args.roots.push(argv[++i])
     else if (a === '--token' && argv[i + 1] !== undefined) args.token = argv[++i]
+    else if (a === '--rate-limit' && argv[i + 1] !== undefined) args.rateLimitMax = Number(argv[++i])
     else if (a === '--allowed-origins' && argv[i + 1]) {
       args.allowedOrigins = argv[++i].split(',').map(s => s.trim()).filter(Boolean)
     } else if (a.startsWith('--host=')) args.host = a.slice(7)
     else if (a.startsWith('--port=')) args.port = Number(a.slice(7))
     else if (a.startsWith('--root=')) args.roots.push(a.slice(7))
     else if (a.startsWith('--token=')) args.token = a.slice(8)
+    else if (a.startsWith('--rate-limit=')) args.rateLimitMax = Number(a.slice(13))
     else if (a.startsWith('--allowed-origins=')) {
       args.allowedOrigins = a.slice(18).split(',').map(s => s.trim()).filter(Boolean)
     }
@@ -442,7 +484,8 @@ if (isDirectRun) {
       '  --root <dir>             授权的工作区目录（可重复；默认当前目录；环境变量 E2E_SUITE_PROJECT_DIRS）',
       '  --host <host>            监听地址（默认 127.0.0.1；环境变量 E2E_SUITE_HTTP_HOST）',
       '  --port <port>            监听端口（默认 8787；环境变量 E2E_SUITE_HTTP_PORT）',
-      '  --token <secret>         Bearer 鉴权口令（强烈建议公网隧道开启；环境变量 E2E_SUITE_HTTP_TOKEN）',
+      '  --token <secret>         Bearer 鉴权口令（非本机监听时强制要求；环境变量 E2E_SUITE_HTTP_TOKEN）',
+      '  --rate-limit <n>         每 IP 每分钟 /mcp 请求上限（默认 120，0 关闭；环境变量 E2E_SUITE_HTTP_RATE_LIMIT）',
       '  --allowed-origins <list> 逗号分隔的允许 Origin 列表（环境变量 E2E_SUITE_ALLOWED_ORIGINS）',
       '  --plain-mcp              关闭 ChatGPT Skybridge 扩展元数据，仅返回标准 MCP Apps MIME',
       '',

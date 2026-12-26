@@ -7,7 +7,63 @@ import { fileURLToPath } from 'node:url'
 
 // 面板自更新：基于发布 tag + update-manifest.json 做增量同步（只写变化文件、只删旧托管文件）。
 // 注意：不执行下载脚本；不触碰用户自定义文件；源码仓库布局（同时有多个宿主清单）只读检查、拒绝覆盖。
-const DEFAULT_REPO = process.env.E2E_SUITE_UPDATE_REPO || 'wang110-book/e2e-suite'
+const OFFICIAL_REPO = 'wang110-book/e2e-suite'
+const DEFAULT_REPO = process.env.E2E_SUITE_UPDATE_REPO || OFFICIAL_REPO
+// Dual public-key slots (primary + offline backup rotation key).
+// Populate with `node tools/sign-manifest.mjs --keygen --out-dir <outside-repo>` before cutting signed releases.
+export const OFFICIAL_PUBLIC_KEYS = Object.freeze([
+  Object.freeze({
+    id: 'primary',
+    spkiPem: '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA9tFjGdSJawV3KW29vlZtcNuhx4PlpbyvDvNU6Pz0Jqo=\n-----END PUBLIC KEY-----\n',
+  }),
+  Object.freeze({
+    id: 'backup',
+    spkiPem: '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAjuKyEdURp+FBs3XgrkgJqFIamkRQThxVUMGhbxET1lE=\n-----END PUBLIC KEY-----\n',
+  }),
+])
+
+function parseEnvPublicKeys(env = process.env) {
+  const raw = env?.E2E_SUITE_UPDATE_PUBLIC_KEYS
+  if (!raw) return null
+  try {
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return null
+    const valid = parsed.filter(k => k && typeof k.id === 'string' && typeof k.spkiPem === 'string' && k.spkiPem.includes('PUBLIC KEY'))
+    return valid.length ? valid : null
+  } catch {
+    return null
+  }
+}
+
+export function signManifestBytes(rawBytes, privateKeyPem, keyId = 'primary') {
+  const payload = Buffer.isBuffer(rawBytes) ? rawBytes : Buffer.from(rawBytes)
+  const signature = crypto.sign(null, payload, privateKeyPem).toString('base64')
+  return JSON.stringify({ schemaVersion: 1, algorithm: 'ed25519', keyId, signature }, null, 2) + '\n'
+}
+
+export function verifyManifestSignature(rawBytes, sigText, publicKeys) {
+  if (!Array.isArray(publicKeys) || !publicKeys.length) return { ok: false, reason: 'signature-invalid' }
+  let sig
+  try { sig = JSON.parse(String(sigText || '')) } catch { return { ok: false, reason: 'signature-invalid' } }
+  if (!sig || sig.schemaVersion !== 1 || sig.algorithm !== 'ed25519' || typeof sig.signature !== 'string' || !sig.signature.trim()) {
+    return { ok: false, reason: 'signature-invalid' }
+  }
+  const sigBuf = Buffer.from(sig.signature, 'base64')
+  if (!sigBuf.length) return { ok: false, reason: 'signature-invalid' }
+  const payload = Buffer.isBuffer(rawBytes) ? rawBytes : Buffer.from(rawBytes)
+  const validKeys = publicKeys.filter(k => k && typeof k.id === 'string' && typeof k.spkiPem === 'string' && k.spkiPem.includes('PUBLIC KEY'))
+  const ordered = typeof sig.keyId === 'string'
+    ? [...validKeys.filter(k => k.id === sig.keyId), ...validKeys.filter(k => k.id !== sig.keyId)]
+    : validKeys
+  for (const key of ordered) {
+    try {
+      if (crypto.verify(null, payload, key.spkiPem, sigBuf)) {
+        return { ok: true, keyId: key.id }
+      }
+    } catch {}
+  }
+  return { ok: false, reason: 'signature-invalid' }
+}
 const DEFAULT_PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const INSTALLED_MANIFEST = '.e2e-suite-installed-manifest.json'
 const TAGS_PER_PAGE = 100
@@ -299,10 +355,43 @@ async function fetchLatestTag(fetchImpl, repo) {
 
 async function fetchManifest(fetchImpl, repo, tag) {
   const text = await fetchText(fetchImpl, `https://raw.githubusercontent.com/${repo}/${tag}/update-manifest.json`)
-  return validateManifest(JSON.parse(text))
+  const rawBytes = Buffer.from(text, 'utf8')
+  return { manifest: validateManifest(JSON.parse(text)), rawBytes }
 }
 
-export async function checkForPluginUpdate({ pluginRoot = DEFAULT_PLUGIN_ROOT, fetchImpl = globalThis.fetch, repo = DEFAULT_REPO } = {}) {
+async function fetchManifestSignature(fetchImpl, repo, tag) {
+  try {
+    const text = await fetchText(fetchImpl, `https://raw.githubusercontent.com/${repo}/${tag}/update-manifest.sig`)
+    return { found: true, text }
+  } catch (e) {
+    if (e?.status === 404) return { found: false, text: null }
+    throw e
+  }
+}
+
+async function verifyRemoteManifestSignature({ fetchImpl, repo, tag, rawBytes, publicKeys, requireSignature }) {
+  const activeKeys = Array.isArray(publicKeys) ? publicKeys : (parseEnvPublicKeys() || OFFICIAL_PUBLIC_KEYS)
+  if (!activeKeys.length) return { ok: true, status: 'unconfigured' }
+  const isOfficial = String(repo || '').trim().toLowerCase() === OFFICIAL_REPO
+  const mustVerify = requireSignature === true || (requireSignature !== false && isOfficial)
+  if (!mustVerify) return { ok: true, status: 'skipped-custom-repo' }
+  let fetched
+  try {
+    fetched = await fetchManifestSignature(fetchImpl, repo, tag)
+  } catch (e) {
+    return { ok: false, reason: 'network-error', error: String(e.message || e) }
+  }
+  if (!fetched.found) {
+    return { ok: false, reason: 'signature-missing', error: '更新清单缺少 Ed25519 签名文件 update-manifest.sig' }
+  }
+  const v = verifyManifestSignature(rawBytes, fetched.text, activeKeys)
+  if (!v.ok) {
+    return { ok: false, reason: 'signature-invalid', error: '更新清单 Ed25519 签名校验失败，已拒绝更新' }
+  }
+  return { ok: true, status: 'verified', keyId: v.keyId }
+}
+
+export async function checkForPluginUpdate({ pluginRoot = DEFAULT_PLUGIN_ROOT, fetchImpl = globalThis.fetch, repo = DEFAULT_REPO, publicKeys, requireSignature } = {}) {
   const layout = detectPluginLayout(pluginRoot)
   const currentVersion = readInstalledVersion(pluginRoot, layout)
   if (layout === 'source' || layout === 'unknown') {
@@ -317,18 +406,22 @@ export async function checkForPluginUpdate({ pluginRoot = DEFAULT_PLUGIN_ROOT, f
   if (compareSemver(latestVersion, currentVersion) <= 0) {
     return { ok: true, updatable: true, layout, currentVersion, latestVersion, latestTag, hasUpdate: false }
   }
-  let manifest
-  try { manifest = await fetchManifest(fetchImpl, repo, latestTag) } catch (e) {
+  let fetched
+  try { fetched = await fetchManifest(fetchImpl, repo, latestTag) } catch (e) {
     return { ok: false, reason: e.status === 404 ? 'manifest-missing' : 'network-error', error: String(e.message || e), layout, currentVersion, latestVersion, latestTag }
   }
+  const { manifest, rawBytes } = fetched
   if (!manifest) return { ok: false, reason: 'invalid-manifest', layout, currentVersion, latestVersion, latestTag }
   if (compareSemver(manifest.version, latestVersion) !== 0) {
     return { ok: false, reason: 'invalid-manifest', layout, currentVersion, latestVersion, latestTag }
   }
+  const sig = await verifyRemoteManifestSignature({ fetchImpl, repo, tag: latestTag, rawBytes, publicKeys, requireSignature })
+  if (!sig.ok) return { ok: false, reason: sig.reason, error: sig.error, layout, currentVersion, latestVersion, latestTag }
   const diff = planUpdate(pluginRoot, layout, manifest)
   return {
     ok: true, updatable: true, layout, currentVersion, latestVersion, latestTag, hasUpdate: true,
     notes: manifest.notes, generatedAt: manifest.generatedAt, diff, planHash: planHash(pluginRoot, layout, diff, manifest.files),
+    signatureStatus: sig.status, ...(sig.keyId ? { signatureKeyId: sig.keyId } : {}),
   }
 }
 
@@ -396,7 +489,7 @@ function installFiles(root, diff, writes, manifest) {
   }
 }
 
-export async function applyPluginUpdate({ pluginRoot = DEFAULT_PLUGIN_ROOT, tag, expectedPlanHash, fetchImpl = globalThis.fetch, repo = DEFAULT_REPO } = {}) {
+export async function applyPluginUpdate({ pluginRoot = DEFAULT_PLUGIN_ROOT, tag, expectedPlanHash, fetchImpl = globalThis.fetch, repo = DEFAULT_REPO, publicKeys, requireSignature } = {}) {
   const layout = detectPluginLayout(pluginRoot)
   const currentVersion = readInstalledVersion(pluginRoot, layout)
   if (layout === 'source' || layout === 'unknown') return { ok: false, reason: 'source-repo', layout, currentVersion }
@@ -404,20 +497,23 @@ export async function applyPluginUpdate({ pluginRoot = DEFAULT_PLUGIN_ROOT, tag,
   if (applying) return { ok: false, reason: 'busy', layout, currentVersion }
   applying = true
   try {
-    let manifest
-    try { manifest = await fetchManifest(fetchImpl, repo, tag) } catch (e) {
+    let fetched
+    try { fetched = await fetchManifest(fetchImpl, repo, tag) } catch (e) {
       return { ok: false, reason: e.status === 404 ? 'manifest-missing' : 'network-error', error: String(e.message || e), layout, currentVersion }
     }
+    const { manifest, rawBytes } = fetched
     if (!manifest) return { ok: false, reason: 'invalid-manifest', layout, currentVersion }
     if (compareSemver(manifest.version, currentVersion) <= 0) {
       return { ok: false, reason: 'not-newer', layout, currentVersion, latestVersion: manifest.version }
     }
+    const sig = await verifyRemoteManifestSignature({ fetchImpl, repo, tag, rawBytes, publicKeys, requireSignature })
+    if (!sig.ok) return { ok: false, reason: sig.reason, error: sig.error, layout, currentVersion }
     const diff = planUpdate(pluginRoot, layout, manifest)
     const preview = planHash(pluginRoot,layout,diff,manifest.files)
     if (expectedPlanHash && preview !== expectedPlanHash) return stalePlan()
     const changes = diff.added.length + diff.updated.length + diff.deleted.length
     if (!changes) {
-      return { ok: true, applied: false, reason: 'up-to-date', layout, currentVersion, latestVersion: manifest.version, added: 0, updated: 0, deleted: 0, keptLocal: diff.keptLocal.length }
+      return { ok: true, applied: false, reason: 'up-to-date', layout, currentVersion, latestVersion: manifest.version, added: 0, updated: 0, deleted: 0, keptLocal: diff.keptLocal.length, signatureStatus: sig.status, ...(sig.keyId ? { signatureKeyId: sig.keyId } : {}) }
     }
     try {
       const pendingWrites = []
@@ -433,6 +529,7 @@ export async function applyPluginUpdate({ pluginRoot = DEFAULT_PLUGIN_ROOT, tag,
         files[target] = { source, sha256:meta.sha256, size:meta.size }
       }
       return { layout,currentVersion,latestVersion:manifest.version,version:manifest.version,tag,
+        signatureStatus: sig.status, ...(sig.keyId ? { signatureKeyId: sig.keyId } : {}),
         ...installFiles(pluginRoot,diff,pendingWrites,{schemaVersion:1, version:manifest.version,tag,layout,updatedAt:new Date().toISOString(),files}) }
     } catch (e) { return {ok:false,reason:'apply-failed',error:e.message,rolledBack:true,layout,currentVersion} }
   } finally {

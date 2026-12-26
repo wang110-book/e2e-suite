@@ -264,6 +264,14 @@ npm run test:panel  # Chromium 浏览器与真实 MCP 进程，需 Playwright
 - **自进化**：金丝雀成员对账种子命中/漏抓，漏抓产出"只增式"进化提案，留进化日志、可否决回退；用例集按结算纪律逐轮晋升。
 - **门禁与内容分离**：gate 只回答"这个项目有什么测试、绿不绿"，不关心测试内容——所以它零配置、可迁移。测试内容由 harness-scaffold 在各项目现场生成。
 
+## 安全模型与隐私边界
+
+- **本机优先与零外部依赖**：核心运行代码零第三方依赖，基线、运行记录与设置仅保存在本机 `~/.e2e-suite/`（或 `E2E_SUITE_HOME`）。
+- **API Key 系统级凭据保护**：Windows 使用 DPAPI（`CurrentUser`）、macOS 使用 Keychain、Linux 桌面使用 `secret-tool`（无桌面环境自动降级为 `0600` 权限文件）；也推荐使用 `env` 环境变量模式实现零落盘。
+- **更新清单 Ed25519 签名**：官方自更新通道支持双公钥槽位（`primary` / `backup`）验签，防止同源清单篡改；自定义 Fork 与开发版通道不阻断。密钥生成与签发见 `tools/sign-manifest.mjs`。
+- **外发脱敏与前端隔离**：诊断输出与复核证据在落盘/外发前经过脱敏与预算控制；`project.html` 声明严格 `Content-Security-Policy` meta；Streamable HTTP MCP 服务在非 loopback 地址监听时强制 `--token` 并启用 `/mcp` 速率限制。
+- **社区与漏洞报告**：安全漏洞私密报告与贡献流程见 [SECURITY.md](SECURITY.md) 与 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
 ## 隐私声明
 
 本仓库内容为通用方法论与引擎代码，不含任何特定项目的代码、凭据、私有路径或个人信息。

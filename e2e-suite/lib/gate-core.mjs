@@ -960,8 +960,19 @@ export function runGate(projectRoot, options = {}) {
 }
 
 function buildHumanDecisionPrompt(reason, ctx = {}) {
+  const hasFailures = (ctx.failingCount || 0) > 0 || ctx.testResult === 'failed'
   const guidance = '参考模板，请结合当前代码改动背景用大白话灵活调整问题与选项，优先填入宿主原生提问弹窗（ask_question / AskUserQuestion）；无弹窗工具时退回简明文字选项。'
   if (reason === 'frozen-test') {
+    if (hasFailures) {
+      return {
+        flexible: true,
+        reason,
+        needsFixFirst: true,
+        suggestedQuestion: ctx.file ? `受保护测试 ${ctx.file} 有改动且当前仍有失败用例，请先修复或恢复原测试：` : '受保护测试文件有改动且当前存在失败用例，请先修复或恢复原测试：',
+        suggestedOptions: ['先恢复原受保护测试并修复失败用例', '暂不改动，先查看失败详情与具体 diff'],
+        guidance: '当前仍有失败用例，请优先修复代码或恢复原受保护测试，切勿在红盘状态下建议覆盖保护基线。',
+      }
+    }
     return {
       flexible: true,
       reason,
@@ -971,11 +982,49 @@ function buildHumanDecisionPrompt(reason, ctx = {}) {
     }
   }
   if (reason === 'assertion-review') {
+    if (hasFailures) {
+      return {
+        flexible: true,
+        reason,
+        needsFixFirst: true,
+        suggestedQuestion: `既有测试断言发生变化${ctx.files?.length ? '（' + ctx.files.slice(0, 3).join('、') + '）' : ''}且当前存在失败用例，请先修复或恢复原断言：`,
+        suggestedOptions: ['恢复原有测试断言并修复代码回归', '暂不改动，先核对失败日志与断言 diff'],
+        guidance: '当前仍有失败用例，请优先修复回归或恢复原断言，切勿在红盘状态下建议更新基线。',
+      }
+    }
     return {
       flexible: true,
       reason,
       suggestedQuestion: `既有测试断言发生变化${ctx.files?.length ? '（' + ctx.files.slice(0, 3).join('、') + '）' : ''}，是否符合预期？`,
       suggestedOptions: ['符合新需求预期：保留改动并在确认后更新基线', '非预期变更：恢复原有测试断言', '先让我核对具体断言 diff'],
+      guidance,
+    }
+  }
+  if (reason === 'expectation-conflict') {
+    return {
+      flexible: true,
+      reason,
+      suggestedQuestion: '当前测试结果与历史已登记的业务样例预期存在冲突，如何处理？',
+      suggestedOptions: ['业务需求已更新：确认采用新预期并更新保护基线', '预期冲突属回归：修复代码以符合原业务样例', '先让我核对冲突样例详情'],
+      guidance,
+    }
+  }
+  if (reason === 'coverage-reduced') {
+    if (hasFailures) {
+      return {
+        flexible: true,
+        reason,
+        needsFixFirst: true,
+        suggestedQuestion: `受保护用例出现缺失或跳过${ctx.missingCases?.length ? '（共 ' + ctx.missingCases.length + ' 项）' : ''}，且当前仍有失败用例，请先处理失败与缺失：`,
+        suggestedOptions: ['先恢复缺失用例并修复失败回归', '暂不改动，先核对失败详情与缺失清单'],
+        guidance: '当前仍有失败用例，请优先修复回归或恢复被删/跳过用例，切勿在红盘状态下建议重建基线。',
+      }
+    }
+    return {
+      flexible: true,
+      reason,
+      suggestedQuestion: `受保护用例数量减少或未发现${ctx.missingCases?.length ? '（' + ctx.missingCases.slice(0, 3).join('、') + '）' : ''}，是否属于合法改名/重构？`,
+      suggestedOptions: ['合法改名或重构：确认后重置并重建保护基线', '误删或误跳过：恢复缺失的受保护用例', '先让我核对具体 diff 与缺失清单'],
       guidance,
     }
   }
@@ -1326,13 +1375,15 @@ function evaluateGate(projectRoot, context) {
   let run = attempt(testStep)
   if (context.check?.issue === 'frozen-test') {
     const file = context.check.file
+    const frozenTestResult = run.problem ? 'unknown' : run.result.status === 0 ? 'passed' : 'failed'
+    const frozenFailingCount = Array.isArray(run.names) ? run.names.length : 0
     const hint = file
       ? `请恢复受保护测试文件 ${file}，并在独立新测试文件中补充测试。`
       : '请恢复受保护测试文件，并在独立新测试文件中补充测试。'
     return R('block','frozen-test',{runner:plan.runner,
       ...(file ? { protectedFile: file } : {}),
-      nextAction: { action: 'restore-protected-test', ...(file ? { file } : {}), hint, askPrompt: buildHumanDecisionPrompt('frozen-test', { file }) },
-      testResult:run.problem?'unknown':run.result.status===0?'passed':'failed',failing:run.names,
+      nextAction: { action: 'restore-protected-test', ...(file ? { file } : {}), hint, askPrompt: buildHumanDecisionPrompt('frozen-test', { file, failingCount: frozenFailingCount, testResult: frozenTestResult }) },
+      testResult:frozenTestResult,failing:run.names,
       messages:[file ? `受保护测试发生变化（${file}），请恢复该原测试并在独立文件补测。` : '受保护测试发生变化，请保留原测试并在独立文件补测。']})
   }
   if (run.problem) return unknown(run)
@@ -1376,7 +1427,8 @@ function evaluateGate(projectRoot, context) {
     try {
       const conflicts=unresolved(projectRoot,protection,new Set(run.passed),context.deadline)
       if (conflicts.length) return R('block','expectation-conflict',{runner:plan.runner,testResult:'passed',
-        messages:['已知业务样例仍有冲突，未认可当前测试预期。'],nextAction:{action:'review-expectation',tests:conflicts}})
+        messages:['已知业务样例仍有冲突，未认可当前测试预期。'],
+        nextAction:{action:'review-expectation',tests:conflicts,askPrompt:buildHumanDecisionPrompt('expectation-conflict',{tests:conflicts})}})
     } catch {return R('unevaluated','expectation-unavailable',{messages:['无法核对历史预期冲突。']})}
   }
   let inherited=[]
@@ -1418,6 +1470,11 @@ function evaluateGate(projectRoot, context) {
       return R(regression ? 'block' : 'unevaluated', 'coverage-reduced', { runner: plan.runner, missingCases, failing: attempted.names,
         ...(regression ? { testResult:'failed', fresh } : {}),
         ...(attempted.out ? { tail: redactDiagnostic(attempted.out).slice(-3000) } : {}),
+        nextAction: {
+          action: regression ? 'fix-regression-and-coverage' : 'review-coverage-drop',
+          missingCases: missingCases.slice(0, 10),
+          askPrompt: buildHumanDecisionPrompt('coverage-reduced', { missingCases, failingCount: attempted.names.length, testResult: regression ? 'failed' : 'unknown' }),
+        },
         messages: [...(regression ? ['同时出现新增失败：' + fresh.join(', ')] : []), '受保护用例缺失或跳过，无法完成验证：' + (missingCases.slice(0, 6).join(', ') || '选测范围无法核对基线用例')] })
     }
     if (attempted.names.some(n => passed.has(n)) || seen.size !== evidence.total - evidence.skipped) {
@@ -1436,10 +1493,11 @@ function evaluateGate(projectRoot, context) {
     const newFailure = names.some(n=>!protection.failing.includes(n))
     if (changed.length) {
       const arFiles=[...new Set(reviewFiles.map(f=>f.file))].slice(0,5)
+      const arTestResult=t.status===0?'passed':'failed'
       return R(newFailure ? 'block' : 'unevaluated','assertion-review',{
-      runner:plan.runner,changedAssertions:changed,reviewFiles,assetChanges,failing:names,testResult:t.status===0?'passed':'failed',
+      runner:plan.runner,changedAssertions:changed,reviewFiles,assetChanges,failing:names,testResult:arTestResult,
       ...(out ? { tail: redactDiagnostic(out).slice(-3000) } : {}),
-      nextAction:{action:'restore-or-confirm-assertion',files:arFiles,hint:'请恢复被弱化或修改的旧测试断言，或另建独立测试文件覆盖新预期。',askPrompt:buildHumanDecisionPrompt('assertion-review',{files:arFiles})},
+      nextAction:{action:'restore-or-confirm-assertion',files:arFiles,hint:'请恢复被弱化或修改的旧测试断言，或另建独立测试文件覆盖新预期。',askPrompt:buildHumanDecisionPrompt('assertion-review',{files:arFiles,failingCount:names.length,testResult:arTestResult})},
       messages:['旧测试的断言、输入范围、入口或位置发生变化，请核对原预期。未确认等价：'+changed.slice(0,5).join(', ')]})
     }
   }

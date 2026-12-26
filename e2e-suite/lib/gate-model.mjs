@@ -6,6 +6,7 @@ import { redactDiagnostic } from './diagnostics.mjs'
 import { randomUUID } from 'node:crypto'
 import { projectDir, runDetail, atomicWriteJson } from './project-store.mjs'
 import { l5Summary, recordExtraSummaryCall } from './l5-assets.mjs'
+import { readSecret, writeSecret, deleteSecret, secretBackendLabel } from './secret-store.mjs'
 
 const MAX_RESPONSE_BYTES = 1024 * 1024
 
@@ -442,8 +443,8 @@ function resolveRaw(root) {
     else merged[k] = v
     sources[k] = 'project'
   }
-  const projectSecret = readJson(pathsFor(root, 'project').secret, null)
-  const globalSecret = readJson(pathsFor(root, 'global').secret, null)
+  const projectSecret = readSecret(pathsFor(root, 'project').secret)
+  const globalSecret = readSecret(pathsFor(root, 'global').secret)
   const storedKey = projectSecret?.apiKey || globalSecret?.apiKey || ''
   const secretSource = projectSecret?.apiKey ? 'project' : globalSecret?.apiKey ? 'global' : null
   const envKey = merged.authMode === 'env' && merged.apiKeyEnv ? (process.env[merged.apiKeyEnv] || '') : ''
@@ -459,17 +460,22 @@ export function gateModelConfig(root) {
     const list = readJson(pathsFor(root, 'project').analyses, [])
     recent = Array.isArray(list) ? list.slice(-5) : []
   } catch { recent = [] }
+  const secretBackend = merged.authMode === 'env'
+    ? (activeKey ? 'env' : null)
+    : (secretSource === 'project' ? projectSecret?.backend : secretSource === 'global' ? globalSecret?.backend : null) || null
   return {
     ...merged,
     sources,
     layers: { global: globalCfg, project: projectCfg, defaults: { ...DEFAULTS } },
     secrets: {
-      global: { hasApiKey: !!globalSecret?.apiKey, apiKeyPreview: maskKey(globalSecret?.apiKey) },
-      project: { hasApiKey: !!projectSecret?.apiKey, apiKeyPreview: maskKey(projectSecret?.apiKey) },
+      global: { hasApiKey: !!globalSecret?.apiKey, apiKeyPreview: maskKey(globalSecret?.apiKey), backend: globalSecret?.backend || null },
+      project: { hasApiKey: !!projectSecret?.apiKey, apiKeyPreview: maskKey(projectSecret?.apiKey), backend: projectSecret?.backend || null },
     },
     hasApiKey: !!activeKey,
     apiKeyPreview: maskKey(activeKey),
     apiKeySource: merged.authMode === 'env' ? (activeKey ? 'env:' + merged.apiKeyEnv : null) : (activeKey ? secretSource : null),
+    secretBackend,
+    secretBackendLabel: secretBackendLabel(secretBackend),
     callsToday: usage.count,
     remainingCallsToday: merged.maxCallsPerDay > 0 ? Math.max(0, merged.maxCallsPerDay - usage.count) : 999999,
     health: readHealth(root),
@@ -508,7 +514,7 @@ export function configureGateModel(root, patch = {}) {
     if (patch.copySecretFrom === scope) {
       throw Error('copySecretFrom 不能与当前作用域相同')
     }
-    const srcSecret = readJson(pathsFor(root, patch.copySecretFrom).secret, null)
+    const srcSecret = readSecret(pathsFor(root, patch.copySecretFrom).secret)
     if (!srcSecret?.apiKey) throw Error('来源作用域尚未保存 API Key')
     copiedSecret = srcSecret.apiKey
   }
@@ -522,13 +528,13 @@ export function configureGateModel(root, patch = {}) {
   writeJson(target.config, next)
   const urlChanged = cleaned.baseUrl !== undefined && Boolean(nextBase.baseUrl) && cleaned.baseUrl !== nextBase.baseUrl
   if (patch.clearApiKey === true) {
-    fs.rmSync(target.secret, { force: true })
+    deleteSecret(target.secret)
   } else if (patch.apiKey !== undefined) {
-    writeJson(target.secret, { apiKey: patch.apiKey.trim(), updatedAt: new Date().toISOString() })
+    writeSecret(target.secret, patch.apiKey.trim())
   } else if (copiedSecret !== null) {
-    writeJson(target.secret, { apiKey: copiedSecret, updatedAt: new Date().toISOString() })
+    writeSecret(target.secret, copiedSecret)
   } else if (urlChanged) {
-    fs.rmSync(target.secret, { force: true })
+    deleteSecret(target.secret)
   }
   return gateModelConfig(root)
 }
@@ -824,7 +830,7 @@ export async function testGateModelConnection(root, { fetchImpl, draft, forbidCr
           if (forbidCrossUrlCopy && srcUrl && dstUrl && srcUrl !== dstUrl) {
             throw Error('跨地址复制密钥已被拒绝：目标 baseUrl 与来源作用域不一致，请显式输入新密钥')
           }
-          copiedKey = readJson(pathsFor(root, draft.copySecretFrom).secret, null)?.apiKey || ''
+          copiedKey = readSecret(pathsFor(root, draft.copySecretFrom).secret)?.apiKey || ''
         }
         // Never implicitly carry a saved key to a different Base URL: that would leak credentials.
         // Explicit apiKey or an explicit copySecretFrom action (user chose to copy key for the new URL) is allowed.

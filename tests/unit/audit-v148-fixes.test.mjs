@@ -270,7 +270,7 @@ test('P1-06/07/08: track affinity, stable name preservation, marker resolution, 
     }
     return { ok: true, arrayBuffer: async () => agSrcBuf }
   }
-  const apStable = await applyPluginUpdate({ pluginRoot: devDir, tag: 'v1.4.9', fetchImpl })
+  const apStable = await applyPluginUpdate({ pluginRoot: devDir, tag: 'v1.4.9', fetchImpl, requireSignature: false })
   assert.equal(apStable.ok, true)
   assert.equal(JSON.parse(fs.readFileSync(path.join(devDir, 'plugin.json'), 'utf8')).name, 'e2e-suite-dev')
 

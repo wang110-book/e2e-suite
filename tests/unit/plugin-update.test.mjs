@@ -62,11 +62,11 @@ test('换行兼容：本地 CRLF 文本文件与 LF 清单哈希视为一致，�
     tags: [{ name: 'v1.5.0' }], manifests: { 'v1.5.0': manifest },
     files: { 'v1.5.0/lib/crlf.mjs': 'line1\nline2\n', 'v1.5.0/lib/new.mjs': 'new file' },
   })
-  const res = await UPD.checkForPluginUpdate({ pluginRoot: root, fetchImpl })
+  const res = await UPD.checkForPluginUpdate({ pluginRoot: root, fetchImpl, requireSignature: false })
   assert.equal(res.ok, true, JSON.stringify(res))
   assert.equal(res.diff.updated.length, 0, '仅换行差异不应判为需要更新')
   assert.deepEqual(res.diff.added.map(x => x.path), ['lib/new.mjs'])
-  const apply = await UPD.applyPluginUpdate({ pluginRoot: root, tag: 'v1.5.0', fetchImpl })
+  const apply = await UPD.applyPluginUpdate({ pluginRoot: root, tag: 'v1.5.0', fetchImpl, requireSignature: false })
   assert.equal(apply.ok, true, JSON.stringify(apply))
   assert.equal(apply.updated, 0)
   assert.equal(apply.added, 1)
@@ -101,7 +101,7 @@ test('检查更新：基于最新 tag + 清单计算增量差异（新增/更新
     manifests: { 'v1.5.0': manifest },
     files: { 'v1.5.0/.zcode-plugin/plugin.json': nextPlugin, 'v1.5.0/lib/a.mjs': 'new a', 'v1.5.0/lib/new.mjs': 'new file' },
   })
-  const res = await UPD.checkForPluginUpdate({ pluginRoot: root, fetchImpl })
+  const res = await UPD.checkForPluginUpdate({ pluginRoot: root, fetchImpl, requireSignature: false })
   assert.equal(res.ok, true, JSON.stringify(res))
   assert.equal(res.updatable, true)
   assert.equal(res.currentVersion, '1.4.0')
@@ -142,7 +142,7 @@ test('增量更新：只写入变化文件、删除旧托管文件、保护用�
     manifests: { 'v1.5.0': manifest },
     files: { 'v1.5.0/.zcode-plugin/plugin.json': nextPlugin, 'v1.5.0/lib/a.mjs': 'new a', 'v1.5.0/lib/new.mjs': 'new file' },
   })
-  const res = await UPD.applyPluginUpdate({ pluginRoot: root, tag: 'v1.5.0', fetchImpl })
+  const res = await UPD.applyPluginUpdate({ pluginRoot: root, tag: 'v1.5.0', fetchImpl, requireSignature: false })
   assert.equal(res.ok, true, JSON.stringify(res))
   assert.equal(res.applied, true)
   assert.equal(res.added, 1)
@@ -178,7 +178,7 @@ test('增量更新：校验失败自动回滚，原文件与清单保持不变',
     manifests: { 'v1.5.0': manifest },
     files: { 'v1.5.0/lib/a.mjs': 'new a', 'v1.5.0/lib/b.mjs': 'TAMPERED', 'v1.5.0/lib/new.mjs': 'new file' },
   })
-  const res = await UPD.applyPluginUpdate({ pluginRoot: root, tag: 'v1.5.0', fetchImpl })
+  const res = await UPD.applyPluginUpdate({ pluginRoot: root, tag: 'v1.5.0', fetchImpl, requireSignature: false })
   assert.equal(res.ok, false)
   assert.equal(res.reason, 'apply-failed')
   assert.equal(res.rolledBack, true)
@@ -201,7 +201,7 @@ test('增量更新：本地被改过的旧托管文件不删除（保留并报�
   const fetchImpl = makeFetch({
     tags: [{ name: 'v1.5.0' }], manifests: { 'v1.5.0': manifest }, files: { 'v1.5.0/lib/a.mjs': 'new a' },
   })
-  const res = await UPD.applyPluginUpdate({ pluginRoot: root, tag: 'v1.5.0', fetchImpl })
+  const res = await UPD.applyPluginUpdate({ pluginRoot: root, tag: 'v1.5.0', fetchImpl, requireSignature: false })
   assert.equal(res.ok, true, JSON.stringify(res))
   assert.equal(fs.readFileSync(path.join(root, 'lib/old.mjs'), 'utf8'), 'my local edit')
   assert.equal(res.deleted, 0)
@@ -226,10 +226,10 @@ test('增量更新：Antigravity 布局把 .antigravity-plugin/plugin.json 映�
     tags: [{ name: 'v1.5.0' }], manifests: { 'v1.5.0': manifest },
     files: { 'v1.5.0/.antigravity-plugin/plugin.json': nextAg, 'v1.5.0/lib/a.mjs': 'new a' },
   })
-  const check = await UPD.checkForPluginUpdate({ pluginRoot: root, fetchImpl })
+  const check = await UPD.checkForPluginUpdate({ pluginRoot: root, fetchImpl, requireSignature: false })
   assert.equal(check.layout, 'antigravity')
   assert.equal(check.hasUpdate, true)
-  const res = await UPD.applyPluginUpdate({ pluginRoot: root, tag: 'v1.5.0', fetchImpl })
+  const res = await UPD.applyPluginUpdate({ pluginRoot: root, tag: 'v1.5.0', fetchImpl, requireSignature: false })
   assert.equal(res.ok, true, JSON.stringify(res))
   assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'plugin.json'), 'utf8')).version, '1.5.0')
   assert.equal(fs.readFileSync(path.join(root, 'lib/a.mjs'), 'utf8'), 'new a')
