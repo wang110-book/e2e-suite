@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
         node: [20, 22]
     steps:
       - uses: actions/checkout@v4
@@ -38,6 +38,9 @@ jobs:
           echo "TMP=$REAL_TMP" >> "$GITHUB_ENV"
       - name: Node 回归测试
         run: npm test
+      - name: 核心安全与策略单测覆盖率（Node 原生）
+        if: matrix.os == 'ubuntu-latest' && matrix.node == 22
+        run: node --test --experimental-test-coverage tests/unit/security-hardening.test.mjs tests/unit/human-decision-guidance.test.mjs tests/unit/plugin-update.test.mjs tests/unit/model-review-config.test.mjs
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'

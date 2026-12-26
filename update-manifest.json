@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
   "root": "e2e-suite",
-  "version": "1.4.8",
-  "tag": "v1.4.8",
-  "generatedAt": "2026-12-25T06:16:29.392Z",
-  "notes": "### 重要修复（门禁自建基线/跑测误报根因）\n- **嵌套 node --test 继承证据 reporter 与 NODE_TEST_CONTEXT 导致内部测试假失败（182 条失败根因）**：门禁证据探针 `node-evidence.cjs` 原先剥离孙进程 `NODE_OPTIONS` 时漏删了 `--test-reporter-destination`，且保留了 `NODE_TEST_CONTEXT`，导致测试内部再调用 `node --test`（跑临时子项目）时，内层测试被 Node 判为「递归调用」直接跳过，或把输出写进外层采集流造成 `unparsable`。现改为：`node-evidence.cjs` 在测试工作进程内清理本进程的 `NODE_OPTIONS` 中注入的 reporter/探针路径（保留 `git-write-guard`），并仅在孙进程未显式传入 `env` 时从继承环境中删除 `NODE_TEST_CONTEXT`；调用方显式传入的 `opts.env`（如内层门禁 `runGate` 自建证据采集环境）原样透传不做改写，彻底兼容测试内部嵌套调用门禁的场景。\n- **等待上限（foregroundBudgetMs）放宽与交互整改**：上限由 20 分钟（1200000ms）放宽到 **1 小时（3600000ms）**；支持专属「不限时」档位（内部标记 `2147483647`，`0` 仍按原契约拒绝），仅对**手动运行、建基线、后台任务**生效，自动收工自动回落安全上限防止无限卡死。前端三处等待上限控件统一改为**预设档位下拉**（跟随上级 / 1 / 5 / 15 / 20 / 30 / 60 分钟 / 不限时），彻底移除「0.001–1200 秒」的 1 毫秒级输入框，杜绝误设 0.001 秒导致测试秒退。\n- **git 写守卫误拦测试临时仓库（导致全量建基线 221 条假失败）**：此前 `git-write-guard.cjs` 与 Python `sitecustomize.py` 拦截 `git` 写子命令时不区分目标仓库，把测试在系统临时目录自建的夹具 git 仓库（`git init/add/commit`）也全部拦截（报 `E2E_GIT_WRITE_GUARD`）。这就是「裸跑 npm test 全绿、门禁 runGate / 建基线必报 200+ 用例失败」的真正原因（并非磁盘并发）。现改为按 `cwd` 与 `-C` 参数解析目标仓库路径，只拦截落在被保护仓库（含向上定位的仓库根）内的写操作，测试在外部临时目录自建 git 仓库正常放行；同时保留对被测仓库 `.git` 元数据的文件系统级写保护。\n- **修补子目录/父目录逃逸绕过**：从子目录（如 `sub/`）注入守卫时，向上找到的 Git 仓库根目录现在也纳入写命令保护范围，防止测试用 `cwd: 仓库根` 绕过子目录守卫。\n- **修复 Python 守卫子进程拦截失效**：Python `subprocess.Popen` 审计钩子参数不含 argv（原判断恒不生效），改为包装 `Popen.__init__` 精确读取 `args` 与 `cwd` 执行同样的目标仓库判定。",
+  "version": "1.4.9",
+  "tag": "v1.4.9",
+  "generatedAt": "2026-12-26T15:20:54.932Z",
+  "notes": "### 安全与权限收敛\n- **封堵 `gate_model` 三条凭据/环境变量外泄链**：`env` 仅允许安全白名单环境变量；修改 `baseUrl` 且未传新 `apiKey` 时清除旧密钥；禁止跨 `baseUrl` 的 `copySecretFrom`；HTTP 通道拒绝草稿级 `env`/`copySecretFrom` 探测。\n- **强化本地 HTTP 服务（`mcp-http`）与文件读取边界**：`safeProjectRel` 校验真实路径（`realpathSync.native`），`testCaseDetail` 仅允许读取测试文件并对输出脱敏；HTTP 模式拦截插件更新（`check_update`/`apply_update`/`channel_info`）及全局配置/技能写入。\n- **强化 L5 候选与重放安全边界**：收紧危险代码静态拦截规则；`level < 2` 或 `assisted` 模式下拦截 `verify`/`propose_and_verify`；隔离门禁支持子目录工作区自动定位仓库根与 `node_modules` 链接；新生成测试文件采用 `0o644` 权限；缺陷计数排除已忽略项；扩展 `git-write-guard.cjs` 覆盖 `--git-dir`、`GIT_DIR` 与 `cp.exec`，补强日志与诊断脱敏。\n\n### 双通道升级与工具链修复\n- **修复 `applyChannelUpdate('dev')` 误删与并发竞态**：新增 `source`/`unknown` 布局守卫与并发互斥锁；`planDevUpdate` 校验 `layout` 一致性与旧文件 `sha256`（本地已修改文件保留至 `keptLocal`）；正式版与开发版更新均强制轨道亲和并保留本地 `plugin.json` 的 `name`；修复大小写重命名顺序与 Codex 布局过滤；增加 `buildHash` 校验、二进制文件检测、20 秒下载超时与 tag 分页。\n- **修复工具链脚本**：`install-dev.mjs --antigravity-only` 正确写入 `source-repo.json` 与初始安装清单并移除硬编码路径；`update-manifest.mjs` 改用 `git ls-files` 并校验 `notes`/`root`/`tag`；`bump.mjs` 增加写回校验；`sync.mjs` 改用 semver 排序且非写入模式不建目录；`install.mjs` 清理残留 `hooks`/`catalog`。\n\n### 门禁引擎、证据采集与面板修复\n- **修复门禁引擎与证据采集**：修复 `e2eSuite.runner: \"pytest\"` 解析崩溃与 `observedFailureNames` 兜底返回结构错误；修复 `node-evidence.cjs` 在 `execFile(..., opts, cb)` / `exec(cmd, cb)` 重载下漏剥 `NODE_TEST_CONTEXT`；补齐 `auto-baseline.mjs` 1 小时预算上限、Stop Hook 超时（1320s）与失败工具调用过滤。\n- **修复控制面板与 MCP Schema 缺口**：`modules_manage` 补齐 `id` 参数、`gate_model` 补齐 `maxInputChars` 参数（同时保持 `projectTools` 字节预算 `< 13,500 B`）、HTTP/wire Schema 支持不限时预算值；修复 Antigravity 无 `roots` 模式下 `project_pick_folder` / `project_recent` 被 `isToolVisibleInCatalog` 误拦的问题（`tools/list` 与 `callTool` 共享 `hostExtraTools()` 单一清单）；修复面板历史基线点击报错处理、`[object HTMLSpanElement]` 渲染、多处 `el()` 传参错误、`preview.ontoggle` 忙碌态等待与升级完成刷新提示；修复项目级 `enabledSkills` 启用状态覆盖全局禁用且不污染全局配置。",
   "files": {
     ".antigravity-plugin/plugin.json": {
-      "sha256": "eac4fdeecdb1292219d1befd04e3d88f37a59d7057a406ea5016abafa6167105",
+      "sha256": "a47e9de27cb08df15d391a3bfb8a26c2c4fd1f111cc897cad34d5441e7e3aa57",
       "size": 701
     },
     ".codex-plugin/mcp.json": {
@@ -15,7 +15,7 @@
       "size": 187
     },
     ".codex-plugin/plugin.json": {
-      "sha256": "c5cff61dbd42de97d168e813e0fe6035664851cdbd7f2461e4faa4553610b3ff",
+      "sha256": "7a91897571f08aedc15c997497b1e5734f86a85aede464fecf1ed15fe55f165a",
       "size": 1346
     },
     ".mcp.json": {
@@ -23,7 +23,7 @@
       "size": 324
     },
     ".zcode-plugin/plugin.json": {
-      "sha256": "29396a0b06233fc91a4877a4f891661d7792f3f424e0845f5d2c42b34c0b0918",
+      "sha256": "5fe246fa74fe8dbcc107a07253c8d80a87683d3324b00731780ec353debc3ae0",
       "size": 2366
     },
     "assets/project-tests.svg": {
@@ -155,15 +155,15 @@
       "size": 405
     },
     "hooks/antigravity.mjs": {
-      "sha256": "f94000f6806d8b01a027f2679f3c679fff1e91e38abe286a4d4a8e281c7ff258",
-      "size": 5301
+      "sha256": "2d36f6be48bed1f4da736d2eea110478a66a5e87cf71f8153585728f66f8a9af",
+      "size": 6713
     },
     "hooks/gate-hook.mjs": {
-      "sha256": "cd5e1896e0b157e11bdce3ebb515575f5193033ba259663e20dc9068dea3b5e4",
-      "size": 5418
+      "sha256": "67a7975d53d27a4734c372fc8c445534ee942083bb86f2fd0b8cd34086da48e6",
+      "size": 6674
     },
     "hooks/hooks.json": {
-      "sha256": "dfdefeea1ddaa928e75ebc4c45da0428f4ca489e9ccfe96d3eef2f53ec76851a",
+      "sha256": "46c2db198438f963a855477aeddfc0c1cc227b4ac52e441e921aa909235d2fa3",
       "size": 531
     },
     "lib/assertion-history.mjs": {
@@ -175,7 +175,7 @@
       "size": 2480
     },
     "lib/auto-baseline.mjs": {
-      "sha256": "ca03b124dca37e671dd8986b3065e1a8926fd6e1521e9c909b020cab24380090",
+      "sha256": "c4889247a7ecc65e202b15e6e3be70ade41224f26327b48a639220e36c6be798",
       "size": 13089
     },
     "lib/background.mjs": {
@@ -219,8 +219,8 @@
       "size": 5032
     },
     "lib/diagnostics.mjs": {
-      "sha256": "85178e47892a1db4e8d973584370ab65870b82d60241d8ead93512638af69f06",
-      "size": 519
+      "sha256": "deab7fd64f7e7f6e9881b60ab5f856579d6ccb03ad7ecc8b713ff2f0cbcf142d",
+      "size": 747
     },
     "lib/diff-inputs.mjs": {
       "sha256": "690ca4e1f6a799c1f76818146dbf0d0bc1e161672b120c645eaa487456203c5d",
@@ -231,8 +231,8 @@
       "size": 9509
     },
     "lib/evidence.mjs": {
-      "sha256": "be65238f20420bae634f7c5d4f0b070ef7d5d46087d391c5ceed813be5e2e072",
-      "size": 12465
+      "sha256": "98eee3f33fc074416f071ae46488416fc501bf115cd603df923f490be815db04",
+      "size": 12620
     },
     "lib/example-input.mjs": {
       "sha256": "21736dde29ca619daed0fa6ba3f84f892f0bcaadcace6d7fe13524c329e3065c",
@@ -243,8 +243,8 @@
       "size": 8725
     },
     "lib/family.mjs": {
-      "sha256": "a8697289ea3468b48504d364549d271365fb58091419cf224be763fe68de6e91",
-      "size": 18868
+      "sha256": "7ba9fa70c47ec399506561ebf74d943b463dfbd73d7121b8d15aa7bcc018813c",
+      "size": 19819
     },
     "lib/fault-history.mjs": {
       "sha256": "0c3819f79bd5efb242e7ab5202321c9ca4c7e4d7f151db9dc4d32034306bf9ec",
@@ -263,20 +263,20 @@
       "size": 6324
     },
     "lib/gate-core.mjs": {
-      "sha256": "f5ffe9d25804cb100df3e790e2902953490e2dfc79e8c91e4425686d9c51344f",
-      "size": 87938
+      "sha256": "31625dcb2088808745cd12f6c6ebb8ee9384e00ea8fb17bac2746d7429418494",
+      "size": 97898
     },
     "lib/gate-model.mjs": {
-      "sha256": "b0102f0c4abf212446f1a553a1fbe4b67a14f1dadf6eb065d23e125b609e1700",
-      "size": 35534
+      "sha256": "d12bd902c98082ea07542db1024efde9732063218468d9e538d99a6a0faf32eb",
+      "size": 40304
     },
     "lib/git_guard/sitecustomize.py": {
       "sha256": "7024dca542109f9f2f7cc9b99a97cbcd4e0b559e6e96fb0efcd58d6617b17e5d",
       "size": 6769
     },
     "lib/git-write-guard.cjs": {
-      "sha256": "e643909e413e5662bdb5208ac85ba41cfceadf67a2013bbc025ac7669111aa0f",
-      "size": 9793
+      "sha256": "5e9a278964696989b786ea4ccb06789653b05b0cc211f2e0d67bef7f4dc2fb6e",
+      "size": 11503
     },
     "lib/history-impact.mjs": {
       "sha256": "833da12c40a9d666f5d76252535c929fefabafa6acc37f654fcf61f9bf0d7ea7",
@@ -287,8 +287,8 @@
       "size": 7364
     },
     "lib/l5-assets.mjs": {
-      "sha256": "d14c67c2d85503eaf89f7649b26be67755b4416a6298234b0ab4ccd4a04e9865",
-      "size": 31657
+      "sha256": "6701e6a61af74bc87143c7223924e1d0b00b6ee4f73f69b4758840c5aac36cbc",
+      "size": 34066
     },
     "lib/managed.mjs": {
       "sha256": "07603cc439696cecc1537abdf740abcafbff3e7780175584c8fd726d68cf196a",
@@ -299,12 +299,12 @@
       "size": 5627
     },
     "lib/modules-store.mjs": {
-      "sha256": "5a0fc5f7d9ad018afc80033711cde2a21782213f89dde1d4b8b6880db2dbb99e",
-      "size": 7282
+      "sha256": "1bdd5935855925f7ce17cb5641a3aac9809b32ab4b0fae5560b58395a86dce2a",
+      "size": 7934
     },
     "lib/node-evidence.cjs": {
-      "sha256": "ece7d28bbac2a86fdb665f367e8a659bf1e1eaa40a077090a80e4c597312ff7c",
-      "size": 3019
+      "sha256": "ff50f08350069e0c2df689021ef338f55fbf337d157de5be2ea88e5bdf0feede",
+      "size": 3279
     },
     "lib/node-method-probe.cjs": {
       "sha256": "764c4f95062e4a9e09ed66fe8dbd9ca2fd2d1c11e87c3c5f57c75f30d33db5c9",
@@ -315,20 +315,20 @@
       "size": 1069
     },
     "lib/plugin-update-service.mjs": {
-      "sha256": "316864350eba851f56da6bb50d6e405ee281f55a365d000a303ed0a72ed65c17",
-      "size": 6350
+      "sha256": "29ea7bdd29d82d31683091b523f779781f9fda78c4bb931250e0cf4e155b13e2",
+      "size": 9257
     },
     "lib/plugin-update.mjs": {
-      "sha256": "bb849cc397a995947f48363aed6a962034f50189a0264c0170d8984aeb8394c7",
-      "size": 25417
+      "sha256": "c08be883a0030b8a523c261c93df2348635f037135877485dd975a42a79978b7",
+      "size": 37225
     },
     "lib/project-store.mjs": {
-      "sha256": "20a4380d3c7326c5966ebe893ea174fd8bdc224b6c5cac027e0ee84cc0503346",
-      "size": 21839
+      "sha256": "21f774306483eba1c235b8759f8ea1df4712a0d2871afc0ee55d12676ce303c6",
+      "size": 25945
     },
     "lib/qa-assistant.mjs": {
-      "sha256": "96409a282d4465c9b46786be3db275a03d39da068168346b5e9ce985eac1a039",
-      "size": 51207
+      "sha256": "71caaa873c57875db184ec9d152ad7b1639e2c6b584758af67153070a06f8775",
+      "size": 78548
     },
     "lib/qa-event.mjs": {
       "sha256": "d99c48f0a65876189fc4af0e1850e7cf38d28eae577fa7b973c851c85def6888",
@@ -341,6 +341,10 @@
     "lib/repair.mjs": {
       "sha256": "10da898a4ad02fd29da2f7214c698e698ad6f29273614e53fe1512b0ca893925",
       "size": 11847
+    },
+    "lib/secret-store.mjs": {
+      "sha256": "d3d71510c2cd13bdf57707bfdd45bb42b35fef1948b4290546bc586730f1c5bb",
+      "size": 9175
     },
     "lib/task-assets.mjs": {
       "sha256": "fe6014e9709744ab0425564a155193088ea17f5466139084b38e744c588a6632",
@@ -383,28 +387,28 @@
       "size": 2046
     },
     "mcp/http-server.mjs": {
-      "sha256": "525060d19324e3e66bc966a1ac552414a4b39226d9b726fbb514ee1455012cbf",
-      "size": 16471
+      "sha256": "08b026804bba2e96787eec07f80d2a17f8c6af5580a8d7cad693a6ea184ae6f0",
+      "size": 18546
     },
     "mcp/project.html": {
-      "sha256": "4e298d1fc545f6bea900f6733e268b0fadae8cae49210864bd2fe1cd79bf4b38",
-      "size": 322943
+      "sha256": "2a605aac1005b7458ca32ac0beaa9eaf807e184e2fbfab23b833a2b812fb21f8",
+      "size": 354138
     },
     "mcp/project.mjs": {
-      "sha256": "be75ca0ea4d28b7004d51e4414425041db73874489faf43bdda33e2d51390c7f",
-      "size": 43030
+      "sha256": "f4230136023c1f055cabb4f72c04699e02e1b44083b833ed641638c3694662c6",
+      "size": 49734
     },
     "mcp/runtime.mjs": {
-      "sha256": "e0db40bdd900592ed051e4c7632f8416c621206815c401f7837cdc3fc4df6b3e",
-      "size": 21803
+      "sha256": "0bc5dfbbabc6ce0a9efab69108f3e58386facbb057dc2b0978811907a5f5558f",
+      "size": 24555
     },
     "mcp/server.mjs": {
       "sha256": "155de7c30dc537f569c9c843f75e10878ac79556277a5850472f878353126810",
       "size": 1767
     },
     "mcp/tool-worker.mjs": {
-      "sha256": "9df044994f5b885293b6d137f19cf39203a6f43e0a007f1062488f650473c5b1",
-      "size": 809
+      "sha256": "6450e19836ecbae8316f441f937d5c0f396578b8b25a55602f58bd0fc2369fb6",
+      "size": 1242
     },
     "skills/frontend-backend-e2e/agents/openai.yaml": {
       "sha256": "9ab4ead962c2a66c6265006cf346f5d55d32f5a052d0d70b8bfb593288265b1a",
@@ -419,8 +423,8 @@
       "size": 7148
     },
     "skills/gate-guide/SKILL.md": {
-      "sha256": "14daecbd9fb9bc7e4f255c9eed4ce2f7e5fb05b7b3b51ed337c820b5e3559667",
-      "size": 17881
+      "sha256": "7baed59acd75cbb9a490a33f4d147247a2c6caf0a550c8fda7586004a6c5a789",
+      "size": 19331
     },
     "skills/test-namespace/SKILL.md": {
       "sha256": "533e39529050dc47c840730674943cfb03621fb29a460209f19abf00924718b6",

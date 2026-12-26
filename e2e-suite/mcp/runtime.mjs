@@ -3,12 +3,14 @@
  * 保持零外部依赖；ChatGPT Skybridge 所需的 _meta 字段仅在 wire 序列化时浅克隆追加，不修改 projectTools 导出。
  */
 import fs from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import path from 'node:path'
-import { Worker } from 'node:worker_threads'
+import { fork, spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { createProjectService, projectTools, projectAppTools, resourceUri, mimeType, fromRoots } from './project.mjs'
 import { clearDeliveryCache } from '../lib/delivery.mjs'
 import { clearAssetCache } from '../lib/task-assets.mjs'
-import { hostSession } from '../lib/project-store.mjs'
+import { hostSession, clearRunningProgress, readRunningProgress } from '../lib/project-store.mjs'
 import { batchFeedback } from '../lib/feedback.mjs'
 import { findRoot, status, reset } from '../lib/gate-core.mjs'
 import { discoverFamily, buildPlan, readSkillContent } from '../lib/family.mjs'
@@ -18,7 +20,7 @@ import { detectHost } from '../lib/host-compat.mjs'
 import { pickFolder } from './folder-picker.mjs'
 import { recentChoices } from './antigravity-projects.mjs'
 
-export const SERVER = { name: 'e2e-suite', version: '1.4.8' }
+export const SERVER = { name: 'e2e-suite', version: '1.4.9' }
 export const CHATGPT_MIME_TYPE = 'text/html+skybridge'
 
 const EXTRA_TOOLS = [
@@ -208,22 +210,45 @@ export function createMcpRuntime(options = {}) {
 
   // Serialize worker tool runs per project root so two concurrent runs never race on baseline/state files.
   const rootLocks = new Map()
+  const activeChildByRoot = new Map()
+  function killProcessTree(child) {
+    if (!child || !child.pid) return
+    if (process.platform === 'win32') {
+      try { spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 4000 }) } catch {}
+    }
+    if (process.platform !== 'win32') {
+      try { process.kill(-child.pid,'SIGKILL'); return } catch {}
+    }
+    try { child.kill('SIGKILL') } catch {}
+  }
   function runInToolWorker(payload, root, name) {
+    const key = String(root || '')
     const runOne = () => new Promise((resolve, reject) => {
-      const worker = new Worker(new URL('./tool-worker.mjs', import.meta.url), {
-        workerData: payload,
-        execArgv: [],
+      const owner = randomUUID()
+      const child = fork(fileURLToPath(new URL('./tool-worker.mjs', import.meta.url)), [], {
+        stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+        windowsHide: true,
+        detached: process.platform !== 'win32',
+        env: { ...process.env, E2E_RUN_CANCELLABLE: '1', E2E_RUN_OWNER:owner },
       })
-      activeWorkers.add(worker)
+      const entry = { child, owner, requestId:payload.args?.requestId, name, startedAt:new Date().toISOString(), cancelled: false, root: key }
+      activeWorkers.add(child)
+      activeChildByRoot.set(key, entry)
       let settled = false
       const finish = (fn, arg) => {
         if (settled) return
         settled = true
-        activeWorkers.delete(worker)
-        try { worker.terminate() } catch {}
+        activeWorkers.delete(child)
+        if (activeChildByRoot.get(key) === entry) activeChildByRoot.delete(key)
+        clearRunningProgress(root,owner)
+        killProcessTree(child)
         fn(arg)
       }
-      worker.once('message', msg => {
+      child.once('message', msg => {
+        if (entry.cancelled) {
+          finish(resolve, { cancelled: true, message: '已手动停止本次测试运行' })
+          return
+        }
         if (msg?.ok) {
           clearDeliveryCache()
           clearAssetCache()
@@ -240,12 +265,17 @@ export function createMcpRuntime(options = {}) {
           finish(reject, err)
         }
       })
-      worker.once('error', err => finish(reject, err))
-      worker.once('exit', code => {
-        if (!settled) finish(reject, Error(`后台工具执行进程异常退出（code ${code}）`))
+      child.once('error', err => {
+        if (entry.cancelled) finish(resolve, { cancelled: true, message: '已手动停止本次测试运行' })
+        else finish(reject, err)
       })
+      child.once('exit', code => {
+        if (settled) return
+        if (entry.cancelled) finish(resolve, { cancelled: true, message: '已手动停止本次测试运行' })
+        else finish(reject, Error(`后台工具执行进程异常退出（code ${code}）`))
+      })
+      child.send(payload)
     })
-    const key = String(root || '')
     const prev = rootLocks.get(key) || Promise.resolve()
     const next = prev.catch(() => {}).then(runOne)
     rootLocks.set(key, next)
@@ -255,10 +285,13 @@ export function createMcpRuntime(options = {}) {
   }
 
   function cleanup() {
-    for (const w of activeWorkers) {
-      try { w.terminate() } catch {}
+    for (const entry of activeChildByRoot.values()) {
+      entry.cancelled = true
+      clearRunningProgress(entry.root,entry.owner)
     }
+    for (const w of activeWorkers) killProcessTree(w)
     activeWorkers.clear()
+    activeChildByRoot.clear()
     projects.terminateBackground()
   }
 
@@ -305,7 +338,23 @@ export function createMcpRuntime(options = {}) {
     return null
   }
 
+  function hostExtraTools() {
+    if (canListRecent()) {
+      return [
+        RECENT_TOOL,
+        {
+          ...PICKER_TOOL,
+          description: '选择已列出的 Antigravity 项目，或打开系统文件夹选择器。',
+          inputSchema: { ...PICKER_TOOL.inputSchema, properties: { choice: { type: 'string' } } },
+        },
+      ]
+    }
+    if (canPick()) return [PICKER_TOOL]
+    return []
+  }
+
   function isToolVisibleInCatalog(toolName, checkRoot) {
+    if (hostExtraTools().some(t => t.name === toolName)) return true
     if (env.E2E_SUITE_TOOLSET === 'daily') return catalog.some(t => t.name === toolName)
     // projectAppTools (project_reset / modules_manage / qa_assist) are exposed only when the host supports MCP Apps UI.
     if (projectAppTools.some(t => t.name === toolName)) return canUseAppUi()
@@ -334,6 +383,26 @@ export function createMcpRuntime(options = {}) {
     if (name === 'project_pick_folder') return chooseProject(args)
     if (name === 'project_overview' && args?.view === 'projects' &&
       Object.keys(args).every(k => k === 'view' || k === 'refresh')) return listProjects(args.refresh === true)
+    if (name === 'modules_manage' && ['run_progress','cancel_run'].includes(args?.action)) {
+      const project = projects.resolveProject(args)
+      if (!project || !args.binding) throw Error('工作区绑定已失效，请重新选择项目')
+      const root = project.root
+      const entry = activeChildByRoot.get(root)
+      const stoppable = entry && !entry.cancelled && ['project_run','baseline_prepare','test_gate_run'].includes(entry.name)
+      if (args.action === 'run_progress') {
+        const progress = readRunningProgress(root,entry?.owner)
+        if (!stoppable) return { progress:progress && {...progress,cancellable:false}, background:projects.getBackground(root) }
+        return { progress:{active:true, startedAt:entry.startedAt, ...progress, progressId:entry.owner,
+          requestId:entry.requestId, cancellable:true}, background:projects.getBackground(root) }
+      }
+      if (!stoppable || args.id !== entry.owner) {
+        return {ok:true,cancelled:false,message:'原运行已结束或已切换，未停止其他运行'}
+      }
+      entry.cancelled = true
+      killProcessTree(entry.child)
+      clearRunningProgress(root,entry.owner)
+      return {ok:true,cancelled:true,message:'已发送停止指令，正在终止测试进程'}
+    }
     if ([...projectTools, ...projectAppTools].some(tool => tool.name === name)) {
       if (shouldUseWorker(name, args)) {
         const project = projects.resolveProject(args)
@@ -485,28 +554,11 @@ export function createMcpRuntime(options = {}) {
         const appTools = canUseAppUi() && env.E2E_SUITE_TOOLSET !== 'daily'
           ? projectAppTools.map(t => chatgpt ? decorateToolForChatGpt(t, true) : t)
           : []
-        if (canListRecent()) {
-          return {
-            jsonrpc: '2.0',
-            id,
-            result: {
-              tools: [
-                ...visibleCatalog,
-                ...appTools,
-                RECENT_TOOL,
-                {
-                  ...PICKER_TOOL,
-                  description: '选择已列出的 Antigravity 项目，或打开系统文件夹选择器。',
-                  inputSchema: { ...PICKER_TOOL.inputSchema, properties: { choice: { type: 'string' } } },
-                },
-              ],
-            },
-          }
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: { tools: [...visibleCatalog, ...appTools, ...hostExtraTools()] },
         }
-        if (canPick()) {
-          return { jsonrpc: '2.0', id, result: { tools: [...visibleCatalog, ...appTools, PICKER_TOOL] } }
-        }
-        return { jsonrpc: '2.0', id, result: { tools: [...visibleCatalog, ...appTools] } }
       }
       if (method === 'tools/call') {
         const notifyPacksChanged = params?.name === 'modules_manage' && params.arguments?.action === 'set_packs'

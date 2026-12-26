@@ -11,7 +11,7 @@
 - **缺陷归并（`reportDefect`）**：接入 `run_review`（`missed` / `false-green`）与 `l5_assets`。按 `[module, behavior, failureSignature]` 归一化指纹去重归并重复上报，完整保留每次来源与运行证据；普通成功任务不产生重复候选，`extraSummaryCalls === 0`。
 - **候选资产池（`proposeCandidate`）**：支持 `regression-test`、`selection-rule`、`shared-method` 三类候选，初始状态始终为 `candidate`，绝不自动应用。
 - **隔离重放验证（`verifyCandidate`）**：
-  - `regression-test`：使用独立临时 `git clone --local` + 隔离 `E2E_SUITE_HOME` 分别在 `bugCommit` 与 `fixedCommit` 上运行常规测试入口（`gate-cli.mjs --ci`）。仅当 **缺陷提交失败且命中目标用例**、**修复提交通过**、**常规入口发现并执行该测试文件** 三项同时成立时晋升为 `verified`；缺样本则标记 `unreproducible` 并保持候选。
+  - `regression-test` 必须使用独立新文件。当前项目、缺陷提交或修复提交中已有同路径文件时不得替换。使用独立临时 `git clone --local` + 隔离 `E2E_SUITE_HOME` 分别在 `bugCommit` 与 `fixedCommit` 上运行常规测试入口（`gate-cli.mjs --ci`）。仅当 **缺陷提交失败且命中目标用例**、**修复提交通过**、**常规入口发现并执行该测试文件** 三项同时成立时晋升为 `verified`；缺样本则标记 `unreproducible` 并保持候选。
   - `selection-rule`：重放全部历史样本，严格要求命中漏跑目标且不丢失任何已有选测覆盖；缺样本保持 `candidate`，覆盖缩减则 `rejected`。
   - `shared-method`：在隔离 `HEAD` 副本上通过常规全量测试入口验证无回归。
 - **受控应用与回退（`applyCandidate` / `revertAsset`）**：仅 L5 授权且状态为 `verified` 的候选可应用；写入前记录文件快照/规则快照及不可变审计日志。撤销可精确恢复前一状态（新建文件删除，覆盖文件还原，选测规则移除），保留验证与撤销审计，不影响其他项目。
@@ -31,4 +31,4 @@
 
 - 新增 `l5_assets`（`summary` / `report_defect` / `propose` / `verify` / `apply` / `revert`）与 `gate_model`（`get` / `configure` / `test_connection` / `analyze`）。
 - `mcp/server.mjs` 支持异步工具返回值（供 `gate_model` 的 `test_connection` 与 `analyze` 使用）。
-- `mcp/project.html` 在「总览」新增 **L5 资产与缺陷闭环** 面板，在「设置」新增 **独立门禁模型（可选）** 配置与连接测试面板。
+- 从「资产与技能」管理 L5 候选，在「设置」中配置分析模型并测试连接。

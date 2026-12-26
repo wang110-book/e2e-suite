@@ -2,60 +2,121 @@
 <html lang="zh-CN">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
 <title>测试门禁</title>
 <style>
   :root {
     color-scheme:light dark;
-    --paper:light-dark(#fff,#1d222d); --ink:light-dark(#19253d,#ecf1fa);
-    --line:light-dark(#dfe5ef,#333d4e); --line-strong:light-dark(#c5cede,#505c70);
-    --muted:light-dark(#5d6572,#a8afb9); --faint:light-dark(#5f6876,#96a0b0);
-    --soft:light-dark(#f2f5fb,#272f3d); --surface:light-dark(#f7f9fc,#161b24);
-    --accent:light-dark(#2e56d5,#94b4ff); --on-accent:light-dark(#fff,#0f2247);
-    --danger:light-dark(#b3261e,#ffaca6); --ok:light-dark(#156f49,#70d4a6);
-    --warn:light-dark(#945c00,#f0b857);
-    --accent-bg:color-mix(in srgb,var(--accent) 12%,var(--paper));
-    --ok-bg:color-mix(in srgb,var(--ok) 13%,var(--paper));
-    --danger-bg:color-mix(in srgb,var(--danger) 13%,var(--paper));
-    --warn-bg:color-mix(in srgb,var(--warn) 13%,var(--paper));
-    --radius:12px; --radius-sm:7px;
-    font:14px/1.5 "Segoe UI","Microsoft YaHei UI","PingFang SC",system-ui,sans-serif;
+    --paper:light-dark(#ffffff,#191d26);
+    --ink:light-dark(#111827,#eef2f9);
+    --line:light-dark(#e4e7ee,#283040);
+    --line-strong:light-dark(#cfd6e4,#3b465c);
+    --muted:light-dark(#525c6e,#9ca6b8);
+    --faint:light-dark(#6b7588,#7e889b);
+    --soft:light-dark(#eff1f6,#222836);
+    --soft-hover:light-dark(#e6eaf2,#2a3142);
+    --surface:light-dark(#f5f6f8,#111318);
+    --accent:light-dark(#2563eb,#6ea1ff);
+    --accent-hover:light-dark(#1d4ed8,#88b3ff);
+    --on-accent:light-dark(#ffffff,#0b1936);
+    --danger:light-dark(#c62828,#ff8f89);
+    --ok:light-dark(#0f7646,#5fd19c);
+    --warn:light-dark(#a15c07,#f2b94b);
+    --accent-bg:color-mix(in oklab,var(--accent) 10%,var(--paper));
+    --accent-border:color-mix(in oklab,var(--accent) 22%,var(--line));
+    --ok-bg:color-mix(in oklab,var(--ok) 11%,var(--paper));
+    --danger-bg:color-mix(in oklab,var(--danger) 10%,var(--paper));
+    --warn-bg:color-mix(in oklab,var(--warn) 11%,var(--paper));
+    --radius-lg:10px; --radius:8px; --radius-sm:6px; --radius-xs:4px;
+    --shadow-xs:0 1px 2px rgb(15 23 42 / .04);
+    --shadow-sm:0 1px 3px rgb(15 23 42 / .06), 0 1px 2px rgb(15 23 42 / .04);
+    --shadow-md:0 8px 24px rgb(15 23 42 / .10), 0 2px 6px rgb(15 23 42 / .05);
+    --shadow-lg:0 20px 50px rgb(15 23 42 / .20), 0 4px 12px rgb(15 23 42 / .08);
+    font:14px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Text","Inter","Segoe UI","PingFang SC","Microsoft YaHei UI",system-ui,sans-serif;
+    -webkit-font-smoothing:antialiased;
     background:var(--surface); color:var(--ink)
   }
   * { box-sizing:border-box; min-width:0 }
   body,h1,h2,h3,p,ul,ol { margin:0 }
-  html { scroll-padding-bottom:72px }
-  body { overflow-wrap:break-word; padding:0 clamp(12px,3vw,28px) 76px }
+  html { scroll-padding-bottom:76px; scroll-padding-top:68px }
+  body { overflow-wrap:break-word; padding:0 clamp(12px,3vw,28px) 84px }
   main { max-width:1160px; margin:auto }
-  header { min-height:56px; border-bottom:1px solid var(--line); font-size:13px; gap:8px }
-  h1 { font-size:22px; font-weight:640; letter-spacing:-.02em; line-height:1.3 }
-  h2 { font-size:14px; font-weight:620; margin:16px 0 8px }
+  header {
+    position:sticky; top:0; z-index:20; min-height:56px; margin-inline:calc(-1 * clamp(12px,3vw,28px));
+    padding:8px clamp(12px,3vw,28px); border-bottom:1px solid var(--line);
+    background:var(--paper);
+    font-size:13px; gap:10px
+  }
+  h1 { font-size:22px; font-weight:600; letter-spacing:-.022em; line-height:1.28 }
+  h2 { font-size:14px; font-weight:600; letter-spacing:-.01em; margin:16px 0 8px }
   h3 { font-size:13px; font-weight:600; margin:12px 0 6px }
   .row,.inline,button { display:flex; align-items:center; gap:8px }
   .row { flex-wrap:wrap; justify-content:space-between }
   .start { justify-content:flex-start }
   button,select,input,textarea {
-    border:1px solid var(--line); border-radius:var(--radius-sm); padding:6px 10px;
+    border:1px solid var(--line-strong); border-radius:var(--radius-sm); padding:6px 12px;
     background:var(--paper); color:inherit; font:inherit; font-size:13px; max-width:100%
   }
-  button,select,input:not([type=checkbox]) { min-height:34px }
-  textarea { width:100%; min-height:60px; resize:vertical }
+  select,input:not([type=checkbox]),textarea {
+    border-color:var(--line-strong); transition:border-color .14s ease, box-shadow .14s ease, background .14s ease
+  }
+  select:hover:enabled,input:not([type=checkbox]):hover:enabled,textarea:hover:enabled { border-color:color-mix(in oklab,var(--accent) 45%,var(--line-strong)) }
+  button,select,input:not([type=checkbox]) { min-height:36px }
+  textarea { width:100%; min-height:68px; resize:vertical; line-height:1.5 }
   button,select,summary { cursor:pointer }
-  button { justify-content:center; font-weight:500; line-height:18px; transition:background .12s,border-color .12s,color .12s }
-  button:hover:enabled,summary:hover { background:var(--soft) }
-  button:active:enabled { transform:translateY(.5px) }
-  button:disabled { opacity:.5; cursor:default }
-  select:focus-visible,input:focus-visible,textarea:focus-visible,button:focus-visible,summary:focus-visible { outline:2px solid var(--accent); outline-offset:2px }
+  button {
+    justify-content:center; font-weight:500; line-height:18px; letter-spacing:-.005em;
+    transition:background .14s ease, border-color .14s ease, color .14s ease, box-shadow .14s ease, transform .08s ease
+  }
+  button:hover:enabled { background:var(--soft); border-color:var(--line-strong) }
+  summary:hover { background:var(--soft) }
+  button:active:enabled { transform:scale(.985) }
+  button:disabled { opacity:.48; cursor:not-allowed; box-shadow:none }
+  select:focus-visible,input:focus-visible,textarea:focus-visible,button:focus-visible,summary:focus-visible {
+    outline:2px solid var(--accent); outline-offset:2px;
+    box-shadow:0 0 0 4px color-mix(in oklab,var(--accent) 14%,transparent)
+  }
   .muted,small,.field small { font-size:12px; color:var(--muted); font-weight:400 }
   .faint { font-size:12px; color:var(--faint) }
-  .primary { background:var(--accent); color:var(--on-accent); border-color:transparent }
-  .primary:hover:enabled { background:var(--accent); filter:brightness(.93) }
-  .danger-btn { color:var(--danger); border-color:var(--line-strong) }
+  .primary {
+    background:var(--accent); color:var(--on-accent); border-color:transparent
+  }
+  .primary:hover:enabled { background:var(--accent-hover); border-color:transparent }
+  .danger-btn { color:var(--danger); border-color:color-mix(in oklab,var(--danger) 30%,var(--line)); background:var(--paper) }
   .danger-btn:hover:enabled { background:var(--danger-bg); border-color:var(--danger) }
   .danger-fill { background:var(--danger); color:var(--paper); border-color:transparent }
-  .danger-fill:hover:enabled { background:var(--danger); filter:brightness(.92) }
-  .plain { border:0; background:transparent; padding:5px 6px; min-height:auto }
-  .link { color:var(--accent); padding:4px 6px }
-  .sm { padding:4px 10px; font-size:12px; line-height:16px; min-height:28px }
+  .danger-fill:hover:enabled { background:color-mix(in oklab,var(--danger) 88%,black); border-color:transparent }
+  .plain {
+    border:1px solid transparent; background:transparent; color:var(--muted);
+    padding:5px 10px; min-height:30px; border-radius:var(--radius-sm); box-shadow:none
+  }
+  .plain:hover:enabled { background:var(--soft); color:var(--ink); border-color:var(--line) }
+  .link,.plain.link {
+    background:transparent; color:var(--muted);
+    border:1px solid transparent;
+    padding:5px 10px; min-height:30px; border-radius:var(--radius-sm);
+    font-weight:500; box-shadow:none; text-decoration:none
+  }
+  .link:hover:enabled,.plain.link:hover:enabled {
+    background:var(--soft);
+    border-color:var(--line);
+    color:var(--ink); text-decoration:none
+  }
+  .accent-link { color:var(--accent) }
+  .accent-link:hover:enabled { color:var(--accent-hover); background:var(--accent-bg); border-color:var(--accent-border) }
+  .ghost-btn {
+    border:1px solid var(--line); background:var(--paper); color:var(--muted);
+    padding:5px 11px; min-height:30px; border-radius:var(--radius-sm)
+  }
+  .ghost-btn:hover:enabled { background:var(--soft); color:var(--ink); border-color:var(--line-strong) }
+  .sm { padding:4px 10px; font-size:12px; line-height:16px; min-height:28px; border-radius:var(--radius-sm) }
+  .plain.sm,.link.sm,.plain.link.sm { padding:4px 10px; min-height:28px }
+  .history-row-btn {
+    display:flex; width:100%; justify-content:space-between; align-items:center; text-align:left;
+    padding:8px 11px; margin-top:6px; border:1px solid var(--line); border-radius:var(--radius-sm);
+    background:var(--paper); color:var(--ink); font-size:12px; font-weight:500; box-shadow:none
+  }
+  .history-row-btn:hover:enabled { background:var(--accent-bg); border-color:var(--accent-border); color:var(--accent) }
   input[type=checkbox].switch {
     appearance:none; -webkit-appearance:none; width:36px; height:20px; padding:0; flex:none;
     border-radius:999px; border:1px solid var(--line-strong); background:var(--soft);
@@ -81,7 +142,7 @@
   }
   .copy-ok { color:var(--ok)!important }
   .empty-state {
-    padding:20px 14px; border:1px dashed var(--line-strong); border-radius:var(--radius);
+    padding:16px 14px; border:1px solid var(--line); border-radius:var(--radius);
     text-align:center; color:var(--muted); font-size:13px; background:var(--surface)
   }
   .empty-state p { margin-bottom:10px }
@@ -109,19 +170,43 @@
   #dismissMsg { border:0; background:transparent; padding:2px 6px; font-size:12px; color:inherit; opacity:.75; flex:none }
   #dismissMsg:hover { opacity:1; background:transparent }
   @keyframes spin { to { transform:rotate(360deg) } }
-  @keyframes toastIn { from { opacity:0; transform:translate(-50%,6px) } to { opacity:1; transform:translate(-50%,0) } }
+  @keyframes toastIn { from { transform:translate(-50%,6px) } to { transform:translate(-50%,0) } }
 
   /* Dialog */
   dialog {
-    width:min(420px,calc(100vw - 28px)); padding:20px; border:1px solid var(--line-strong);
-    border-radius:10px; background:var(--paper); color:var(--ink); box-shadow:0 16px 40px rgb(0 0 0 / .24)
+    width:min(460px,calc(100vw - 28px)); padding:20px 24px; border:1px solid var(--line-strong);
+    border-radius:var(--radius-lg); background:var(--paper); color:var(--ink); box-shadow:var(--shadow-lg)
   }
-  dialog[open] { display:flex; flex-direction:column; gap:12px }
-  dialog h1 { font-size:16px; font-weight:640 }
-  dialog p { font-size:13px; color:var(--muted); line-height:1.55; white-space:pre-line; max-height:50vh; overflow:auto; overflow-wrap:anywhere }
+  dialog.dialog-wide { width:min(640px,calc(100vw - 32px)) }
+  dialog[open] { display:flex; flex-direction:column; gap:14px }
+  dialog h1 { font-size:16px; font-weight:600; letter-spacing:-.015em; line-height:1.35 }
+  .dialog-head {
+    position:relative; display:block;
+    padding-block-end:12px; padding-inline-end:44px;
+    border-bottom:1px solid var(--line)
+  }
+  .dialog-head h1 { margin:0; font-size:16px; font-weight:600; line-height:1.4; overflow-wrap:anywhere }
+  .dialog-close {
+    position:absolute; inset-block-start:-4px; inset-inline-end:-6px;
+    width:32px; height:32px; min-height:32px; padding:0;
+    display:inline-flex; align-items:center; justify-content:center;
+    border-radius:8px; border:1px solid transparent;
+    background:transparent; color:var(--muted); box-shadow:none; cursor:pointer;
+    transition:background .14s ease, color .14s ease, border-color .14s ease
+  }
+  .dialog-close:hover:enabled { background:var(--soft); color:var(--ink); border-color:var(--line) }
+  .dialog-close svg { width:16px; height:16px; stroke-width:2 }
+  dialog p { font-size:13px; color:var(--muted); line-height:1.58; white-space:pre-line; max-height:50vh; overflow:auto; overflow-wrap:anywhere }
   dialog form { display:flex; justify-content:flex-end; gap:8px; margin-top:4px; flex-wrap:wrap }
   dialog:modal { overscroll-behavior:contain }
-  dialog::backdrop { overflow:hidden; overscroll-behavior:contain; background:rgb(0 0 0 / .42) }
+  dialog::backdrop {
+    overflow:hidden; overscroll-behavior:contain;
+    background:rgb(15 23 42 / .42)
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    dialog[open] { transition:opacity .16s ease-out, transform .18s cubic-bezier(.2,.8,.2,1) }
+    @starting-style { dialog[open] { opacity:0; transform:translateY(6px) scale(.985) } }
+  }
 
   /* Pills & badges */
   .pill {
@@ -164,20 +249,27 @@
   [hidden] { display:none!important }
 
   /* Chooser */
-  #chooser { max-width:760px; margin:clamp(16px,4vw,44px) auto 0; background:var(--paper);
-    border:1px solid var(--line); border-radius:var(--radius); padding:clamp(14px,3vw,30px) }
+  #chooser {
+    max-width:760px; margin:clamp(18px,4vw,44px) auto 0; background:var(--paper);
+    border:1px solid var(--line); border-radius:var(--radius-lg);
+    padding:clamp(18px,3vw,30px)
+  }
   #chooser > p { margin:6px 0 12px }
   #breadcrumbs { display:flex; flex-wrap:wrap; align-items:center; gap:2px; margin:8px 0; font-size:12px; color:var(--muted) }
-  #breadcrumbs button { padding:2px 6px; font-size:12px; border:0; background:transparent; color:var(--accent) }
-  #breadcrumbs button[aria-current="location"] { color:var(--ink); font-weight:600; cursor:default }
-  #searchBox { border:1px solid var(--line); border-radius:var(--radius-sm); padding:0 10px; color:var(--muted); margin:12px 0 8px; background:var(--surface) }
-  #searchBox:focus-within { border-color:var(--accent); background:var(--paper) }
-  #search { flex:1; color:var(--ink); border:0; outline:0; padding:8px 0; background:transparent }
+  #breadcrumbs button { padding:3px 7px; font-size:12px; border:0; background:transparent; color:var(--accent); box-shadow:none; min-height:26px }
+  #breadcrumbs button:hover:enabled { background:var(--accent-bg) }
+  #breadcrumbs button[aria-current="location"] { color:var(--ink); font-weight:600; cursor:default; background:transparent }
+  #searchBox { border:1px solid var(--line-strong); border-radius:var(--radius-sm); padding:0 12px; color:var(--muted); margin:16px 0 8px; background:var(--surface); transition:border-color .14s, background .14s, box-shadow .14s }
+  #searchBox:focus-within { border-color:var(--accent); background:var(--paper); box-shadow:0 0 0 3px color-mix(in oklab,var(--accent) 14%,transparent) }
+  #search { flex:1; color:var(--ink); border:0; outline:0; padding:8px 0; background:transparent; box-shadow:none }
   #searchMeta { margin-bottom:4px }
-  #projects h2 { font-size:12px; color:var(--muted); font-weight:560; margin:14px 0 4px }
-  .directory { border-bottom:1px solid var(--line); display:flex; align-items:center; gap:4px }
-  .directory button:first-child { flex:1; text-align:left; padding:11px 6px; justify-content:start; gap:12px; border-radius:var(--radius-sm) }
-  .directory span { flex:1 }
+  #projects h2 { font-size:12px; color:var(--muted); font-weight:600; letter-spacing:.01em; margin:20px 0 6px }
+  .directory { border-bottom:1px solid var(--line); display:flex; align-items:center; gap:6px; padding-block:2px }
+  .directory:last-child { border-bottom:0 }
+  .directory button:first-child { flex:1; text-align:left; padding:12px 10px; justify-content:start; gap:10px; border:0; border-radius:var(--radius-sm); box-shadow:none; background:transparent; color:var(--ink) }
+  .directory button:first-child:hover:enabled { background:var(--soft); border-color:transparent }
+  .directory button:first-child:hover .folder,.dir-active .folder { color:var(--accent) }
+  .directory button:first-child > span { flex:1 }
   .directory strong,.directory small,.field small,.record small { display:block }
   .directory small { overflow-wrap:anywhere }
   .directory small,.record small { margin-top:2px; line-height:1.45 }
@@ -193,22 +285,23 @@
   #projectHead { margin-top:16px }
   #path { user-select:all; overflow-wrap:anywhere }
   .project-path { margin:2px 0 8px; gap:4px }
-  #copyPath { color:var(--muted); flex:none }
+  #copyPath { color:var(--muted); flex:none; width:28px; height:28px; min-height:28px; padding:0; border:1px solid transparent; border-radius:var(--radius-xs); background:transparent; box-shadow:none }
+  #copyPath:hover:enabled { background:var(--soft); color:var(--ink); border-color:var(--line) }
   #copyPath svg { width:14px; height:14px }
-  #brand { font-size:16px; font-weight:680; letter-spacing:-.03em }
-  #brand span { font-size:13px; font-weight:500; color:var(--muted); border-left:1px solid var(--line-strong); padding-left:11px; margin-left:3px }
-  #brand svg { width:29px; height:29px; padding:4px; background:var(--accent); color:var(--on-accent); stroke-width:2.4; border-radius:8px }
-  #hostName { display:flex; gap:7px; align-items:center }
-  #hostName:not(:empty)::before { content:""; width:7px; height:7px; border-radius:50%; background:var(--ok) }
-  #refresh { padding:7px; border:1px solid var(--line); background:var(--paper) }
-  .folder { background:var(--accent-bg); padding:8px; border-radius:8px }
-  .directory svg.folder { width:36px; height:36px }
-  .directory button:first-child { padding:13px 6px }
-  #projects h2 { margin-top:20px }
-  #searchBox { margin-top:18px }
-  .tablist-wrap { position:relative; margin-bottom:16px }
+  #brand { font-size:15px; font-weight:700; letter-spacing:-.025em; gap:9px }
+  #brand span { font-size:13px; font-weight:500; color:var(--muted); border-left:1px solid var(--line-strong); padding-left:11px; margin-left:1px }
+  #brand svg {
+    width:18px; height:18px; padding:0; border-radius:0;
+    background:transparent; color:var(--accent); stroke-width:2.2; box-shadow:none
+  }
+  #hostName { display:flex; gap:6px; align-items:center; font-size:12px; font-weight:500; color:var(--muted) }
+  #refresh { width:32px; height:32px; min-height:32px; padding:0; border:1px solid var(--line-strong); border-radius:var(--radius-sm); background:var(--paper); color:var(--muted) }
+  #refresh:hover:enabled { background:var(--soft); color:var(--ink) }
+  .folder { width:18px; height:18px; padding:0; background:transparent; border-radius:0; color:var(--muted) }
+  .directory svg.folder { width:18px; height:18px }
+  .tablist-wrap { position:relative; margin-bottom:18px }
   .tablist-wrap::before,.tablist-wrap::after {
-    content:""; position:absolute; top:0; bottom:1px; width:22px; pointer-events:none;
+    content:""; position:absolute; top:0; bottom:1px; width:24px; pointer-events:none;
     opacity:0; transition:opacity .15s; z-index:1
   }
   .tablist-wrap::before { left:0; background:linear-gradient(to right,var(--surface),transparent) }
@@ -216,19 +309,21 @@
   .tablist-wrap.can-scroll-left::before { opacity:1 }
   .tablist-wrap.can-scroll-right::after { opacity:1 }
   nav[role=tablist] {
-    display:flex; gap:clamp(10px,2.6vw,22px); border-bottom:1px solid var(--line);
-    padding:2px 2px 0; flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none; -webkit-overflow-scrolling:touch
+    display:flex; gap:6px; border-bottom:1px solid var(--line);
+    padding:2px 0 0; flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none; -webkit-overflow-scrolling:touch;
+    scroll-snap-type:inline proximity
   }
   nav[role=tablist]::-webkit-scrollbar { display:none }
   nav[role=tablist] button {
-    position:relative; flex:none; padding:8px 6px 10px; border:0; background:transparent;
-    border-radius:var(--radius-sm) var(--radius-sm) 0 0; white-space:nowrap; color:var(--muted); gap:6px; font-weight:500
+    position:relative; flex:none; padding:9px 14px 11px; border:0; background:transparent; box-shadow:none;
+    border-radius:var(--radius-sm) var(--radius-sm) 0 0; white-space:nowrap; color:var(--muted); gap:6px; font-weight:500;
+    scroll-snap-align:start; min-height:38px
   }
   nav[role=tablist] button:focus-visible { outline-offset:-2px }
-  nav[role=tablist] button:hover { background:transparent; color:var(--ink) }
-  nav[role=tablist] button[aria-selected=true] { color:var(--accent) }
+  nav[role=tablist] button:hover:enabled { background:var(--soft); color:var(--ink) }
+  nav[role=tablist] button[aria-selected=true] { color:var(--accent); background:transparent }
   nav[role=tablist] button[aria-selected=true]::after {
-    content:""; position:absolute; inset:auto 0 0; border-block-end:2.5px solid var(--accent)
+    content:""; position:absolute; inset:auto 6px 0; border-block-end:2.5px solid var(--accent); border-radius:2px 2px 0 0
   }
 
   /* Cards & blocks */
@@ -237,43 +332,55 @@
     padding:16px; border:1px solid var(--line); border-radius:var(--radius); background:var(--paper)
   }
   .card-soft { background:var(--surface) }
+  #runCard { transition:border-color .18s ease }
   #result { font-weight:650; font-size:21px; line-height:1.3 }
   .result-line { margin:9px 0 7px }
-  #resultIcon { color:var(--accent); background:var(--accent-bg); padding:6px; border-radius:10px }
-  #resultIcon svg { width:22px; height:22px; stroke-width:2 }
-  #resultIcon.ok { color:var(--ok); background:var(--ok-bg) }
-  #resultIcon.danger { color:var(--danger); background:var(--danger-bg) }
-  #resultIcon.warn { color:var(--warn); background:var(--warn-bg) }
-  #runActions { margin-top:17px }
+  #resultIcon { color:var(--accent); background:transparent; padding:0; border-radius:0 }
+  #resultIcon svg { width:20px; height:20px; stroke-width:2 }
+  #resultIcon.ok { color:var(--ok) }
+  #resultIcon.danger { color:var(--danger) }
+  #resultIcon.warn { color:var(--warn) }
+  #runActions { margin-top:16px; gap:8px }
   #runActions button { min-height:36px; padding-inline:14px }
-  #runOptions { margin-top:10px }
-  #runOptions button { padding-inline:0 }
-  #explainModes { color:var(--muted) }
-  #modeHelp { border-top:1px solid var(--line); padding-top:6px }
-  #modeHelp p { margin-top:5px }
-  #activity { margin-top:14px }
-  #metrics { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); margin:14px 0 }
-  #metrics button { display:grid; gap:4px; justify-content:start; padding:3px 10px;
-    border:0; border-left:1px solid var(--line); border-radius:0; text-align:left }
-  #metrics button:first-child { border:0; padding-left:0 }
-  #metrics strong { font-size:21px; font-weight:640; line-height:1.2; font-variant-numeric:tabular-nums }
-  #metrics small { display:flex; align-items:center; gap:6px }
-  #timeline { display:flex; align-items:end; overflow:hidden; gap:2px; margin:2px 0 8px;
-    border-block-end:1px solid var(--line); background:repeating-linear-gradient(0deg,transparent,transparent 19px,var(--line) 20px) }
-  #timeline button { padding:0; flex:1 1 0; min-width:0; max-width:100%; height:60px; border-radius:3px; border:0; align-items:end; background:transparent; color:var(--muted) }
-  #timeline button::after { content:""; width:min(68%,38px); height:var(--bar); background:currentColor; border-radius:4px 4px 0 0 }
+  #runActions #explainModes { min-height:30px; padding:4px 8px; margin-left:auto; color:var(--muted) }
+  #modeHelp { border-top:1px solid var(--line); padding-top:8px; margin-top:10px }
+  #modeHelp p { margin-top:4px }
+  #activity { margin-top:16px }
+  #metrics { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; margin:10px 0 }
+  #metrics button {
+    display:grid; gap:3px; justify-content:start; padding:9px 11px;
+    border:1px solid var(--line); border-radius:var(--radius-sm); background:var(--surface);
+    text-align:left; box-shadow:none
+  }
+  #metrics button:hover:enabled { background:var(--soft); border-color:var(--line-strong); box-shadow:none }
+  #metrics strong { font-size:18px; font-weight:600; line-height:1.2; font-variant-numeric:tabular-nums; letter-spacing:-.02em }
+  #metrics small { display:flex; align-items:center; gap:6px; font-size:12px; color:var(--muted) }
+  #timeline {
+    display:flex; align-items:end; overflow:hidden; gap:3px; margin:4px 0 10px; padding:4px 2px 0;
+    border-block-end:1px solid var(--line)
+  }
+  #timeline button { padding:0; flex:1 1 0; min-width:0; max-width:100%; height:62px; border-radius:4px 4px 0 0; border:0; align-items:end; background:transparent; color:var(--muted); box-shadow:none }
+  #timeline button::after { content:""; width:min(72%,38px); height:var(--bar); background:currentColor; border-radius:4px 4px 0 0; transition:filter .12s, transform .12s }
   #timeline button:is(:hover,:focus-visible) { background:var(--soft); outline-offset:-2px }
-  #timeline button:hover::after { filter:brightness(1.15) }
+  #timeline button:hover::after { filter:brightness(1.12); transform:scaleY(1.03); transform-origin:bottom }
   #timelineHint { font-variant-numeric:tabular-nums }
   #timeline .ok { color:var(--ok) }
   #timeline .danger { color:var(--danger) }
   #timeline .warn { color:var(--warn) }
-  .tools-card { padding-block:5px!important }
-  .tools-card details:first-child { border-top:0 }
-  .tools-card summary { padding:14px 0 }
+  .tools-card { padding-block:2px!important }
+  .tools-card > details { border-top:1px solid var(--line); padding:0 }
+  .tools-card > details:first-child { border-top:0 }
+  .tools-card > details > summary { padding:14px 2px; font-weight:600; font-size:14px }
+  .tools-card > details > summary:hover { background:transparent; color:var(--accent) }
+  .tools-card > details[open] { padding-bottom:14px }
+  .tools-card > details.fold-main { border:0; border-top:1px solid var(--line); border-radius:0; padding:0; margin:0; box-shadow:none; background:transparent }
+  .tools-card > details.fold-main:first-child { border-top:0 }
+  .tools-card > details.fold-main[open] { padding-bottom:14px }
+  .tools-card > details.fold-main[open] > summary { border-bottom:0; margin-bottom:4px }
   #recentRuns button:last-child { border:0 }
   #recent { padding-bottom:8px }
-  .card,article,#chooser { box-shadow:0 2px 4px rgb(15 31 65 / .025) }
+  #summary .meta-grid-2 { gap:6px 14px; margin:8px 0 4px }
+  #summary .meta-cell { padding:4px 0; border:0; border-radius:0; background:transparent }
   #pending:not(:empty),#limits:not(:empty),#hostInfo:not(:empty),#hint,#preview:not(:empty) { margin-top:8px }
   .field,.record { padding:10px 0; border-bottom:1px solid var(--line) }
   .record {
@@ -288,16 +395,66 @@
   .field select,.field input:not([type=checkbox]) { width:46%; min-width:150px }
   .field>span { flex:1 1 140px }
   .field-head { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-weight:540 }
-  .source-tag { font-size:11px; color:var(--faint); font-weight:400 }
+  .source-tag {
+    font-size:11px; color:var(--muted); font-weight:500;
+    background:var(--soft); border:1px solid var(--line);
+    padding:1px 7px; border-radius:999px
+  }
+  .meta-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(136px,1fr)); gap:8px; margin:12px 0 }
+  .meta-grid-2 { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin:10px 0 }
+  .meta-cell {
+    padding:9px 11px; border:1px solid var(--line); border-radius:var(--radius-sm);
+    background:var(--surface); display:flex; flex-direction:column; gap:2px; min-width:0
+  }
+  .meta-cell small { font-size:11px; color:var(--faint); font-weight:500 }
+  .meta-cell strong { font-size:13px; color:var(--ink); font-weight:600; font-variant-numeric:tabular-nums; overflow-wrap:anywhere }
+  .detail-header {
+    display:flex; flex-wrap:wrap; align-items:flex-start; justify-content:space-between; gap:10px;
+    padding-bottom:12px; margin-bottom:12px; border-bottom:1px solid var(--line)
+  }
+  .detail-header-left { display:flex; flex-direction:column; gap:4px; min-width:0; flex:1 1 200px }
+  .detail-title-row { display:flex; align-items:center; flex-wrap:wrap; gap:8px }
+  .detail-title-row .detail-title { font-size:15px; font-weight:600; letter-spacing:-.01em }
+  .detail-toolbar { display:flex; align-items:center; flex-wrap:wrap; gap:4px }
+  .detail-callout {
+    padding:10px 12px; border-radius:var(--radius-sm); margin:10px 0;
+    background:var(--warn-bg); border:1px solid color-mix(in oklab,var(--warn) 26%,var(--line));
+    font-size:12.5px; line-height:1.55; color:var(--ink); display:flex; flex-direction:column; align-items:flex-start; gap:6px
+  }
+  .detail-callout.is-ok {
+    background:var(--ok-bg); border-color:color-mix(in oklab,var(--ok) 24%,var(--line))
+  }
+  .detail-callout p { margin:0; overflow-wrap:anywhere }
+  .scroll-list {
+    max-height:260px; overflow:auto; border-top:1px solid var(--line);
+    margin-top:8px; padding-top:4px; overscroll-behavior:contain
+  }
+  .fail-toolbar {
+    display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px;
+    margin-top:8px
+  }
+  .fail-search {
+    flex:1 1 180px; min-height:30px!important; padding:4px 10px!important;
+    font-size:12px!important; background:var(--paper)!important
+  }
+  .fail-row {
+    display:flex; align-items:flex-start; justify-content:space-between; gap:10px;
+    padding:6px 4px; border-bottom:1px solid var(--line); font-size:12.5px; line-height:1.45
+  }
+  .fail-row:last-child { border-bottom:0 }
+  .fail-idx {
+    font-size:11px; color:var(--faint); font-variant-numeric:tabular-nums;
+    min-width:28px; flex:none; padding-top:1px
+  }
+  .fail-name { flex:1; min-width:0; overflow-wrap:anywhere; color:var(--ink) }
+  .fail-name.is-danger { color:var(--danger) }
   .section-card {
     background:var(--paper); border:1px solid var(--line); border-radius:var(--radius);
-    padding:clamp(14px,2.2vw,22px); box-shadow:0 1px 3px rgb(15 31 65 / .03)
+    padding:clamp(14px,2.2vw,22px)
   }
-  details.section-card { padding:0 clamp(14px,2.2vw,22px); border-top:1px solid var(--line) }
-  details.section-card > summary { padding:15px 0; font-size:15px; font-weight:620 }
-  details.section-card > summary:hover { background:transparent; color:var(--accent) }
-  details.section-card[open] { padding-bottom:16px }
   .section-sub { font-size:12px; color:var(--muted); margin:-2px 0 10px }
+  .section-sub-row { display:flex; align-items:baseline; justify-content:space-between; gap:8px; flex-wrap:wrap; margin:-2px 0 10px }
+  .section-sub-row .section-sub { margin:0 }
   .sub-heading {
     font-size:12px; font-weight:600; color:var(--muted);
     margin:16px 0 4px; padding-top:12px; border-top:1px solid var(--line)
@@ -321,36 +478,43 @@
   .skill-title { display:flex; align-items:center; flex-wrap:wrap; gap:6px; font-size:13px }
   .skill-meta { font-size:12px; color:var(--muted); margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
   .form-2col { display:grid; grid-template-columns:1fr; gap:10px }
-  .blindspot-callout { margin-top:14px; border-left:3px solid var(--warn) }
+  .blindspot-callout { margin-top:14px; border-color:color-mix(in oklab,var(--warn) 32%,var(--line)); background:var(--warn-bg) }
   @media(min-width:600px) { .form-2col { grid-template-columns:1fr 1fr } }
   .durations,.chip-row { display:flex; flex-wrap:wrap; gap:6px; padding:6px 0 }
+  .durations button,.chip-row button { border-radius:999px; padding:4px 12px; min-height:30px; box-shadow:none; background:var(--surface); border-color:var(--line) }
+  .durations button:hover:enabled,.chip-row button:hover:enabled { background:var(--soft); border-color:var(--line-strong) }
   .durations button[aria-pressed=true],.chip-row button[aria-pressed=true] {
-    color:var(--accent); border-color:var(--accent); background:var(--accent-bg)
+    color:var(--accent); border-color:var(--accent-border); background:var(--accent-bg); font-weight:600
   }
   .actions { margin:14px 0; gap:8px }
   article .actions { margin-bottom:0; justify-content:start }
-  .stat { padding:7px 0; border-bottom:1px solid var(--line); font-size:13px; gap:10px }
+  .stat { padding:8px 0; border-bottom:1px solid var(--line); font-size:13px; gap:10px }
   .stat>span:first-child { color:var(--muted) }
   .stat>span:last-child { text-align:right; font-variant-numeric:tabular-nums; overflow-wrap:anywhere }
   .file-link {
-    border:0; background:transparent; padding:2px 0; color:var(--accent); text-align:left;
-    justify-content:flex-start; font-size:12px; font-family:ui-monospace,SFMono-Regular,Consolas,monospace;
+    border:1px solid transparent; background:var(--surface); padding:3px 8px; border-radius:var(--radius-xs);
+    color:var(--accent); text-align:left; justify-content:flex-start; font-size:12px; min-height:24px;
+    font-family:ui-monospace,SFMono-Regular,Consolas,monospace; box-shadow:none;
     word-break:break-all; overflow-wrap:anywhere; line-height:1.4
   }
-  .file-link:hover { background:transparent; text-decoration:underline }
-  .list-item { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 0; border-bottom:1px solid var(--line) }
+  .file-link:hover:enabled { background:var(--accent-bg); border-color:var(--accent-border); text-decoration:none }
+  .list-item { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:7px 0; border-bottom:1px solid var(--line) }
   .list-item:last-child { border-bottom:0 }
 
   /* Capability stepper */
-  .level-bar { display:grid; grid-template-columns:repeat(6,1fr); gap:4px; margin:10px 0 4px }
-  .level-step {
-    padding:4px 2px; border-radius:4px; text-align:center; font-size:11px; font-weight:560;
-    border:1px solid var(--line); background:var(--surface); color:var(--faint)
+  .level-bar {
+    display:grid; grid-template-columns:repeat(6,1fr); gap:4px; margin:12px 0 6px;
+    padding:4px; border-radius:10px; background:var(--surface); border:1px solid var(--line)
   }
-  .level-step.active { background:var(--accent-bg); color:var(--accent); border-color:color-mix(in srgb,var(--accent) 40%,var(--line)) }
-  .level-step.current { background:var(--accent); color:var(--on-accent); border-color:transparent }
-  .level-step.current:hover:enabled { background:var(--accent); filter:brightness(.93) }
-  #levelHelp:not([hidden]) { background:var(--accent-bg); padding:8px; border-radius:var(--radius-sm); margin:8px 0 }
+  .level-step {
+    padding:5px 2px; min-height:30px; border-radius:7px; text-align:center; font-size:12px; font-weight:600;
+    border:1px solid transparent; background:transparent; color:var(--faint); box-shadow:none
+  }
+  .level-step:hover:enabled { background:var(--soft); color:var(--ink) }
+  .level-step.active { background:var(--accent-bg); color:var(--accent); border-color:var(--accent-border) }
+  .level-step.current { background:var(--accent); color:var(--on-accent); border-color:transparent; box-shadow:var(--shadow-xs) }
+  .level-step.current:hover:enabled { background:var(--accent-hover); filter:none }
+  #levelHelp:not([hidden]) { background:var(--accent-bg); border:1px solid var(--accent-border); padding:9px 12px; border-radius:var(--radius-sm); margin:8px 0 }
   .level-step.target { border-style:dashed; border-color:var(--accent); color:var(--accent) }
 
   /* KPI grid */
@@ -362,62 +526,83 @@
   .kpi strong { font-size:16px; font-weight:640; font-variant-numeric:tabular-nums }
 
   /* Details / accordions */
-  details.fold-main, details.section-card { background:var(--paper); border:1px solid var(--line); border-radius:var(--radius); padding:0 14px; margin-bottom:10px }
-  details.fold-main { margin-bottom:12px }
-  details.boxed { border:1px solid var(--line); border-radius:var(--radius); padding:0 14px; margin-bottom:12px }
+  details.fold-main, details.section-card { background:var(--paper); border:1px solid var(--line); border-radius:var(--radius); padding:0 16px; margin-bottom:12px }
+  details.section-card { padding:0 clamp(14px,2.2vw,22px) }
+  details.boxed { border:1px solid var(--line); border-radius:var(--radius); padding:0 14px; margin-bottom:12px; background:var(--paper) }
   details.boxed[open] { padding-bottom:14px }
-  details summary { list-style:none; display:flex; align-items:center; justify-content:space-between; gap:8px; cursor:pointer }
+  details summary { list-style:none; display:flex; align-items:center; justify-content:space-between; gap:8px; cursor:pointer; border-radius:var(--radius-xs) }
   details summary::-webkit-details-marker { display:none }
-  details summary::after { content:"▸"; color:var(--faint); font-size:12px; transition:transform .12s; flex:none; margin-left:auto }
-  details[open] > summary::after { transform:rotate(90deg); color:var(--accent) }
-  details.fold-main > summary { padding:13px 2px; font-size:14px; font-weight:620 }
-  details.fold-main[open] > summary { border-bottom:1px solid var(--line); margin-bottom:10px }
-  details.section-card > summary { padding:15px 0; font-size:14px; font-weight:620 }
+  details summary::after {
+    content:""; width:14px; height:14px; flex:none; margin-left:auto; background-color:var(--faint);
+    -webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat center / contain;
+    mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat center / contain;
+    transform:rotate(-90deg); transition:transform .16s ease, background-color .14s ease
+  }
+  details[open] > summary::after { transform:rotate(0deg); background-color:var(--accent) }
+  details.fold-main > summary { padding:14px 2px; font-size:14px; font-weight:600 }
+  details.fold-main > summary:hover { background:transparent; color:var(--accent) }
+  details.fold-main[open] > summary { border-bottom:1px solid var(--line); margin-bottom:12px }
+  details.section-card > summary { padding:15px 0; font-size:14px; font-weight:600 }
+  details.section-card > summary:hover { background:transparent; color:var(--accent) }
   details.section-card[open] { padding-bottom:16px }
-  details.fold-sub { border:1px solid var(--line); border-radius:8px; padding:8px 10px; margin:8px 0; background:transparent }
-  details.fold-sub > summary { font-size:13px; font-weight:550; padding:0 }
-  details.fold-sub[open] > summary { margin-bottom:8px }
+  details.fold-sub { border:1px solid var(--line); border-radius:10px; padding:10px 12px; margin:8px 0; background:var(--surface) }
+  details.fold-sub > summary { font-size:13px; font-weight:550; padding:2px 0; color:var(--ink) }
+  details.fold-sub > summary:hover { background:transparent; color:var(--accent) }
+  details.fold-sub[open] > summary { margin-bottom:8px; padding-bottom:6px; border-bottom:1px solid var(--line) }
   details.fold-sub > summary ~ * { margin-left:0 }
   .fold-sub-body { border-top:1px solid var(--line); padding-top:8px; margin-top:8px }
   details.fold-sub > summary ~ * { margin-top:6px }
+  #range.fold-sub { display:block }
+  #range label { display:flex; flex-direction:column; gap:4px; margin:6px 0 }
+  #range input { max-width:340px }
   .record-detail-inline {
-    margin:0 0 12px; padding:10px 12px 12px; background:var(--soft);
-    border-left:3px solid var(--accent); border-bottom:1px solid var(--line); border-radius:0 0 10px 10px;
+    margin:0; padding:12px 14px 16px; background:var(--surface);
+    border-bottom:1px solid var(--line); border-left:0; border-radius:0
+  }
+  .record-detail-inline > #detail {
+    background:var(--paper); border:1px solid var(--line-strong);
+    border-radius:var(--radius); padding:16px 18px; box-shadow:var(--shadow-sm)
   }
   .record-detail-head { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:8px }
-  .record-detail-head strong { font-size:13px; font-weight:620; color:var(--muted) }
+  .record-detail-head strong { font-size:13px; font-weight:600; color:var(--muted) }
   @keyframes recordFlash { 0%,100% { box-shadow:inset 3px 0 0 var(--accent) } 50% { box-shadow:inset 3px 0 0 var(--accent), 0 0 0 3px var(--accent-bg) } }
   .record.flash-highlight { animation:recordFlash .7s ease-in-out 2; background:var(--accent-bg) }
   .pager-bar { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:10px 4px 2px; flex-wrap:wrap }
   .pager-bar small { color:var(--muted); font-variant-numeric:tabular-nums }
-  .upd-steps { display:flex; align-items:center; gap:6px; margin-bottom:14px; padding:8px 10px; border-radius:8px; background:var(--soft); font-size:12px }
-  .upd-steps span { padding:3px 8px; border-radius:6px; color:var(--muted) }
-  .upd-steps span.on { background:var(--accent-bg); color:var(--accent); font-weight:600 }
-  .upd-cards { display:flex; flex-direction:column; gap:8px }
-  .upd-card { text-align:left; padding:12px; border:1px solid var(--line); border-radius:10px; background:var(--paper); cursor:pointer; width:100%; display:flex; flex-direction:column; gap:4px }
-  .upd-card:hover { border-color:var(--accent); background:var(--accent-bg) }
-  .upd-card strong { font-size:14px }
-  .task-banner { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:9px 12px; margin-top:10px; border:1px solid var(--line); border-left:3px solid var(--accent); border-radius:var(--radius-sm); background:var(--soft); font-size:13px }
+  .upd-steps { display:flex; align-items:center; gap:6px; margin-bottom:14px; padding:6px 8px; border-radius:10px; background:var(--surface); border:1px solid var(--line); font-size:12px }
+  .upd-steps span { flex:1; text-align:center; padding:5px 8px; border-radius:7px; color:var(--muted); font-weight:500 }
+  .upd-steps span.on { background:var(--paper); color:var(--accent); font-weight:600; box-shadow:var(--shadow-xs); border:1px solid var(--accent-border) }
+  .upd-cards { display:flex; flex-direction:column; gap:10px }
+  .upd-card {
+    text-align:left; padding:14px 16px; border:1px solid var(--line-strong); border-radius:var(--radius);
+    background:var(--paper); cursor:pointer; width:100%; display:flex; flex-direction:column; align-items:flex-start; gap:4px
+  }
+  .upd-card:hover:enabled { border-color:var(--accent); background:var(--accent-bg) }
+  .upd-card strong { font-size:14px; font-weight:600 }
+  .task-banner { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px 14px; margin-top:10px; border:1px solid var(--accent-border); border-radius:var(--radius-sm); background:var(--accent-bg); font-size:13px }
 
   /* Global settings & highlight guide */
   #globalSettings {
     max-width:860px; margin:16px auto 32px; background:var(--surface);
-    border:1px solid var(--line); border-radius:var(--radius); padding:clamp(14px,3vw,26px)
+    border:1px solid var(--line); border-radius:var(--radius-lg); padding:clamp(16px,3vw,26px)
   }
   #globalSettings > .global-body { display:flex; flex-direction:column; gap:12px; margin-top:14px }
   .settings-jump {
-    font-size:12px; color:var(--accent); background:transparent; border:0; padding:2px 0; text-decoration:none; flex:none
+    display:inline-flex; align-items:center; gap:4px; font-size:12px; font-weight:500;
+    color:var(--muted); background:transparent;
+    border:1px solid transparent;
+    padding:2px 6px; min-height:24px; border-radius:var(--radius-xs);
+    text-decoration:none; flex:none; box-shadow:none
   }
-  .settings-jump:hover { text-decoration:underline; background:transparent }
-  @keyframes guidePulse {
-    0% { box-shadow:0 0 0 0 color-mix(in srgb,var(--accent) 55%,transparent) }
-    50% { box-shadow:0 0 0 7px color-mix(in srgb,var(--accent) 0%,transparent) }
-    100% { box-shadow:0 0 0 0 transparent }
+  .settings-jump:hover:enabled {
+    background:var(--soft);
+    border-color:transparent;
+    color:var(--accent); text-decoration:none
   }
   .guide-highlight {
-    animation:guidePulse 1.4s ease-out 2; outline:2px solid var(--accent) !important; outline-offset:3px; scroll-margin-top:24px
+    outline:2px solid var(--accent) !important; outline-offset:2px; background:var(--accent-bg); scroll-margin-top:24px
   }
-  .unlock-list { display:flex; flex-direction:column; gap:6px; margin:10px 0; padding:10px 12px; background:var(--surface); border-radius:var(--radius-sm); border:1px solid var(--line) }
+  .unlock-list { display:flex; flex-direction:column; gap:6px; margin:10px 0 6px; padding:10px 0 0; background:transparent; border-radius:0; border-top:1px solid var(--line) }
   .unlock-item { display:flex; align-items:flex-start; justify-content:space-between; gap:10px; font-size:12px; line-height:1.45 }
   .unlock-item .u-label { display:flex; gap:6px; align-items:baseline; flex:1; min-width:0 }
   .u-ok { color:var(--ok); font-weight:700; flex:none }
@@ -445,8 +630,8 @@
   .model-assist p { margin:6px 0 }
   #detail { scroll-margin-top:48px }
   .detail-empty {
-    padding:28px 16px; border:1px dashed var(--line-strong); border-radius:var(--radius);
-    text-align:center; color:var(--muted); font-size:13px
+    padding:16px 14px; border:1px solid var(--line); border-radius:var(--radius);
+    text-align:center; color:var(--muted); font-size:13px; background:var(--surface)
   }
   .review-box { display:flex; flex-direction:column; gap:8px; padding-top:6px }
   .review-box select,.review-box input { width:100% }
@@ -477,67 +662,122 @@
   .progress-track { height:6px; border-radius:999px; background:var(--soft); overflow:hidden; margin:8px 0 4px }
   .progress-fill { height:100%; background:var(--ok); border-radius:999px; transition:width .2s ease }
   .run-progress {
-    margin:10px 0 6px; padding:10px 12px; border-radius:var(--radius-sm);
-    background:var(--accent-bg); border:1px solid color-mix(in srgb,var(--accent) 28%,var(--line));
-    display:flex; flex-direction:column; gap:7px
+    margin:12px 0 8px; padding:12px 14px; border-radius:var(--radius);
+    background:var(--soft); border:1px solid var(--line-strong);
+    display:flex; flex-direction:column; gap:8px
   }
-  .run-progress-head { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; font-size:12px }
-  .run-progress-label { display:inline-flex; align-items:center; gap:7px; font-weight:560; color:var(--ink) }
-  .run-progress-dot {
-    width:7px; height:7px; flex:none; border-radius:50%; background:var(--accent);
-    animation:pulseDot 1.2s ease-in-out infinite
+  .run-progress-head {
+    display:flex; align-items:center; justify-content:space-between;
+    gap:10px; flex-wrap:wrap; min-height:26px
   }
-  .run-progress-meta { color:var(--muted); font-variant-numeric:tabular-nums; white-space:nowrap }
-  @keyframes pulseDot { 0%,100% { opacity:1; transform:scale(1) } 50% { opacity:.35; transform:scale(.78) } }
-  @media (prefers-reduced-motion: reduce) { .run-progress-dot { animation:none } }
-  progress.run-bar {
-    appearance:none; border:0 solid; overflow:clip; display:block; width:100%; height:6px;
-    container-type:inline-size;
-    --progress-bar-radius:1e5px;
-    --progress-bar-indeterminate-size:32%;
-    --progress-bar-indeterminate-animation-duration:1.4s;
-    border-radius:var(--progress-bar-radius);
-    background:color-mix(in srgb,var(--accent) 18%,var(--soft));
-    box-shadow:inset 0 1px 2px rgb(0 0 0 / .08)
+  .run-progress-label {
+    display:inline-flex; align-items:center; gap:8px;
+    font-size:13px; font-weight:600; color:var(--ink); min-width:0
+  }
+  .run-spinner {
+    width:14px; height:14px; flex:none; color:var(--accent);
+    animation:spin .85s linear infinite
+  }
+  .run-progress-pct {
+    font-size:11px; font-weight:600; font-variant-numeric:tabular-nums;
+    padding:1px 6px; border-radius:999px; line-height:1.45;
+    background:var(--paper); border:1px solid var(--line); color:var(--ink)
+  }
+  .run-progress-right {
+    display:inline-flex; align-items:center; gap:8px; flex:none; margin-left:auto
+  }
+  .run-progress-meta {
+    font-size:12px; color:var(--muted); font-variant-numeric:tabular-nums; white-space:nowrap
+  }
+  .run-stop-btn {
+    display:inline-flex; align-items:center; gap:5px;
+    height:26px; min-height:26px; padding:0 9px;
+    font-size:12px; font-weight:500; border-radius:6px;
+    border:1px solid var(--line-strong); background:var(--paper);
+    color:var(--ink); box-shadow:none; cursor:pointer;
+    transition:background .14s ease, border-color .14s ease, color .14s ease
+  }
+  .run-stop-btn svg { width:10px; height:10px; fill:var(--danger); stroke:none; flex:none }
+  .run-stop-btn:hover:enabled {
+    background:var(--danger-bg);
+    border-color:color-mix(in oklab,var(--danger) 45%,var(--line));
+    color:var(--danger)
+  }
+  .primer-progress {
+    position:relative; display:flex; align-items:stretch; gap:2px;
+    width:100%; height:8px; border-radius:999px; overflow:hidden;
+    background:color-mix(in oklab,var(--ink) 9%,transparent);
+    box-shadow:inset 0 1px 1px rgb(0 0 0 / .06)
+  }
+  .primer-seg {
+    height:100%; width:0%; position:relative; overflow:hidden;
+    transition:width .28s cubic-bezier(.22,1,.36,1)
+  }
+  .primer-seg[data-zero="1"] { display:none }
+  .primer-seg-pass { background:var(--ok) }
+  .primer-seg-fail { background:var(--danger) }
+  .primer-progress.is-indeterminate .primer-seg { display:none }
+  .primer-indet {
+    display:none; position:absolute; top:0; bottom:0; left:0;
+    border-radius:999px; background:var(--accent); will-change:left,right
+  }
+  .primer-progress.is-indeterminate .primer-indet { display:block }
+  .primer-indet-1 { animation:m3Indet1 2.1s cubic-bezier(.65,.815,.735,.395) infinite }
+  .primer-indet-2 { animation:m3Indet2 2.1s cubic-bezier(.165,.84,.44,1) 1.15s infinite }
+  @keyframes m3Indet1 {
+    0% { left:-35%; right:100% }
+    60% { left:100%; right:-90% }
+    100% { left:100%; right:-90% }
+  }
+  @keyframes m3Indet2 {
+    0% { left:-200%; right:100% }
+    60% { left:107%; right:-8% }
+    100% { left:107%; right:-8% }
   }
   @media (prefers-reduced-motion: reduce) {
-    progress.run-bar { --progress-bar-indeterminate-animation-duration:10s }
+    .run-spinner { animation:none }
+    .primer-indet-1 { animation:none; left:0; right:70%; opacity:.72 }
+    .primer-indet-2 { animation:none; display:none }
   }
-  progress.run-bar:dir(rtl) {
-    --progress-bar-indeterminate-animation:progress-bar-indeterminate var(--progress-bar-indeterminate-animation-duration) infinite linear reverse
+  .run-progress-foot {
+    display:flex; align-items:center; justify-content:space-between;
+    gap:10px; flex-wrap:wrap; font-size:12px; color:var(--muted);
+    font-variant-numeric:tabular-nums
   }
-  progress.run-bar:indeterminate {
-    --progress-bar-animation:var(
-      --progress-bar-indeterminate-animation,
-      progress-bar-indeterminate var(--progress-bar-indeterminate-animation-duration) infinite linear
-    )
+  .run-progress-stats { display:inline-flex; align-items:center; gap:10px; flex-wrap:wrap }
+  .stat-dot {
+    width:6px; height:6px; border-radius:50%; display:inline-block;
+    margin-right:4px; vertical-align:1px
   }
-  progress.run-bar::-webkit-progress-bar { background:transparent }
-  progress.run-bar::-webkit-progress-value {
-    background:var(--accent); border-radius:var(--progress-bar-radius);
-    transition:inline-size .3s;
-    animation:var(--progress-bar-animation, revert-rule)
-  }
-  progress.run-bar::-moz-progress-bar {
-    background:var(--accent); border-radius:var(--progress-bar-radius);
-    transition:inline-size .3s;
-    animation:var(--progress-bar-animation, revert-rule)
-  }
-  @keyframes progress-bar-indeterminate {
-    from, to { inline-size:var(--progress-bar-indeterminate-size); margin-right:auto }
-    from { translate:-100% }
-    to { translate:100cqi }
+  .stat-ok { color:var(--ok); font-weight:500 }
+  .stat-ok .stat-dot { background:var(--ok) }
+  .stat-fail { color:var(--danger); font-weight:500 }
+  .stat-fail .stat-dot { background:var(--danger) }
+  .run-progress-file {
+    font-family:var(--mono); font-size:11px; color:var(--muted);
+    overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:48%
   }
   .check-item { padding:10px 0; border-bottom:1px solid var(--line); display:flex; flex-direction:column; gap:4px }
   .check-item:last-child { border-bottom:0 }
   .check-head { display:flex; align-items:flex-start; justify-content:space-between; gap:8px }
   .check-head strong { font-size:13px; font-weight:560 }
-  .failure-box {
-    margin:12px 0; padding:10px 12px; border-radius:var(--radius-sm);
-    background:var(--danger-bg); border:1px solid color-mix(in srgb,var(--danger) 30%,var(--line))
+  details.failure-box {
+    margin:12px 0; padding:0 14px; border-radius:var(--radius);
+    background:var(--danger-bg); border:1px solid color-mix(in oklab,var(--danger) 28%,var(--line))
   }
-  .failure-box h3 { margin:0 0 6px; color:var(--danger); font-size:13px }
-  .failure-box .stat { border-color:color-mix(in srgb,var(--danger) 18%,var(--line)) }
+  details.failure-box > summary {
+    padding:12px 0; color:var(--danger); font-size:13px; font-weight:600
+  }
+  details.failure-box > summary:hover { background:transparent }
+  details.failure-box > summary .pill { margin-left:4px }
+  details.failure-box[open] { padding-bottom:12px }
+  details.failure-box[open] > summary { border-bottom:1px solid color-mix(in oklab,var(--danger) 18%,var(--line)); margin-bottom:10px }
+  details.fold-sub.failure-group {
+    background:var(--paper); border-color:color-mix(in oklab,var(--danger) 20%,var(--line)); margin:8px 0; padding:8px 12px
+  }
+  details.fold-sub.failure-group > summary { font-size:12.5px; font-weight:600; color:var(--ink) }
+  details.fold-sub.failure-group > summary .fail-group-head { display:inline-flex; align-items:center; gap:6px }
+  .failure-box .stat { border-color:color-mix(in oklab,var(--danger) 16%,var(--line)) }
   .failure-box .stat:last-child { border-bottom:0 }
   #settings,#task,#assetsTab { display:flex; flex-direction:column; gap:16px; background:transparent; border:0; padding:0 }
   #history { background:var(--paper); padding:clamp(12px,2vw,22px); border:1px solid var(--line); border-radius:var(--radius) }
@@ -562,7 +802,6 @@
   #settings .row { gap:8px }
   #settingsHeader { margin-bottom:6px }
   #settingsHeader h2 { margin:0 }
-  #history { background:var(--paper); padding:clamp(12px,2vw,22px); border:1px solid var(--line); border-radius:var(--radius) }
   #saveBar { background:var(--paper); border-top:1px solid var(--line); padding:12px 0 4px; margin-top:8px }
   #saveBar .inline,.history-toolbar .inline,.history-detail .inline { flex-wrap:wrap }
   #taskForm .inline { flex-direction:row; align-items:flex-start }
@@ -605,13 +844,15 @@
   @media(max-width:420px) {
     .field input:not([type=checkbox]),.field select { width:100% }
     article,.card { padding:13px }
-    nav[role=tablist] button { padding:8px 1px 10px; font-size:13px }
+    nav[role=tablist] button { padding:8px 3px 10px; font-size:13px }
+    nav[role=tablist] button[aria-selected=true]::after { inset:auto 2px 0 }
     #brand span { display:none }
     #runActions button { padding-inline:7px }
+    #runActions #explainModes { margin-left:0 }
     #runActions { gap:6px }
     #result { font-size:18px }
-    .directory svg.folder { width:27px; height:27px; padding:5px }
-    #metrics button { padding-inline:5px }
+    .directory svg.folder { width:18px; height:18px; padding:0 }
+    #metrics button { padding-inline:6px }
     .directory button:first-child { gap:8px; padding-inline:0 }
     #saveBar { position:static }
     #saveBar .inline { flex:1 1 100%; justify-content:space-between }
@@ -629,9 +870,15 @@
   @media(prefers-reduced-motion:reduce) {
     *,*::before,*::after { animation-duration:.01ms!important; transition-duration:.01ms!important }
   }
-  #updateBody { min-width:min(520px,80vw); display:flex; flex-direction:column; gap:8px }
+  @media(forced-colors:active) {
+    button,select,input,textarea,.card,article,dialog { border:1px solid ButtonText }
+    .primary,.level-step.current,nav[role=tablist] button[aria-selected=true]::after { forced-color-adjust:none; background:Highlight; color:HighlightText; border-color:Highlight }
+    input[type=checkbox].switch { border-color:ButtonText }
+    input[type=checkbox].switch:checked { background:Highlight; border-color:Highlight }
+  }
+  #updateBody { display:flex; flex-direction:column; gap:10px }
   #updateBody ul { margin:4px 0; padding-left:18px; max-height:170px; overflow:auto; font-size:12px }
-  #updateBody pre { white-space:pre-wrap; margin:0; max-height:150px; overflow:auto; font-size:12px; padding:8px; border-radius:8px; background:rgba(127,127,127,.12) }
+  #updateBody pre { white-space:pre-wrap; margin:0; max-height:150px; overflow:auto; font-size:12px; padding:10px 12px; border-radius:var(--radius-sm); background:var(--surface); border:1px solid var(--line) }
 </style>
 <main>
   <header class="row">
@@ -645,7 +892,7 @@
   </header>
   <div id="statusBar">
     <p id="message" role="status" aria-live="polite">正在连接项目服务…</p>
-    <button type="button" id="dismissMsg" aria-label="关闭提示" hidden>知道了</button>
+    <button type="button" id="dismissMsg" aria-label="关闭提示" hidden>关闭</button>
   </div>
   <div id="connectError" class="empty-state" hidden>
     <p id="connectErrorText" class="muted"></p>
@@ -666,10 +913,10 @@
       <button type="button" class="plain link" id="back" hidden>返回</button>
       <button type="button" id="useFolder" hidden>选择此目录</button>
     </div>
-    <label id="searchBox" class="inline"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/></svg><input type="search" id="search" aria-label="搜索项目名或路径" placeholder="搜索项目名或路径（Esc 清空）"></label>
+    <label id="searchBox" class="inline"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/></svg><input type="search" id="search" aria-label="搜索项目名或路径" placeholder="搜索项目名或路径"></label>
     <small id="searchMeta" hidden></small>
     <div id="projects"></div>
-    <details id="help"><summary>找不到项目？</summary><div id="instructions"></div></details>
+    <details id="help" class="fold-sub"><summary>找不到项目？</summary><div id="instructions"></div></details>
   </section>
 
   <div id="console" hidden>
@@ -690,22 +937,37 @@
     <section id="globalSettingsView" role="tabpanel" aria-labelledby="tab-settings" hidden></section>
     <section id="overview" role="tabpanel" aria-labelledby="tab-overview">
       <div>
-        <div id="taskBanner" class="task-banner" hidden></div>
         <article id="runCard">
           <div class="row">
             <small id="lastLabel">最近一次测试</small>
             <span id="statusPill" class="pill" hidden></span>
           </div>
           <div class="row result-line"><div class="inline"><span id="resultIcon"></span><p id="result"></p></div>
-            <button type="button" class="plain link sm" id="latestDetail" hidden>运行详情 →</button>
+            <button type="button" class="plain link sm" id="latestDetail" hidden>查看详情</button>
           </div>
           <p class="muted" id="details"></p>
           <div id="runProgress" class="run-progress" hidden>
             <div class="run-progress-head">
-              <span class="run-progress-label"><span class="run-progress-dot" aria-hidden="true"></span><span id="runProgressLabel">正在运行测试</span></span>
-              <span id="runProgressMeta" class="run-progress-meta"></span>
+              <span class="run-progress-label">
+                <svg class="run-spinner" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="6" stroke="currentColor" stroke-opacity=".22" stroke-width="2"/><path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+                <span id="runProgressLabel">正在运行测试</span>
+                <span id="runProgressPct" class="run-progress-pct" hidden></span>
+              </span>
+              <span class="run-progress-right">
+                <span id="runProgressMeta" class="run-progress-meta"></span>
+                <button type="button" id="cancelRun" class="run-stop-btn" hidden><svg viewBox="0 0 12 12" aria-hidden="true"><rect x="2" y="2" width="8" height="8" rx="1.5"/></svg><span id="cancelRunLabel">停止</span></button>
+              </span>
             </div>
-            <progress id="runProgressBar" class="run-bar" aria-labelledby="runProgressLabel"></progress>
+            <div id="runProgressBar" class="primer-progress is-indeterminate" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-labelledby="runProgressLabel">
+              <span id="runProgPass" class="primer-seg primer-seg-pass" data-zero="1"></span>
+              <span id="runProgFail" class="primer-seg primer-seg-fail" data-zero="1"></span>
+              <span class="primer-indet primer-indet-1" aria-hidden="true"></span>
+              <span class="primer-indet primer-indet-2" aria-hidden="true"></span>
+            </div>
+            <div id="runProgressFoot" class="run-progress-foot">
+              <span id="runProgressStats" class="run-progress-stats">正在启动测试…</span>
+              <span id="runProgressFile" class="run-progress-file" hidden></span>
+            </div>
           </div>
           <p id="pending" role="status"></p>
           <button type="button" id="resume" hidden>在后台重新运行</button>
@@ -716,19 +978,16 @@
             <button type="button" id="rebuildBaseline" class="sm primary" hidden>重建保护基线并运行</button>
             <button type="button" id="lookInside" hidden>浏览子目录</button>
             <button type="button" id="askFailure" class="plain link" hidden>发到当前对话排查</button>
-          </div>
-          <div class="row" id="runOptions">
-            <button type="button" id="custom" class="plain link sm">单次设置</button>
-            <button type="button" id="explainModes" class="plain sm" aria-expanded="false" aria-controls="modeHelp">如何选择？</button>
+            <button type="button" id="explainModes" class="plain link sm" aria-expanded="false" aria-controls="modeHelp">模式说明</button>
           </div>
           <div id="modeHelp" class="muted" hidden>
-            <p><b>全部测试</b> 执行项目默认测试入口。</p>
-            <p><b>交付检查</b> 核对 Git 改动、新增用例和回归结果，不等同于业务验收。</p>
-            <p><b>局部反馈</b> 尽量缩小测试范围，无法定位时可能执行完整入口。</p>
+            <p><b>全部测试</b>：执行项目默认测试入口。</p>
+            <p><b>交付检查</b>：核对当前 Git 改动、新增用例与回归结果。</p>
+            <p><b>局部反馈</b>：优先运行关联测试，无法定位时执行完整入口。</p>
           </div>
         </article>
         <section id="blindSpotCard" class="card blindspot-callout" hidden>
-          <div class="row heading"><strong id="blindSpotTitle">待补测盲区</strong><small id="blindSpotCount"></small></div>
+          <div class="row heading"><strong id="blindSpotTitle">待补充测试</strong><small id="blindSpotCount"></small></div>
           <div id="blindSpotList"></div>
           <div class="actions row start">
             <button type="button" id="sendBlindSpot" class="primary sm">发到当前对话补测</button>
@@ -766,13 +1025,21 @@
           <p id="protection"></p>
           <div id="baselineProgress" class="run-progress" hidden>
             <div class="run-progress-head">
-              <span class="run-progress-label"><span class="run-progress-dot" aria-hidden="true"></span><span id="baselineProgressLabel">正在建立保护基线</span></span>
+              <span class="run-progress-label">
+                <svg class="run-spinner" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="6" stroke="currentColor" stroke-opacity=".22" stroke-width="2"/><path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+                <span id="baselineProgressLabel">正在建立保护基线</span>
+              </span>
               <span id="baselineProgressMeta" class="run-progress-meta"></span>
             </div>
-            <progress id="baselineProgressBar" class="run-bar" aria-labelledby="baselineProgressLabel"></progress>
+            <div id="baselineProgressBar" class="primer-progress is-indeterminate" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-labelledby="baselineProgressLabel">
+              <span id="baseProgPass" class="primer-seg primer-seg-pass" data-zero="1"></span>
+              <span id="baseProgFail" class="primer-seg primer-seg-fail" data-zero="1"></span>
+              <span class="primer-indet primer-indet-1" aria-hidden="true"></span>
+              <span class="primer-indet primer-indet-2" aria-hidden="true"></span>
+            </div>
           </div>
           <div id="prepareOptions">
-            <p class="muted">开启自动建立基线时，编辑或打开面板会自动在后台基于干净 HEAD 建立基线；也可在此手动立即建立（支持含未提交改动的项目）。</p>
+            <p class="muted">开启自动基线时会在后台按当前提交记录基线，也可在此手动建立。</p>
             <div class="actions row"><input id="requirement" maxlength="500" placeholder="要保护的行为（可选）" aria-label="要保护的行为">
               <button type="button" id="prepare">运行并建立基线</button></div>
           </div>
@@ -794,64 +1061,15 @@
         <div class="inline">
           <select id="filter" aria-label="筛选判定"><option value="">全部判定</option><option value="unreviewed">待复核拦截</option><option value="block">已拦截</option><option value="unevaluated">无法评估</option><option value="pass">放行</option></select>
           <label id="sessionFilter" class="inline muted"><input type="checkbox" id="sessionOnly"> 仅本次会话</label>
-          <button type="button" id="bulkReviewHistory" class="sm" hidden>一键交给分析模型复核</button>
+          <button type="button" id="bulkReviewHistory" class="sm" hidden>模型批量复核</button>
         </div>
         <button type="button" id="clearFilters" class="plain link sm" hidden>清除筛选</button>
       </div>
-      <details id="range">
+      <details id="range" class="fold-sub">
         <summary>按日期和模块筛选</summary>
         <label>运行日期<input type="date" id="day"></label>
-        <label>模块相对路径<input id="module" placeholder="全部模块（Enter 应用）"></label>
+        <label>模块相对路径<input id="module" placeholder="按模块路径筛选"></label>
         <div class="actions row start"><button type="button" id="applyFilter">应用筛选</button></div>
-      </details>
-      <details id="taskFoldBox" class="fold-main" open>
-        <summary>按条件验收任务（高级）</summary>
-        <div id="taskBody">
-      <div class="task-section-inner">
-      <div class="row heading block"><h2>开发任务</h2>
-        <div class="inline">
-        <button type="button" id="recentTasks" aria-expanded="false" aria-controls="taskList">切换任务</button>
-        <button id="newTask" type="button" class="primary" aria-expanded="false" aria-controls="taskForm">＋ 新建任务</button></div>
-      </div>
-      <div id="taskList" class="block" hidden></div>
-      <form id="taskForm" class="card card-soft block" hidden>
-        <h2>新建开发任务</h2>
-        <p class="muted">请从干净的 Git 提交开始。创建时会运行测试，记录修改前的保护基线。当前任务仍保留在项目中。</p>
-        <div class="form-grid">
-          <label>任务名称<input id="taskTitle" required maxlength="300" placeholder="例如，修复订单折扣计算"></label>
-          <label>允许修复的实现文件（每行一个项目相对路径，留空不授权）<textarea id="taskFiles" placeholder="src/price.js"></textarea></label>
-          <div id="taskChecks"></div>
-          <button id="addCheck" type="button">＋ 添加验收条件</button>
-          <label class="inline"><input id="pureCheck" type="checkbox">仅有一个验收条件，且授权文件中有唯一的无副作用目标方法，允许按项目策略补测</label>
-        </div>
-        <div class="row actions"><button type="button" id="cancelTask">取消</button><button class="primary" type="button" id="createTask">运行检查并创建</button></div>
-      </form>
-      <div id="taskProgress" class="run-progress" hidden>
-        <div class="run-progress-head">
-          <span class="run-progress-label"><span class="run-progress-dot" aria-hidden="true"></span><span id="taskProgressLabel">正在运行任务测试</span></span>
-          <span id="taskProgressMeta" class="run-progress-meta"></span>
-        </div>
-        <progress id="taskProgressBar" class="run-bar" aria-labelledby="taskProgressLabel"></progress>
-      </div>
-      <div id="taskInfo"></div>
-      <div class="actions row start" id="taskActions">
-        <button type="button" id="verifyTask" class="primary" hidden>重新验证任务</button>
-        <button type="button" id="characterize" hidden>在原实现上验证特征测试</button>
-        <button type="button" id="startTaskChat" hidden>发到当前对话创建任务</button>
-      </div>
-      </div>
-      <div class="tools-card">
-      <details><summary>最近 100 次任务操作</summary><div id="taskFlow"></div></details>
-      <details id="assetsSearchBox" open><summary>查找测试和共享方法</summary>
-        <div class="actions row">
-          <input id="assetQuery" aria-label="搜索方法或用例" placeholder="方法、用例或文件名（Enter 搜索）" style="flex:1">
-          <button type="button" id="searchAssets">查找</button>
-        </div>
-        <div id="assets"></div>
-        <div class="actions"><button type="button" id="moreAssets" hidden>加载更多</button></div>
-      </details>
-      </div>
-    </div>
       </details>
       <div id="activeFilters" hidden></div>
       <div class="history-layout">
@@ -871,8 +1089,7 @@
         <div id="testCasesPanel"></div>
       </details>
       <details id="l5PipelineBox" class="fold-main">
-        <summary>回归资产候选（L5）</summary>
-        <form id="proposal" class="card card-soft block" hidden>
+        <summary>回归候选（L5）</summary>
         <form id="proposal" class="card card-soft block" hidden>
           <h3 id="proposalHeading"></h3>
           <div class="form-grid">
@@ -886,8 +1103,8 @@
       </details>
       <details id="skillsLibBox" class="fold-main">
         <summary>测试技能库</summary>
-        <div class="row heading" style="justify-content:flex-end"><button type="button" class="plain link sm" id="sendFamilyChat" hidden>发到当前对话编排执行</button></div>
-        <details id="importSkillBox" class="boxed" style="margin-top:10px">
+        <div class="row heading" style="justify-content:flex-end"><button type="button" class="plain link sm" id="sendFamilyChat" hidden>在对话中按序执行</button></div>
+        <details id="importSkillBox" class="fold-sub" style="margin-top:10px">
           <summary>导入自定义技能</summary>
           <div class="form-grid">
             <div class="form-2col">
@@ -911,7 +1128,7 @@
       <details id="policySection" class="fold-main" open>
         <summary id="settingsHeader" class="row">
           <span>检查策略</span>
-          <span class="inline"><button type="button" class="settings-jump sm" id="jumpPolicyGlobal">去全局设置 →</button></span>
+          <span class="inline"><button type="button" class="settings-jump sm" id="jumpPolicyGlobal">全局设置</button></span>
         </summary>
         <div id="scopeBar" class="row" style="margin-bottom:8px">
           <label for="scope" class="muted" id="scopeLabel">应用范围</label>
@@ -959,30 +1176,30 @@
   </form>
 </dialog>
 
-<dialog id="driftDialog" aria-labelledby="driftTitle">
+<dialog id="driftDialog" closedby="closerequest" aria-labelledby="driftTitle">
   <h1 id="driftTitle">检测到设计目标偏离风险</h1>
   <p id="driftBody"></p>
   <p id="driftSendHint" class="muted"></p>
   <form method="dialog">
-    <button type="button" id="driftIgnore">先忽略，继续开发</button>
-    <button type="button" id="driftUpdateGoal">确认是预期的新需求，更新设计目标</button>
-    <button type="button" id="driftCopyMain">复制核实内容（自己粘贴发送）</button>
-    <button type="button" id="driftSendMain" class="primary">直接发到当前对话核实</button>
+    <button type="button" id="driftIgnore">忽略</button>
+    <button type="button" id="driftUpdateGoal">更新设计目标</button>
+    <button type="button" id="driftCopyMain">复制内容</button>
+    <button type="button" id="driftSendMain" class="primary">发送到对话</button>
   </form>
 </dialog>
 
-<dialog id="baselineDialog" aria-labelledby="baselineTitle">
-  <div class="row heading"><h1 id="baselineTitle" style="margin:0;font-size:17px">测试基线详情</h1><button type="button" class="sm plain link" id="closeBaselineDialog">关闭</button></div>
-  <div id="baselineBody" style="max-height:70vh;overflow:auto;min-width:min(560px,84vw)"></div>
+<dialog id="baselineDialog" class="dialog-wide" closedby="any" aria-labelledby="baselineTitle">
+  <div class="dialog-head"><h1 id="baselineTitle">测试基线详情</h1><button type="button" class="dialog-close" id="closeBaselineDialog" aria-label="关闭" title="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
+  <div id="baselineBody" style="max-height:70vh;overflow:auto"></div>
 </dialog>
 
-<dialog id="testCaseDialog" aria-labelledby="testCaseTitle">
-  <div class="row heading"><h1 id="testCaseTitle" style="margin:0;font-size:16px">测试用例详情</h1><button type="button" class="sm plain link" id="closeTestCaseDialog">关闭</button></div>
-  <div id="testCaseBody" style="max-height:70vh;overflow:auto;min-width:min(540px,84vw)"></div>
+<dialog id="testCaseDialog" class="dialog-wide" closedby="any" aria-labelledby="testCaseTitle">
+  <div class="dialog-head"><h1 id="testCaseTitle">测试用例详情</h1><button type="button" class="dialog-close" id="closeTestCaseDialog" aria-label="关闭" title="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
+  <div id="testCaseBody" style="max-height:70vh;overflow:auto"></div>
 </dialog>
 
-<dialog id="updateDialog" aria-labelledby="updateTitle">
-  <h1 id="updateTitle">检查更新</h1>
+<dialog id="updateDialog" class="dialog-wide" closedby="any" aria-labelledby="updateTitle">
+  <div class="dialog-head"><h1 id="updateTitle">检查更新</h1><button type="button" class="dialog-close" id="closeUpdateDialog" aria-label="关闭" title="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
   <div id="updateBody"></div>
   <form method="dialog">
     <button type="button" id="updateLater">稍后</button>
@@ -993,7 +1210,7 @@
 <script>
   const $ = id => document.getElementById(id)
   const requests = new Map()
-  const app = { appInfo: { name: 'e2e-suite', version: '1.4.8' } }
+  const app = { appInfo: { name: 'e2e-suite', version: '1.4.9' } }
   let sequence = 0, current, ready = false, busy = false, polling = false
   let hostCapabilities = {}, canToggleAuxPane = true
   let selectedTab = 'overview', selectedRunId = null, pollTimer = null, pollCount = 0
@@ -1008,7 +1225,32 @@
   let toolPacksScope = 'project', designGoalsScope = 'project'
   let listing, browsing = false, trail = [], folderPage, clientName = '', previousProject = null
   let toastTimer = null, toastPaused = false, statusOwner = null, lastL5Sig = '', lastDiagSig = '', lastFamilySig = ''
-  let activeRun = null, runProgressTimer = null
+  let activeRun = null, runProgressTimer = null, liveProgressData = null, liveProgressTimer = null, runInFlight = false
+  let viewEpoch = 0, pendingRun = null, progressEpoch = 0
+  function leaveProject() {
+    viewEpoch++
+    pendingRun = activeRun = null
+    stopLiveProgressPolling()
+    stopPolling()
+    lockRunControls(false)
+  }
+  function startProjectRun() {
+    pendingRun = { binding:current.project.binding, requestId:operationId() }
+    lockRunControls(true)
+    stopLiveProgressPolling()
+    startLiveProgressPolling()
+    return pendingRun
+  }
+  function ownsRun(run) {
+    return pendingRun === run && run.binding === current?.project?.binding
+  }
+  function finishProjectRun(run) {
+    if (!ownsRun(run)) return
+    pendingRun = null
+    stopLiveProgressPolling()
+    lockRunControls(false)
+    syncRunProgress()
+  }
   let activeTrigger = null, lastReportedHeight = 0, resizeRaf = 0
   const appliedHostVars = new Set()
   const added = new Map()
@@ -1097,37 +1339,154 @@
     }
     return null
   }
+  function applyPrimerBar(barEl, passEl, failEl, lp) {
+    if (!barEl) return
+    if (lp && lp.completed > 0 && lp.total > 0) {
+      barEl.classList.remove('is-indeterminate')
+      barEl.setAttribute('aria-valuenow', String(lp.percent))
+      let passPct = lp.passed > 0 ? Math.max(0.8, Math.min(100, (lp.passed / lp.total) * 100)) : 0
+      let failPct = lp.failed > 0 ? Math.max(0.8, Math.min(100 - passPct, (lp.failed / lp.total) * 100)) : 0
+      if (passPct + failPct > 100) passPct = Math.max(0, 100 - failPct)
+      if (passEl) {
+        passEl.style.width = passPct.toFixed(2) + '%'
+        passEl.dataset.zero = lp.passed > 0 ? '0' : '1'
+      }
+      if (failEl) {
+        failEl.style.width = failPct.toFixed(2) + '%'
+        failEl.dataset.zero = lp.failed > 0 ? '0' : '1'
+      }
+    } else {
+      barEl.classList.add('is-indeterminate')
+      barEl.removeAttribute('aria-valuenow')
+      if (passEl) { passEl.style.width = '0%'; passEl.dataset.zero = '1' }
+      if (failEl) { failEl.style.width = '0%'; failEl.dataset.zero = '1' }
+    }
+  }
+  function renderProgressStatItem(cls, text) {
+    const wrap = el('span'); wrap.className = cls
+    const dot = el('span'); dot.className = 'stat-dot'; dot.setAttribute('aria-hidden', 'true')
+    wrap.append(dot, document.createTextNode(text))
+    return wrap
+  }
   function renderRunProgressTick() {
     const run = !$('console').hidden ? resolveActiveRun() : null
     if (!run) {
       if (runProgressTimer) { clearInterval(runProgressTimer); runProgressTimer = null }
       if ($('runProgress')) $('runProgress').hidden = true
+      if ($('runProgressPct')) $('runProgressPct').hidden = true
+      if ($('runProgressFile')) $('runProgressFile').hidden = true
+      if ($('cancelRun')) $('cancelRun').hidden = true
       if ($('baselineProgress')) $('baselineProgress').hidden = true
       if ($('taskProgress')) $('taskProgress').hidden = true
       restoreStatusPill()
       return false
     }
-    const meta = formatElapsed(Date.now() - run.startedAt) + (run.budgetMs ? ' · 上限 ' + Math.round(run.budgetMs / 1000) + ' 秒' : '')
+    const lp = liveProgressData && liveProgressData.active ? liveProgressData : null
+    const elapsed = formatElapsed(Date.now() - run.startedAt)
+    const meta = elapsed + (run.budgetMs ? ' · 上限 ' + Math.round(run.budgetMs / 1000) + ' 秒' : '')
+    applyPrimerBar($('runProgressBar'), $('runProgPass'), $('runProgFail'), lp)
+    const pctEl = $('runProgressPct')
+    const statsEl = $('runProgressStats')
+    const fileEl = $('runProgressFile')
+    if (lp && lp.completed > 0 && lp.total > 0) {
+      if (pctEl) { pctEl.textContent = lp.percent + '%'; pctEl.hidden = false }
+      if (statsEl) {
+        const nodes = [el('span', `已完成 ${lp.completed} / ${lp.total}`), renderProgressStatItem('stat-ok', `通过 ${lp.passed}`)]
+        if (lp.failed > 0) nodes.push(renderProgressStatItem('stat-fail', `失败 ${lp.failed}`))
+        statsEl.replaceChildren(...nodes)
+      }
+    } else if (lp && lp.completed > 0) {
+      if (pctEl) pctEl.hidden = true
+      if (statsEl) {
+        const nodes = [el('span', `已完成 ${lp.completed} 项`), renderProgressStatItem('stat-ok', `通过 ${lp.passed}`)]
+        if (lp.failed > 0) nodes.push(renderProgressStatItem('stat-fail', `失败 ${lp.failed}`))
+        statsEl.replaceChildren(...nodes)
+      }
+    } else {
+      if (pctEl) pctEl.hidden = true
+      if (statsEl) statsEl.textContent = '正在启动测试…'
+    }
+    if (fileEl) {
+      if (lp?.currentFile) {
+        fileEl.textContent = lp.currentFile
+        fileEl.title = lp.currentFile
+        fileEl.hidden = false
+      } else {
+        fileEl.textContent = ''
+        fileEl.removeAttribute('title')
+        fileEl.hidden = true
+      }
+    }
     $('runProgress').hidden = false
     $('runProgressLabel').textContent = run.label
     $('runProgressMeta').textContent = meta
+    const cancelBtn = $('cancelRun')
+    if (cancelBtn) cancelBtn.hidden = !(lp?.cancellable && lp.progressId && pendingRun?.requestId === lp.requestId)
     const sp = $('statusPill')
     sp.textContent = '运行中'
     sp.className = 'pill pill-accent'
     sp.hidden = false
     const showBaseline = run.kind === 'baseline' || current?.autoBaseline?.state === 'running'
-    $('baselineProgress').hidden = !showBaseline
-    if (showBaseline) {
-      $('baselineProgressLabel').textContent = run.kind === 'baseline' ? run.label : '正在后台建立自动保护基线'
-      $('baselineProgressMeta').textContent = meta
+    if ($('baselineProgress')) {
+      $('baselineProgress').hidden = !showBaseline
+      if (showBaseline) {
+        $('baselineProgressLabel').textContent = run.kind === 'baseline' ? run.label : '正在后台建立自动保护基线'
+        $('baselineProgressMeta').textContent = meta
+        applyPrimerBar($('baselineProgressBar'), $('baseProgPass'), $('baseProgFail'), lp)
+      }
     }
     const showTask = run.kind === 'task'
-    $('taskProgress').hidden = !showTask
-    if (showTask) {
-      $('taskProgressLabel').textContent = run.label
-      $('taskProgressMeta').textContent = meta
+    if ($('taskProgress')) {
+      $('taskProgress').hidden = !showTask
+      if (showTask) {
+        if ($('taskProgressLabel')) $('taskProgressLabel').textContent = run.label
+        if ($('taskProgressMeta')) $('taskProgressMeta').textContent = meta
+      }
     }
     return true
+  }
+  function startLiveProgressPolling() {
+    if (liveProgressTimer) return
+    const epoch = ++progressEpoch
+    const binding = current?.project?.binding
+    let querying = false
+    const tick = async () => {
+      if (!binding || current?.project?.binding !== binding || querying) return
+      querying = true
+      try {
+        const res = await tool('modules_manage', { binding, action: 'run_progress' }, { silent: true })
+        if (progressEpoch !== epoch || current?.project?.binding !== binding) return
+        if (pendingRun && res?.progress?.requestId !== pendingRun.requestId) return
+        liveProgressData = res?.progress || null
+        renderRunProgressTick()
+        if (!liveProgressData && !pendingRun) stopLiveProgressPolling()
+      } catch {} finally { querying = false }
+    }
+    tick()
+    liveProgressTimer = setInterval(tick, 1500)
+  }
+  function stopLiveProgressPolling() {
+    progressEpoch++
+    if (liveProgressTimer) { clearInterval(liveProgressTimer); liveProgressTimer = null }
+    liveProgressData = null
+  }
+  function lockRunControls(running) {
+    runInFlight = running
+    const noRunner = !current?.runner
+    for (const id of ['run', 'runDelivery', 'runFeedback', 'prepare', 'resume', 'rebuildBaseline']) {
+      const btn = $(id)
+      if (!btn) continue
+      if (running) btn.disabled = true
+      else btn.disabled = ['run', 'runDelivery', 'runFeedback'].includes(id) ? noRunner : false
+    }
+    const cancelBtn = $('cancelRun')
+    if (cancelBtn) {
+      cancelBtn.hidden = true
+      if (!running) {
+        cancelBtn.disabled = false
+        if ($('cancelRunLabel')) $('cancelRunLabel').textContent = '停止'
+      }
+    }
   }
   function syncRunProgress() {
     const active = renderRunProgressTick()
@@ -1145,8 +1504,10 @@
       const running = ['project_run','task_start','task_verify','task_characterize','baseline_prepare'].includes(params?.name) ||
         (params?.name === 'l5_assets' && params.arguments?.action === 'verify')
       const start = Date.now()
+      const epoch = viewEpoch
       if (running) beginRunProgress({ id, ...describeRunRpc(params), startedAt: start })
       const progress = needsApproval && !opts.silent && setTimeout(() => {
+        if (epoch !== viewEpoch) return
         if (!running) return notify(params.name === 'project_pick_folder' && !params.arguments?.choice
           ? '请在系统窗口中选择文件夹。' : '正在等待客户端响应，如有权限提示请确认。', 'loading', owner)
         notify('正在执行测试，若客户端弹出授权提示请确认。', 'loading', owner)
@@ -1421,18 +1782,27 @@
   const decisions = { pass:'放行', block:'已拦截', unevaluated:'无法评估' }
   const results = { passed:'测试通过', failed:'有用例失败', flaky:'复验恢复', unknown:'结果未知', 'not-run':'未运行' }
   const triggers = { manual:'手动', stop:'收工', ci:'CI', prepare:'基线', 'auto-baseline':'自动基线', background:'后台', task:'任务' }
-  const verdicts = { confirmed:'确认拦截', 'false-block':'误拦', missed:'漏测', 'false-green':'假绿' }
+  const verdicts = { confirmed:'确认真实问题', 'false-block':'误拦', missed:'漏测', 'false-green':'假绿' }
+  function verdictLabel(code, run) {
+    if (code === 'confirmed') {
+      if (run?.decision === 'block') return '确认真实问题'
+      if (run?.decision === 'pass' && run?.testResult === 'passed') return '确认结果正常'
+      if (run?.decision === 'pass') return '确认基线/已知失败放行'
+      return '确认属实（未完成验证）'
+    }
+    return verdicts[code] || code
+  }
   const fields = {
-    level:['自主等级', ['关闭','建议','自动测试','主动补测','自主修复','维护回归用例'].map((v,i)=>'L'+i+' · '+v), '设置希望的等级；实际能用到哪一级取决于下面的「解锁条件」是否满足'],
-    mode:['运行模式', { assisted:'仅手动（你点才跑）', automatic:'自动（回复结束自动跑测试）', autonomous:'自主（自动跑测试+允许限定范围内修代码）' }, '「自动」只会自动运行测试；「自主」额外允许插件在你指定的实现文件里自动改代码修复。'],
-    profile:['检查强度', profiles, '轻量：首次失败待复验；均衡：自动重跑甄别抖动；严格：零容忍'],
+    level:['自主等级', ['关闭','建议','自动测试','主动补测','自主修复','维护回归用例'].map((v,i)=>'L'+i+' · '+v), '设置目标等级，实际生效等级取决于当前前置条件'],
+    mode:['运行模式', { assisted:'仅手动', automatic:'自动（仅测试）', autonomous:'自主（测试并修复）' }, '自动模式仅运行测试；自主模式允许在指定文件内自动修复。'],
+    profile:['检查强度', profiles, '轻量仅提示；均衡自动重跑排查抖动；严格遇失败即拦截'],
     deliveryMode:['交付策略', { standard:'标准', adaptive:'自适应检查' }, '自适应检查优先按本轮改动范围做轻量交付核对'],
     testScope:['收工检查范围', { affected:'受影响范围优先', full:'完整入口' }, '自动收工时优先跑受影响测试或每次跑全量'],
     taskRepair:['任务内修复', { true:'开启', false:'关闭' }, '需配合 L4+ 与自主模式，仅改任务列出的实现文件'],
     repairLimit:['每个任务最多修复', Array.from({length:11},(_,i)=>i+' 次'), '连续两次无改善会自动停止修复'],
     foregroundBudgetMs:['等待上限', { 60:'1 分钟', 300:'5 分钟', 900:'15 分钟', 1200:'20 分钟', 1800:'30 分钟', 3600:'60 分钟', unlimited:'不限时（仅手动/建基线/后台生效）' }, '单次前台测试最长等待时间；手动运行与建基线支持不限时'],
     namespaceWarnings:['命名提醒', { true:'开启', false:'关闭' }, '新增测试文件位置不规范时给出提醒'],
-    autoBaseline:['自动建立基线', { true:'开启', false:'关闭' }, '无基线时自动在后台基于干净 HEAD 快照建立保护基线，不改动当前未提交代码'],
+    autoBaseline:['自动建立基线', { true:'开启', false:'关闭' }, '无基线时自动在后台按当前提交记录基线，不影响未提交改动'],
   }
 
   function operationId() {
@@ -1459,11 +1829,12 @@
   }
   function formatDuration(ms) {
     if (!Number.isFinite(ms)) return '未知'
-    if (ms < 1000) return Math.round(ms) + ' ms'
+    if (ms < 1000) return ms <= 0 ? '0 秒' : ms < 10 ? '< 0.01 秒' : (ms / 1000).toFixed(2) + ' 秒'
     if (ms < 60000) return (ms / 1000).toFixed(ms < 10000 ? 2 : 1) + ' 秒'
-    const min = Math.floor(ms / 60000)
-    const sec = Math.round((ms % 60000) / 1000)
-    return min + ' 分 ' + sec + ' 秒'
+    const totalSec = Math.round(ms / 1000)
+    const min = Math.floor(totalSec / 60)
+    const sec = totalSec % 60
+    return sec ? min + ' 分 ' + sec + ' 秒' : min + ' 分'
   }
   function relativeTime(at) {
     if (!at) return ''
@@ -1639,7 +2010,7 @@
     const count = runs.length
     $('activity').hidden = !count
     if (!count) return
-    $('sampleCount').textContent = '最近 25 次 · 点击指标筛选全部历史'
+    $('sampleCount').textContent = '最近 25 次'
     const failures = $('failureHistory')
     failures.hidden = !data.recentFailures?.length
     failures.replaceChildren(el('summary','当前基线 · 近期失败与恢复'))
@@ -1670,9 +2041,9 @@
     }
     const queue = $('reviewQueue')
     queue.hidden = !data.quality?.unreviewed
-    queue.textContent = '待复核拦截 ' + (data.quality?.unreviewed || 0) + ' →'
+    queue.textContent = '待复核 ' + (data.quality?.unreviewed || 0)
     const unreviewedCount = data.quality?.unreviewed || 0
-    for (const [id, label] of [['bulkReview', `一键交给分析模型复核（${unreviewedCount} 条）`], ['bulkReviewHistory', `一键交给分析模型复核（${unreviewedCount}）`]]) {
+    for (const [id, label] of [['bulkReview', `模型批量复核（${unreviewedCount} 条）`], ['bulkReviewHistory', `模型批量复核（${unreviewedCount}）`]]) {
       const btn = $(id)
       if (!btn) continue
       btn.hidden = !unreviewedCount
@@ -1682,7 +2053,7 @@
     track.replaceChildren()
     track.hidden = count < 2
     const maxDuration = Math.max(1,...runs.map(r => Number.isFinite(r.durationMs) ? r.durationMs : 0))
-    const caption = count > 1 ? '耗时 · 较早 → 最近 · 最长 ' + formatDuration(maxDuration) : '积累两次运行后显示耗时趋势'
+    const caption = count > 1 ? '耗时趋势 · 最长 ' + formatDuration(maxDuration) : '积累两次运行后显示耗时趋势'
     hint.textContent = caption
     for (const r of [...runs].reverse()) {
       const bar = el('button')
@@ -2003,9 +2374,11 @@
     $('console').hidden = true
     $('chooser').hidden = false
     const hasProjects = !!(page.projects.length || added.size || page.recent?.length || page.candidates?.length)
+    $('openGlobalSettings').disabled = !hasProjects
+    $('openGlobalSettings').title = hasProjects ? '配置所有项目共用的默认规则和分析模型' : '请先添加或选择一个项目后再配置全局默认'
     $('chooseTitle').textContent = browsing || !hasProjects ? '添加项目' : '选择项目'
     $('guide').textContent = folders ? folders.parent.root : browsing ? '选择要浏览的工作区。' :
-      hasProjects ? '点选项目目录，查看测试结果和设置。' :
+      hasProjects ? '选择本地项目目录' :
       page.canPick ? '点击「添加项目」，在系统窗口中选择项目文件夹。' : '先在客户端打开项目文件夹，再刷新列表。'
     $('back').hidden = !browsing
     $('back').textContent = trail.length > 1 || (trail.length && page.projects.length > 1) ? '返回上一级' : '返回项目列表'
@@ -2070,6 +2443,8 @@
   function selectProject(p) {
     return tool('project_overview', { binding: p.binding }).then(value => {
       if (value.project?.binding !== p.binding) throw Error('工作区已变化，请刷新项目列表。')
+      $('openGlobalSettings').disabled = false
+      $('openGlobalSettings').title = '配置所有项目共用的默认规则和分析模型'
       $('scope').value = 'project'
       selectedRunId = null
       tab('overview')
@@ -2091,6 +2466,7 @@
   }
   function loadProjects(refresh = false) {
     return perform(async () => {
+      leaveProject()
       const page = await projectList(refresh)
       current = undefined
       resetChooser(page)
@@ -2110,12 +2486,13 @@
 
   function taskInfo(task) {
     const view = $('taskInfo')
-    $('verifyTask').hidden = !task
-    $('characterize').hidden = task?.bootstrap?.status !== 'unprotected'
+    if (!view) return
+    if ($('verifyTask')) $('verifyTask').hidden = !task
+    if ($('characterize')) $('characterize').hidden = task?.bootstrap?.status !== 'unprotected'
     if (!task) {
       const empty = el('article')
       empty.className = 'task-card empty-state'
-      const hintP = el('p', '日常自动检查不需要建任务。当你想让 AI 只改指定的几个文件、围绕明确验收条件做 L3 自动补测或 L4 自动修代码（带次数上限）时，点右上角「＋ 新建任务」。')
+      const hintP = el('p', '需要限定改动范围和验收条件时，可新建任务。')
       hintP.className = 'muted'
       empty.append(el('h2','尚无开发任务'),
         el('p','新建任务并填写验收条件，在这里查看每条验收条件的通过进度。'), hintP)
@@ -2219,7 +2596,7 @@
     const capturedFaults = history.reduce((n, h) => n + (h.faultEvidence?.length || 0), 0)
     if (capturedFaults) telemetry.append(stat('捕获精确故障输入', capturedFaults + ' 组'))
     const runs = history.filter(h => Number.isFinite(h.elapsedMs))
-    if (runs.length) telemetry.append(stat('完整验证耗时', runs.at(-1).elapsedMs + ' ms · 累计 ' + runs.reduce((s, r) => s + r.elapsedMs, 0) + ' ms'))
+    if (runs.length) telemetry.append(stat('完整验证耗时', formatDuration(runs.at(-1).elapsedMs) + ' · 累计 ' + formatDuration(runs.reduce((s, r) => s + r.elapsedMs, 0))))
     if (task.behavior) telemetry.append(stat('多样本断言 · 最近一次', task.behavior.passed + ' / ' + task.behavior.planned + ' 项通过'),
       stat('声明域内未抽样', String(task.behavior.gaps ?? '未知')),
       el('small','按组统计，多组可能重复。仅累计整组通过的输入。'))
@@ -2327,7 +2704,7 @@
     }
     const bodyLines = [`将当前项目目标自主等级设为 L${targetLevel}（${LEVEL_LABELS[targetLevel]}）。`]
     if (Object.keys(patch).length > 1) bodyLines.push('同时调整：' + Object.entries(patch).filter(([k]) => k !== 'level').map(([k, val]) => ({ mode: '运行模式', taskRepair: '任务内修复', repairLimit: '修复上限' }[k] || k) + ' → ' + val).join('、'))
-    if (needsBase) bodyLines.push('提示：当前还没有保护基线，切换后将立即尝试基于干净 HEAD 建立保护基线。')
+    if (needsBase) bodyLines.push('当前尚无保护基线，切换后将按当前提交自动建立。')
     if (!await confirmAction({ title: `切换到 L${targetLevel} 等级？`, body: bodyLines.join('\n'), confirmLabel: '确认切换' })) return
     await perform(async () => {
       await bound('settings_update', { scope: 'project', revision: current.revision, operationId: operationId(), patch })
@@ -2354,11 +2731,22 @@
     // 只要存在保护基线就视为有基线；runner 名称不一致属于「基线入口不同」的提示，不能误报为无基线
     const hasBaseline = Boolean(protection)
     const items = [
-      { ok: hasBaseline, text: hasBaseline ? ('已建立保护基线（' + protection.total + ' 项用例）') : '尚未建立保护基线（需要先记录改动前的测试表现）', action: !hasBaseline && ['node-test','pytest','vitest','jest'].includes(value.runner) ? 'go-baseline' : null },
-      { ok: v.mode === 'autonomous', text: v.mode === 'autonomous' ? '运行模式：自主' : '运行模式：当前是「' + (modeShortNames[v.mode] || v.mode) + '」，需切到「自主」（自动只跑测试，自主才允许改代码）' },
-      { ok: Boolean(v.taskRepair), text: v.taskRepair ? '任务内代码修复：已开启' : '任务内代码修复：未开启' },
-      { ok: Number(v.repairLimit) > 0, text: Number(v.repairLimit) > 0 ? '每个任务修复上限：' + v.repairLimit + ' 次' : '每个任务修复上限：当前为 0 次（不能修复）' },
+      { ok: hasBaseline, text: hasBaseline ? ('保护基线：' + protection.total + ' 项用例') : '未建立保护基线', action: !hasBaseline && ['node-test','pytest','vitest','jest'].includes(value.runner) ? 'go-baseline' : null },
+      { ok: v.mode === 'autonomous', text: v.mode === 'autonomous' ? '运行模式：自主' : '运行模式为「' + (modeShortNames[v.mode] || v.mode) + '」，需切换为「自主」' },
+      { ok: Boolean(v.taskRepair), text: v.taskRepair ? '任务内修复：已开启' : '任务内修复：未开启' },
+      { ok: Number(v.repairLimit) > 0, text: Number(v.repairLimit) > 0 ? '修复上限：' + v.repairLimit + ' 次' : '修复上限为 0 次' },
     ]
+    const wants5 = (v.level || 3) >= 5
+    const unlockedAll = hasBaseline && v.mode === 'autonomous' && Boolean(v.taskRepair) && Number(v.repairLimit) > 0
+    if (unlockedAll) {
+      const doneRow = el('div'); doneRow.className = 'unlock-item'
+      const left = el('div'); left.className = 'u-label'
+      const mark = el('span', '✓'); mark.className = 'u-ok'
+      left.append(mark, el('small', 'L4 / L5 前置条件已全部满足'))
+      doneRow.append(left)
+      box.append(doneRow)
+      return
+    }
     for (const item of items) {
       const row = el('div'); row.className = 'unlock-item'
       const left = el('div'); left.className = 'u-label'
@@ -2372,51 +2760,47 @@
       }
       box.append(row)
     }
-    const wants5 = (v.level || 3) >= 5
-    const unlockedAll = hasBaseline && v.mode === 'autonomous' && Boolean(v.taskRepair) && Number(v.repairLimit) > 0
     const footer = el('div'); footer.className = 'row'; footer.style.marginTop = '4px'
     footer.style.flexWrap = 'wrap'
-    const tip = el('small', unlockedAll ? 'L4 / L5 前置条件已全部满足' : wants5 ? '还差上面的条件才能启用 L5：' : '想解锁 L4/L5？')
+    const tip = el('small', wants5 ? '启用 L5 需先满足以上条件' : '未满足 L5 条件')
     footer.append(tip)
-    if (!unlockedAll && (wants5 || v.level < 5)) {
-      const btn = el('button', wants5 ? '一键补齐条件并启用 L5' : '一键启用 L5（补齐前置条件）')
-      btn.type = 'button'; btn.className = 'sm primary'
-      btn.disabled = false
-      btn.title = hasBaseline
-        ? '只修改「本机当前项目」的运行模式为自主、开启任务内修复（至少 3 次）并设为 L5；基线保持原有记录'
-        : '还没有保护基线，需先建立保护基线后才能启用 L5'
-      btn.onclick = async () => {
-        if (!hasBaseline) {
-          const okB = await confirmAction({
-            title: '需要先建立保护基线',
-            body: '启用 L5 前需要先记录修改前的测试表现（保护基线）。是否立即基于干净 HEAD 自动建立保护基线？建立完成后可再次点击启用 L5。',
-            confirmLabel: '立即建立基线',
-          })
-          if (okB) await perform(async () => {
-            const res = await bound('baseline_prepare', { fromHead: true })
-            await refreshOverview()
-            if (res?.decision === 'pass' || current?.protection) notify('保护基线建立完成，可再次点击「一键启用 L5」', 'ok')
-            else notify('保护基线未建立：' + ((res?.messages || []).join(' ') || reasons[res?.reason] || res?.reason || '未知原因'), true)
-          })
-          return
-        }
-        if (!await confirmAction({
-          title: '为当前项目启用 L5？',
-          body: '将在「当前项目」作用域自动设置：\n1. 运行模式 → 自主（允许在授权文件内改代码）\n2. 任务内修复 → 开启\n3. 每个任务修复上限 → ' + Math.max(3, Number(v.repairLimit) || 0) + ' 次\n4. 自主等级 → L5\n\n不会修改其他项目或全局默认，也不会覆盖已有保护基线。原测试文件仍受冻结保护。',
-          confirmLabel: '确认启用 L5',
-        })) return
-        await perform(async () => {
-          const fullPatch = { level: 5, mode: 'autonomous', taskRepair: true, repairLimit: Math.max(3, Number(v.repairLimit) || 0) }
-          const patch = Object.fromEntries(Object.entries(fullPatch).filter(([k, val]) => v[k] !== val))
-          if (Object.keys(patch).length) {
-            await bound('settings_update', { scope: 'project', revision: current.revision, operationId: operationId(), patch })
-          }
-          populate(await bound('project_overview', { view: 'full' }), { preserveFilters: true })
-          notify('已保存本机当前项目的 L5 设置，可用能力已更新', 'ok')
+    const btn = el('button', wants5 ? '补齐条件并启用 L5' : '启用 L5')
+    btn.type = 'button'; btn.className = 'sm primary'
+    btn.disabled = false
+    btn.title = hasBaseline
+      ? '将当前项目的运行模式设为自主、开启任务内修复（至少 3 次）并设为 L5；基线保持原有记录'
+      : '尚未建立保护基线，需先建立保护基线后才能启用 L5'
+    btn.onclick = async () => {
+      if (!hasBaseline) {
+        const okB = await confirmAction({
+          title: '需要先建立保护基线',
+          body: '启用 L5 前需先建立保护基线。是否立即按当前提交建立基线？',
+          confirmLabel: '立即建立基线',
         })
+        if (okB) await perform(async () => {
+          const res = await bound('baseline_prepare', { fromHead: true })
+          await refreshOverview()
+          if (res?.decision === 'pass' || current?.protection) notify('保护基线建立完成，可再次点击「启用 L5」', 'ok')
+          else notify('保护基线未建立：' + ((res?.messages || []).join(' ') || reasons[res?.reason] || res?.reason || '未知原因'), true)
+        })
+        return
       }
-      footer.append(btn)
+      if (!await confirmAction({
+        title: '为当前项目启用 L5？',
+        body: '将为当前项目应用以下设置：\n· 运行模式：自主\n· 任务内修复：开启（上限 ' + Math.max(3, Number(v.repairLimit) || 0) + ' 次）\n· 自主等级：L5\n\n仅作用于当前项目，不影响全局默认和已有基线。',
+        confirmLabel: '确认启用 L5',
+      })) return
+      await perform(async () => {
+        const fullPatch = { level: 5, mode: 'autonomous', taskRepair: true, repairLimit: Math.max(3, Number(v.repairLimit) || 0) }
+        const patch = Object.fromEntries(Object.entries(fullPatch).filter(([k, val]) => v[k] !== val))
+        if (Object.keys(patch).length) {
+          await bound('settings_update', { scope: 'project', revision: current.revision, operationId: operationId(), patch })
+        }
+        populate(await bound('project_overview', { view: 'full' }), { preserveFilters: true })
+        notify('已保存本机当前项目的 L5 设置，可用能力已更新', 'ok')
+      })
     }
+    footer.append(btn)
     box.append(footer)
   }
 
@@ -2494,7 +2878,7 @@
     for (const item of filtered.slice((tcPage - 1) * PAGE, tcPage * PAGE)) {
       const row = el('button'); row.type = 'button'; row.className = 'record'
       const head = el('div'); head.className = 'record-head'
-      head.append(el('strong', item.name), el('span', item.l5 ? pill('L5 回归', 'accent') : item.protected ? pill('保护基线', 'ok') : pill('普通用例')))
+      head.append(el('strong', item.name), item.l5 ? pill('L5 回归', 'accent') : item.protected ? pill('保护基线', 'ok') : pill('普通用例'))
       row.append(head, el('small', item.file || '保护基线用例（路径未知）'))
       row.onclick = () => openTestCaseDetail(item)
       rows.append(row)
@@ -2529,7 +2913,8 @@
       cp.onclick = () => copyText(d.file, '已复制文件路径', cp)
       body.append(pre, cp)
     } catch (e) {
-      body.replaceChildren(el('p', '无法读取用例源码：' + e.message, 'muted'))
+      const p = el('p', '无法读取用例源码：' + e.message); p.className = 'muted'
+      body.replaceChildren(p)
     }
   }
 
@@ -2544,7 +2929,8 @@
       ])
       body.replaceChildren()
       if (!cur) {
-        body.append(el('p', '当前尚未建立保护基线。', 'muted'))
+        const p = el('p', '当前尚未建立保护基线。'); p.className = 'muted'
+        body.append(p)
       } else {
         body.append(el('h3', '当前使用中的保护基线'),
           stat('来源提交', String(cur.commit || '').slice(0, 12) + (cur.at ? ' · ' + when(cur.at) : '')),
@@ -2558,24 +2944,29 @@
       if (!history.length) hFold.append((() => { const p = el('small', '暂无历史基线记录'); p.className = 'muted'; return p })())
       for (const h of history) {
         const hb = el('button', `${when(h.archivedAt || h.at).slice(0, 16)} · ${String(h.commit || '').slice(0, 8)} · ${h.total} 项 / ${h.failing} 失败 · ${h.reason === 'reset' ? '已重置' : '已替换'}`)
-        hb.type = 'button'; hb.className = 'sm plain link'; hb.style.display = 'block'; hb.style.textAlign = 'left'; hb.style.marginTop = '4px'
+        hb.type = 'button'; hb.className = 'history-row-btn'
         hb.onclick = async () => {
-          const { detail: old } = await bound('modules_manage', { action: 'baseline_detail', id: h.historyId })
-          if (old) {
-            body.replaceChildren(el('h3', '历史保护基线（已归档，仅供参考）'),
-              stat('来源提交', String(old.commit || '').slice(0, 12) + ' · 建立于 ' + when(old.at)),
-              stat('运行器 / 规模', `${old.runner} · ${old.total} 项`))
-            renderCaseList(body, old.caseDetails || [])
-            const back = el('button', '← 返回当前基线'); back.type = 'button'; back.className = 'sm'
-            back.onclick = () => openBaselineDetailModal()
-            body.prepend(back)
+          try {
+            const { detail: old } = await bound('modules_manage', { action: 'baseline_detail', id: h.historyId })
+            if (old) {
+              body.replaceChildren(el('h3', '历史保护基线（已归档，仅供参考）'),
+                stat('来源提交', String(old.commit || '').slice(0, 12) + ' · 建立于 ' + when(old.at)),
+                stat('运行器 / 规模', `${old.runner} · ${old.total} 项`))
+              renderCaseList(body, old.caseDetails || [])
+              const back = el('button', '返回当前基线'); back.type = 'button'; back.className = 'sm'
+              back.onclick = () => openBaselineDetailModal()
+              body.prepend(back)
+            }
+          } catch (e) {
+            notify('读取历史基线失败：' + e.message, true)
           }
         }
         hFold.append(hb)
       }
       body.append(hFold)
     } catch (e) {
-      body.replaceChildren(el('p', '读取基线信息失败：' + e.message, 'muted'))
+      const p = el('p', '读取基线信息失败：' + e.message); p.className = 'muted'
+      body.replaceChildren(p)
     }
   }
 
@@ -2616,10 +3007,10 @@
     const panel = el('section'); panel.id = 'globalSettings'
     const head = el('div'); head.className = 'row heading'
     const titleWrap = el('div')
-    titleWrap.append(el('h2', '全局设置'), el('p', '这里设置的默认值会应用到所有没有单独改过配置的项目；单个项目想例外时，再去项目里的「设置」单独覆盖。'))
+    titleWrap.append(el('h2', '全局设置'), el('p', '所有项目的默认配置；单个项目可在各自的「设置」中单独覆盖。'))
     titleWrap.lastChild.className = 'muted section-sub'
     titleWrap.lastChild.style.marginTop = '4px'
-    const backBtn = el('button', '← 返回'); backBtn.type = 'button'; backBtn.id = 'closeGlobalSettings'
+    const backBtn = el('button', '返回'); backBtn.type = 'button'; backBtn.id = 'closeGlobalSettings'
     backBtn.onclick = () => closeGlobalSettings(true)
     head.append(titleWrap, backBtn)
     panel.append(head)
@@ -2630,7 +3021,7 @@
     // 1. Global policy form
     const policyCard = el('div'); policyCard.className = 'section-card'; policyCard.dataset.section = 'policy'
     policyCard.append(el('h3', '全局检查策略'))
-    const polHint = el('p', '保存到「个人全局默认」，所有项目未单独设置这些项时都会遵循这里的值。'); polHint.className = 'section-sub'
+    const polHint = el('p', '未单独配置的项目将继承以下策略。'); polHint.className = 'section-sub'
     policyCard.append(polHint)
     const polFields = el('div')
     const gInputs = {}
@@ -2722,16 +3113,19 @@
   function populate(value, { preserveFilters = false, fromPoll = false } = {}) {
     const switchingProject = current?.project.binding !== value.project?.binding
     if (switchingProject) {
+      leaveProject()
       $('requirement').value = ''
       $('levelHelp').hidden = true
       $('modeHelp').hidden = true
       $('explainModes').setAttribute('aria-expanded','false')
-      const emptyAssets = el('p', '输入关键词或直接点击「查找」，浏览可复用的测试与共享方法。')
-      emptyAssets.className = 'muted'
-      $('assets').replaceChildren(emptyAssets)
-      $('moreAssets').hidden = true
+      if ($('assets')) {
+        const emptyAssets = el('p', '输入关键词或直接点击「查找」，浏览可复用的测试与共享方法。')
+        emptyAssets.className = 'muted'
+        $('assets').replaceChildren(emptyAssets)
+      }
+      if ($('moreAssets')) $('moreAssets').hidden = true
       assetOffset = 0; assetNext = null; lastAssetQuery = ''; assetTotals = { methods: 0, tests: 0 }
-      $('assetQuery').value = ''
+      if ($('assetQuery')) $('assetQuery').value = ''
       selectedRunId = null
       settingsDirty = modelDirty = false
       gateModelScope = 'project'
@@ -2745,9 +3139,6 @@
       hideTaskList()
       closeTaskForm()
       closeProposal()
-      defectFormOpen = false
-      if ($('toggleReportDefect')) $('toggleReportDefect').textContent = '手动登记缺陷'
-      if ($('toggleReportDefect')) $('toggleReportDefect').setAttribute('aria-expanded', 'false')
       activeFamilyPhase = ''
       pendingSkillReview = null
       lastDiagnosedRunId = null
@@ -2785,11 +3176,12 @@
     taskInfo(pinnedTask || value.task)
     renderTaskBanner(value.task)
     if (selectedTab === 'assetsTab') { tcCache = []; renderTestCasesPanel() }
-    $('recentTasks').hidden = !value.task
-    $('startTaskChat').hidden = !!value.task || !hostCapabilities?.message
+    if ($('recentTasks')) $('recentTasks').hidden = !value.task
+    if ($('startTaskChat')) $('startTaskChat').hidden = !!value.task || !hostCapabilities?.message
 
     const flow = value.taskFlow
-    $('taskFlow').replaceChildren(...(flow ? [
+    const TASK_FLOW_LABELS = ['继承历史故障输入', '捕获精确故障输入', '变更驱动新增输入', '历史故障输入重放', '单次耗时 均值 / P95']
+    if ($('taskFlow')) $('taskFlow').replaceChildren(...(flow ? [
       stat('任务操作', flow.calls + ' 次'), stat('工具拒绝', flow.rejected + ' 次'),
       stat('重复同类拒绝', flow.repeated + ' 次'), stat('重试获受理', flow.recovered + ' 次'),
       stat('操作累计耗时', formatDuration(flow.durationMs)),
@@ -2806,6 +3198,7 @@
     $('result').textContent = r ? outcome(r) : value.runner ? '还没有运行过测试' : '没找到测试入口'
     $('result').dataset.state = r?.decision === 'block' ? 'failed' : r?.testResult || ''
     const tone = runTone(r)
+    $('runCard').dataset.tone = tone || 'accent'
     const signs = {ok:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM8 12l3 3 5-6',
       danger:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM9 9l6 6m0-6-6 6',
       warn:'M12 3 2 21h20ZM12 10v4m0 3v.2'}
@@ -2823,7 +3216,7 @@
     } else sp.hidden = true
     $('details').textContent = r ? info(r) : value.runner ? '已识别 ' + value.runner + '，可直接运行。' : '请选择包含测试配置的子目录，或在此项目中配置测试命令。'
     $('lookInside').hidden = !!value.runner
-    $('runOptions').hidden = !value.runner
+    $('explainModes').hidden = !value.runner
     $('runDelivery').hidden = $('runFeedback').hidden = !value.runner
     $('run').hidden = !value.runner
     $('lookInside').className = 'primary'
@@ -2833,10 +3226,13 @@
     const rebuildBtn = $('rebuildBaseline')
     if (rebuildBtn) rebuildBtn.hidden = !(r?.reason === 'runner-changed' || r?.referenceOnly)
     $('lastLabel').textContent = r ? '最近一次测试' : '测试状态'
-    $('custom').textContent = '单次设置 · ' + valueText('foregroundBudgetMs', v.foregroundBudgetMs)
-    if (r?.pending && /timeout/.test(r.reason)) $('details').textContent += '。可在「单次设置」中延长等待时间。'
+    if ($('custom')) $('custom').textContent = '单次设置 · ' + valueText('foregroundBudgetMs', v.foregroundBudgetMs)
+    if (r?.pending && /timeout/.test(r.reason)) $('details').textContent += '。可在「设置 → 等待上限」中延长等待时间。'
     const noRunner = !value.runner
-    $('run').disabled = $('runDelivery').disabled = $('runFeedback').disabled = $('custom').disabled = noRunner
+    $('run').disabled = $('runDelivery').disabled = $('runFeedback').disabled = runInFlight || noRunner
+    if ($('custom')) $('custom').disabled = noRunner
+    if (value.liveProgress?.active) { liveProgressData = value.liveProgress; startLiveProgressPolling() }
+    else if (!runInFlight) { stopLiveProgressPolling() }
     $('askFailure').hidden = !(hostCapabilities?.message && r && (r.decision === 'block' || r.testResult === 'failed'))
 
     const b = value.protection, q = value.quality, bg = value.background, gs = value.gateStatus
@@ -2847,7 +3243,7 @@
 
     const ab = value.autoBaseline
     $('protection').textContent = b ? [b.commit.slice(0, 10), b.total + ' 项', b.skipped + ' 跳过', b.failing + ' 项历史失败未确认恢复', b.requirement].filter(Boolean).join(' · ')
-      : ab?.state === 'running' ? '正在后台基于干净 HEAD (' + (ab.commit || '').slice(0, 10) + ') 自动建立保护基线…'
+      : ab?.state === 'running' ? '正在后台按当前提交 (' + (ab.commit || '').slice(0, 10) + ') 自动建立保护基线…'
       : ab?.state === 'skipped' ? '自动基线已跳过（当前提交暂无可执行用例）'
       : '尚未建立修改前基线'
     $('prepareOptions').hidden = !!b || ab?.state === 'running' || !['node-test','pytest','vitest','jest'].includes(value.runner)
@@ -2859,7 +3255,8 @@
     if (q) {
       const qNodes = [
         stat('收工等待 P95', q.p95Ms == null ? '暂无数据' : formatDuration(q.p95Ms) + ' · ' + q.stopSamples + ' 次'),
-        stat('误拦 / 已复核', q.reviewed ? q.falseBlocks + ' / ' + q.reviewed + ' · ' + (100 * q.falseBlockRate).toFixed(1) + '%' : '暂无数据'),
+        stat('人工误拦 / 人工复核', q.reviewed ? q.falseBlocks + ' / ' + q.reviewed + ' · ' + (100 * q.falseBlockRate).toFixed(1) + '%' : '暂无人工样本'),
+        stat('模型误拦 / 模型复核', q.modelReviewed ? q.modelFalseBlocks + ' / ' + q.modelReviewed : '暂无模型样本'),
         stat('未复核拦截', q.samples ? q.unreviewed : '暂无数据'),
         stat('已报告漏测 / 假绿', q.missed + q.falseGreen ? q.missed + ' / ' + q.falseGreen : '暂无数据'),
       ]
@@ -2891,13 +3288,22 @@
     const native = automatic && value.host.host === 'antigravity'
     const agUnknownRoot = !isWorkspaceRoot && c.automatic && value.host?.surfaces?.stopHook &&
       value.host.host === 'antigravity' && !value.host?.surfaces?.rootsBinding
-    const summaryLevel = stat('可用能力', (c.level === 2 && !automatic ? 'L2 · 运行测试' : fields.level[1][c.level]) + (v.level !== c.level ? '（你设置了 L' + v.level + '，差解锁条件）' : ''))
-    summaryLevel.querySelector('span:last-child').title = '实际生效等级由保护基线、任务内修复、修复预算、运行模式共同决定；设置里填的 L' + v.level + ' 只是期望目标。'
-    $('summary').replaceChildren(
-      stat('测试工具', value.runner || '未识别'),
-      stat('运行方式', native ? '会话工作区自动收工检查' : automatic ? '回复结束时自动检查' : agUnknownRoot ? '会话挂载时自动收工 / 否则手动' : '手动运行'),
-      stat('检查强度', profiles[v.profile] + ' · ' + valueText('foregroundBudgetMs', v.foregroundBudgetMs)),
-      summaryLevel)
+    const metaCell = (label, value, title) => {
+      const cell = el('div'); cell.className = 'meta-cell'
+      const vEl = el('strong', value)
+      if (title) vEl.title = title
+      cell.append(el('small', label), vEl)
+      return cell
+    }
+    const levelLabel = (c.level === 2 && !automatic ? 'L2 · 运行测试' : fields.level[1][c.level]) + (v.level !== c.level ? '（目标 L' + v.level + '）' : '')
+    const sumGrid = el('div'); sumGrid.className = 'meta-grid-2'
+    sumGrid.append(
+      metaCell('测试工具', value.runner || '未识别'),
+      metaCell('运行方式', native ? '自动收工检查' : automatic ? '回复结束自动检查' : agUnknownRoot ? '挂载时自动 / 否则手动' : '手动运行'),
+      metaCell('检查强度', profiles[v.profile] + ' · ' + valueText('foregroundBudgetMs', v.foregroundBudgetMs)),
+      metaCell('可用能力', levelLabel, '实际生效等级由保护基线、任务内修复、修复预算、运行模式共同决定；设置里填的 L' + v.level + ' 只是期望目标。')
+    )
+    $('summary').replaceChildren(sumGrid)
     renderLevelUnlock(value, b)
     const lb = $('levelBar')
     lb.replaceChildren()
@@ -2924,14 +3330,8 @@
 
     const qa = $('quickActions')
     qa.replaceChildren()
-    if (!b && ['node-test','pytest'].includes(value.runner) && v.level >= 3) {
-      const btn = el('button', '去建立保护基线 →')
-      btn.type = 'button'; btn.className = 'plain link sm'
-      btn.onclick = () => { $('baselineBox').open = true; highlightElement($('baselineBox')); $('requirement').focus() }
-      qa.append(btn)
-    }
     if (v.level >= 4 && (!v.taskRepair || v.mode !== 'autonomous' || !(v.repairLimit > 0))) {
-      const btn = el('button', '去检查策略调整 →')
+      const btn = el('button', '调整检查策略')
       btn.type = 'button'; btn.className = 'plain link sm'
       btn.onclick = () => { editScope('project'); tab('settings'); highlightElement($('policySection')) }
       qa.append(btn)
@@ -2998,7 +3398,7 @@
       const banner = el('div')
       banner.className = 'banner'
       const txt = el('span', '检测到前后端同时改动，建议执行联动测试')
-      const go = el('button', '查看技能编排')
+      const go = el('button', '查看测试技能')
       go.type = 'button'; go.className = 'sm primary'
       go.onclick = () => tab('assetsTab')
       banner.append(txt, go)
@@ -3006,18 +3406,21 @@
     }
     body.append(stat('最近全绿记录', gs.everGreen ? when(gs.everGreen) : '暂无'))
     if (dirtyCount) {
-      const dirtyHead = el('h3', '待检改动文件 · ' + dirtyCount)
-      dirtyHead.title = '上次检查通过后又有改动的文件，跑一次检查并通过后自动清零'
-      const dirtySub = el('small', '上次通过检查后有改动的文件，验证通过后自动清空', 'muted')
+      const wrap = el('details'); wrap.className = 'fold-sub'
+      wrap.open = dirtyCount <= 8
+      wrap.append(el('summary', '待检改动文件 · ' + dirtyCount))
+      const dirtySub = el('small', '上次通过检查后有改动的文件，验证通过后自动清空')
+      dirtySub.className = 'muted'
       dirtySub.style.display = 'block'
-      dirtySub.style.marginBottom = '4px'
-      body.append(dirtyHead, dirtySub)
-      for (const f of gs.dirty.slice(0, 20)) {
+      const list = el('div'); list.className = 'scroll-list'
+      for (const f of gs.dirty.slice(0, 60)) {
         const row = el('div'); row.className = 'list-item'
         row.append(fileLink(f))
-        body.append(row)
+        list.append(row)
       }
-      if (dirtyCount > 20) body.append(el('small', '其余 ' + (dirtyCount - 20) + ' 个文件省略'))
+      if (dirtyCount > 60) list.append(el('small', '其余 ' + (dirtyCount - 60) + ' 个文件省略'))
+      wrap.append(dirtySub, list)
+      body.append(wrap)
     }
     if (qKeys.length) {
       body.append(el('h3', '抖动隔离用例 · ' + qKeys.length))
@@ -3027,7 +3430,7 @@
       }
     }
     if (gs.logTail?.length) {
-      const d = el('details')
+      const d = el('details'); d.className = 'fold-sub'
       d.append(el('summary', '门禁日志尾部 · ' + gs.logTail.length + ' 行'))
       const pre = el('pre', gs.logTail.join('\n'))
       pre.className = 'mono code-block'
@@ -3042,7 +3445,6 @@
     const l5Enabled = current?.modules?.toolPacks?.l5Assets !== false
     
     if ($('saveProposal')) $('saveProposal').disabled = !l5Enabled
-    const draft = box.querySelector('#defectDraft')
     box.replaceChildren()
     if (!l5Enabled) {
       const warn = el('div'); warn.className = 'banner banner-warn'
@@ -3076,9 +3478,25 @@
     }
     const statusMap = { candidate:['待验证','warn'], verified:['已验证','accent'], applied:['已应用','ok'], rejected:['未通过','danger'], reverted:['已撤销',''] }
 
-    const draftCandidates = (data.candidates || []).filter(c => c.status !== 'applied')
+    const l5Box = $('l5PipelineBox')
+    const draftCandidates = (data.candidates || []).filter(c => c.status !== 'applied' && c.status !== 'reverted')
+    const openDefects = (data.defects || []).filter(d => d.status !== 'dismissed')
+    const hasStats = Boolean((data.appliedAssets || 0) > 0 || (data.revertedAssets || 0) > 0 || (data.activeSelectionRules || 0) > 0)
+    const proposalOpen = Boolean($('proposal') && !$('proposal').hidden)
+    if (l5Box) {
+      if (l5Enabled && !draftCandidates.length && !openDefects.length && !hasStats && !proposalOpen && !(data.rules?.length) && !(data.audit?.length)) {
+        l5Box.hidden = true
+        return
+      }
+      l5Box.hidden = false
+      const l5Sum = l5Box.querySelector(':scope > summary')
+      if (l5Sum) {
+        const pendingCnt = draftCandidates.length + openDefects.length
+        l5Sum.textContent = pendingCnt ? `待处理回归与缺陷（${pendingCnt}）` : '回归候选（L5）'
+      }
+    }
     if (draftCandidates.length) {
-      box.append(el('h3', '待验证草稿（过程状态，非正式资产） · ' + draftCandidates.length))
+      box.append(el('h3', '待验证候选 · ' + draftCandidates.length))
       for (const c of draftCandidates) {
         const card = el('div'); card.className = 'candidate-card'
         const [stText, stTone] = statusMap[c.status] || [c.status, '']
@@ -3089,11 +3507,18 @@
         else card.append(el('small', c.module === '.' ? '项目根目录' : c.module || c.symbol || c.id))
         const linked = data.defects?.find(d => d.id === c.defectId)
         if (linked) card.append(el('small','关联缺陷 · ' + linked.summary))
-        const preview = el('details')
+        const preview = el('details'); preview.className = 'fold-sub'
         preview.append(el('summary','查看候选内容'))
-        preview.ontoggle = () => {
+        preview.ontoggle = async () => {
           if (!preview.open || preview.children.length > 1) return
-          if (busy) { preview.open = false; return }
+          if (busy) {
+            const started = Date.now()
+            while (busy && Date.now() - started < 5000) {
+              await new Promise(r => setTimeout(r, 80))
+              if (!preview.isConnected || !preview.open) return
+            }
+            if (busy || !preview.isConnected || !preview.open || preview.children.length > 1) { preview.open = false; return }
+          }
           perform(async () => {
             try {
               const {candidate} = await bound('l5_assets',{action:'summary',candidateId:c.id})
@@ -3169,20 +3594,30 @@
       empty.className = 'empty-state'
       box.append(empty)
     }
-    const l5Note = el('small', `流水线统计 · 累计已应用 ${data.appliedAssets || 0} 项 · 已撤销 ${data.revertedAssets || 0} 项 · 活跃选测规则 ${data.activeSelectionRules || 0} 条（重放捕获率 ${pct(data.replayCaptureRate)}）`); l5Note.className = 'muted'; box.append(l5Note)
+    if (hasStats) {
+      const l5Note = el('small', `流水线统计 · 累计已应用 ${data.appliedAssets || 0} 项 · 已撤销 ${data.revertedAssets || 0} 项 · 活跃选测规则 ${data.activeSelectionRules || 0} 条（重放捕获率 ${pct(data.replayCaptureRate)}）`)
+      l5Note.className = 'muted'
+      box.append(l5Note)
+    }
 
-    if (data.defects?.length) {
-      const defFold = el('details'); defFold.className = 'fold-sub'; defFold.id = 'defectsFold'
-      defFold.append(el('summary', '已记录的缺陷（' + data.defects.length + '）'))
+    if (openDefects.length) {
+      const defFold = el('details'); defFold.className = 'fold-sub'; defFold.id = 'defectsFold'; defFold.open = true
+      defFold.append(el('summary', '待核对缺陷（' + openDefects.length + '）'))
       box.append(defFold)
-      for (const d of data.defects) {
+      for (const d of openDefects) {
         const card = el('div'); card.className = 'defect-card'
         const head = el('div'); head.className = 'row'
         head.append(el('strong', d.summary || d.id), pill(({open:'待处理',verified:'已验证',applied:'已应用',unreproducible:'未复现'})[d.status] || d.status || '待处理', d.status === 'applied' ? 'ok' : d.status === 'unreproducible' ? 'warn' : ''))
         card.append(head)
-        const meta = [d.module && d.module !== '.' ? '模块 ' + d.module : '', '出现 ' + (d.occurrences?.length || 1) + ' 次',
+        const occs = d.occurrences || []
+        const latestOcc = occs.at(-1)
+        const srcLabels = { manual: '手动登记', run_review: '运行复核', gate: '门禁自动记录', l5: 'L5 回归候选' }
+        const originLabel = latestOcc?.source === 'run_review'
+          ? `来源：运行复核标记为「${verdicts[latestOcc.verdict] || latestOcc.verdict || '漏测'}」`
+          : latestOcc?.source ? `来源：${srcLabels[latestOcc.source] || latestOcc.source}` : ''
+        const meta = [originLabel, d.module && d.module !== '.' ? '模块 ' + d.module : '', '出现 ' + (occs.length || 1) + ' 次',
           d.bugCommit ? d.bugCommit.slice(0, 8) + (d.fixedCommit ? ' → ' + d.fixedCommit.slice(0, 8) : '') : ''].filter(Boolean).join(' · ')
-        if (meta) card.append(el('small', meta))
+        if (meta) { const mEl = el('small', meta); mEl.style.display = 'block'; card.append(mEl) }
         if (d.behavior && d.behavior !== d.summary) card.append(el('p','预期行为 · ' + d.behavior))
         const anaOut = el('div')
         const propose = el('button','登记候选')
@@ -3192,6 +3627,11 @@
         propose.onclick = () => openProposal(d)
         const controls = el('div')
         controls.className = 'actions row start'
+        if (latestOcc?.runId) {
+          const viewRun = el('button', '查看原运行'); viewRun.type = 'button'; viewRun.className = 'sm ghost-btn'
+          viewRun.onclick = () => inspectRun(latestOcc.runId)
+          controls.append(viewRun)
+        }
         const ignoreBtn = el('button', '忽略误登记'); ignoreBtn.type = 'button'; ignoreBtn.className = 'sm plain'
         ignoreBtn.onclick = () => perform(async () => {
           await bound('l5_assets', { action: 'dismiss_defect', defectId: d.id, note: '用户在面板标记为误登记' })
@@ -3205,64 +3645,19 @@
     }
 
     if (data.rules?.length) {
-      const rd = el('details')
+      const rd = el('details'); rd.className = 'fold-sub'
       rd.append(el('summary', '活跃选测规则 · ' + data.rules.length))
       for (const r of data.rules) rd.append(stat(r.module || r.id, (r.targets || []).join('、')))
       box.append(rd)
     }
     if (data.audit?.length) {
-      const ad = el('details')
+      const ad = el('details'); ad.className = 'fold-sub'
       ad.append(el('summary', '最近审计记录 · ' + data.audit.length))
       for (const a of [...data.audit].reverse()) {
         ad.append(stat(when(a.at) + ' · ' + (a.action === 'apply' ? '应用' : '撤销'), (a.file || a.ruleId || a.candidateId || '') + (a.reverted ? '（已撤销）' : '')))
       }
       box.append(ad)
     }
-  }
-
-  function buildDefectForm() {
-    const card = el('div'); card.className = 'card card-soft block'
-    card.id = 'defectDraft'
-    card.append(el('strong', '手动登记缺陷'))
-    const form = el('div'); form.className = 'form-grid'
-    const summary = el('input'); summary.placeholder = '简要描述缺陷现象（必填）'; summary.maxLength = 300; summary.required = true
-    const mod = el('input'); mod.placeholder = '如 . 或 src/pay'
-    const behavior = el('input'); behavior.placeholder = '预期行为（可选）'
-    const bugCommit = el('input'); bugCommit.placeholder = '出现缺陷的提交（可选）'
-    const fixedCommit = el('input'); fixedCommit.placeholder = '已修复的提交（可选）'
-    const wrap = (lbl, node) => { const l = el('label', lbl); l.append(node); return l }
-    form.append(wrap('缺陷摘要 *', summary), wrap('模块路径', mod), wrap('预期行为', behavior), wrap('缺陷提交', bugCommit), wrap('修复提交', fixedCommit))
-    const actions = el('div'); actions.className = 'actions row start'
-    const cancel = el('button', '取消'); cancel.type = 'button'
-    cancel.onclick = async () => {
-      if (defectHasInput() && !await discard('缺陷')) return
-      defectFormOpen = false
-      if ($('toggleReportDefect')) $('toggleReportDefect').textContent = '手动登记缺陷'
-      if ($('toggleReportDefect')) $('toggleReportDefect').setAttribute('aria-expanded', 'false')
-      renderL5(current?.l5)
-    }
-    const submit = el('button', '提交缺陷'); submit.type = 'button'; submit.className = 'primary'
-    submit.onclick = () => {
-      if (!summary.value.trim()) { summary.focus(); return notify('请填写缺陷摘要', true) }
-      perform(async () => {
-        await bound('l5_assets', {
-          action: 'report_defect',
-          summary: summary.value.trim(),
-          ...(mod.value.trim() ? { module: mod.value.trim() } : {}),
-          ...(behavior.value.trim() ? { behavior: behavior.value.trim() } : {}),
-          ...(bugCommit.value.trim() ? { bugCommit: bugCommit.value.trim() } : {}),
-          ...(fixedCommit.value.trim() ? { fixedCommit: fixedCommit.value.trim() } : {}),
-        })
-        defectFormOpen = false
-        if ($('toggleReportDefect')) $('toggleReportDefect').textContent = '手动登记缺陷'
-        if ($('toggleReportDefect')) $('toggleReportDefect').setAttribute('aria-expanded', 'false')
-        populate(await bound('project_overview', {}), { preserveFilters: true })
-        notify('缺陷已登记', 'ok')
-      })
-    }
-    actions.append(cancel, submit)
-    card.append(form, actions)
-    return card
   }
 
   let lastDriftAlertId = null
@@ -3305,16 +3700,17 @@
     const isGlobal = effectiveScope === 'global'
     const call = (name, args, o) => opts.ctxBinding ? boundWith(opts.ctxBinding, name, args, o) : bound(name, args, o)
     box.replaceChildren()
+    const subRow = el('div'); subRow.className = 'section-sub-row'
     const sub = el('p', '按需开启或关闭测试模块，关闭后不会加载到对话中。' + (isGlobal ? '此处保存为所有项目的全局默认。' : '此处只影响当前项目。'))
     sub.className = 'section-sub'
-    box.append(sub)
+    subRow.append(sub)
     if (!isGlobal && !opts.isGlobal) {
-      const jump = el('button', '去全局设置修改模块默认 →')
+      const jump = el('button', '全局默认')
       jump.type = 'button'; jump.className = 'settings-jump'
       jump.onclick = () => openGlobalSettingsView('packs')
-      const jumpWrap = el('div'); jumpWrap.style.textAlign = 'right'; jumpWrap.append(jump)
-      box.append(jumpWrap)
+      subRow.append(jump)
     }
+    box.append(subRow)
 
     const gPacks = modules?.layers?.global?.toolPacks && typeof modules.layers.global.toolPacks === 'object' ? modules.layers.global.toolPacks : {}
     const pPacks = modules?.layers?.project?.toolPacks && typeof modules.layers.project.toolPacks === 'object' ? modules.layers.project.toolPacks : {}
@@ -3389,16 +3785,17 @@
     const isGlobal = effectiveScope === 'global'
     const call = (name, args, o) => opts.ctxBinding ? boundWith(opts.ctxBinding, name, args, o) : bound(name, args, o)
     box.replaceChildren()
+    const subRow = el('div'); subRow.className = 'section-sub-row'
     const sub = el('p', '持续核对改动是否偏离既定目标，默认仅高度偏离时弹窗。')
     sub.className = 'section-sub'
-    box.append(sub)
+    subRow.append(sub)
     if (!isGlobal && !opts.isGlobal) {
-      const jump = el('button', '去全局设置修改目标默认 →')
+      const jump = el('button', '全局默认')
       jump.type = 'button'; jump.className = 'settings-jump'
       jump.onclick = () => openGlobalSettingsView('goals')
-      const jumpWrap = el('div'); jumpWrap.style.textAlign = 'right'; jumpWrap.append(jump)
-      box.append(jumpWrap)
+      subRow.append(jump)
     }
+    box.append(subRow)
 
     const gGoals = modules?.layers?.global?.designGoals && typeof modules.layers.global.designGoals === 'object' ? modules.layers.global.designGoals : {}
     const pGoals = modules?.layers?.project?.designGoals && typeof modules.layers.project.designGoals === 'object' ? modules.layers.project.designGoals : {}
@@ -3514,7 +3911,7 @@
               await deliverToChat(a.mainModelCheckPrompt || a.summary)
               current.qa = await call('qa_assist', { action: 'status' })
               renderQaPanels(current.qa); renderDesignGoals(current.modules)
-              notify('已发到当前对话核实（按 ZCode 偏好排队处理）', 'ok')
+              notify('已发送到当前对话', 'ok')
             })
           })
           actionsRow.append(sendBtn)
@@ -3541,7 +3938,7 @@
         h.append(line)
       }
       if (!isGlobal) {
-        const clearBtn = el('button', '一键清理已处理记录'); clearBtn.type = 'button'; clearBtn.className = 'sm plain link'
+        const clearBtn = el('button', '清理已处理记录'); clearBtn.type = 'button'; clearBtn.className = 'sm plain link'
         clearBtn.style.marginTop = '6px'
         clearBtn.onclick = () => perform(async () => {
           await call('qa_assist', { action: 'resolve_drift', alertId: 'batch', resolution: 'clear_resolved' })
@@ -3562,7 +3959,7 @@
     popupToggle.checked = readUiFlag?.(lowPopupKey) === true
     popupToggle.title = '提醒级别仍决定哪些偏离进入提醒记录；此开关只控制中/低级别提醒是否弹窗打断你（默认关闭：只在列表显示）'
     popupToggle.onchange = () => { writeUiFlag?.(lowPopupKey, popupToggle.checked); notify('已更新中/低优先级提醒的弹窗设置') }
-    popupToggleRow.append(el('span', '允许中/低优先级提醒弹窗（默认只静默记录）'), popupToggle)
+    popupToggleRow.append(el('span', '中/低优先级偏离也弹窗提醒'), popupToggle)
     box.append(popupToggleRow)
 
     if (items.length) {
@@ -3624,8 +4021,8 @@
       $('driftBody').textContent = alert.summary
       const promptText = alert.mainModelCheckPrompt || alert.summary
       $('driftSendHint').textContent = hostCapabilities?.message
-        ? '点「直接发到当前对话核实」会把核实请求作为一条用户消息直接发送给当前会话的主模型（不会只填进输入框）。在 ZCode 上按你的交互偏好排队处理，不打断主模型正在进行的回复；其他宿主可能立即发送。'
-        : '当前宿主不支持直接发送消息，可以复制核实内容后自己粘贴到会话输入框发送。'
+        ? '发送到对话将直接提交为一条新消息；如不想立即发送，可先复制内容。'
+        : '当前宿主不支持直接发送，请复制内容后粘贴到对话中。'
       $('driftSendMain').hidden = !hostCapabilities?.message
       const dismissDialog = async resolution => {
         const res = await bound('qa_assist', { action: 'resolve_drift', alertId: alert.id, resolution })
@@ -3711,7 +4108,7 @@
     box.append(toolbar)
     if (family.conflicts?.length) {
       const warn = el('div'); warn.className = 'banner banner-warn'
-      warn.append(el('span', '编排提示：' + family.conflicts.join('；')))
+      warn.append(el('span', '依赖提示：' + family.conflicts.join('；')))
       box.append(warn)
     }
     const searchRow = el('div'); searchRow.className = 'row'; searchRow.style.margin = '8px 0'
@@ -3881,7 +4278,7 @@
     try { origin = new URL(cfg.baseUrl).origin }
     catch { return notify('模型 Base URL 无效，请先在设置中检查并保存。', true) }
     const data = params.prompt ? '输入的问题' : params.defectId ? '缺陷摘要与预期行为' :
-      cfg.dataScope === 'diff-and-errors' ? '运行摘要、变更统计及可用的错误尾部' : '运行摘要'
+      cfg.dataScope === 'diff-and-errors' ? ['运行摘要、变更统计及可用的错误尾部',cfg.allowReviewDiff !== false && '代码差异',cfg.allowReviewTests !== false && '相关测试源码'].filter(Boolean).join('、') : '运行摘要'
     if (!await confirmAction({title:'发送给分析模型？',body:'将把' + data + '发送至 ' + origin +
       '，使用模型 ' + (cfg.model || '默认模型') + '。本次请求可能产生费用。',confirmLabel:'发送分析'})) return
     perform(async () => {
@@ -3899,10 +4296,7 @@
       container.append(box)
       const gm = await bound('gate_model', { action: 'get' })
       current.gateModel = gm
-      if (!modelDirty) {
-        renderGateModel(gm)
-        if (params.prompt && $('modelOutput')) $('modelOutput').replaceChildren(box)
-      }
+      if (!modelDirty) renderGateModel(gm)
       for (const button of document.querySelectorAll('[data-analysis]')) {
         button.disabled = gm.remainingCallsToday <= 0
         button.textContent = button.dataset.analysis + '（' + quotaText(gm) + '）'
@@ -4002,11 +4396,20 @@
     for (const [val, lbl] of Object.entries(authLabels)) authMode.add(new Option(lbl, val))
     authMode.value = draft ? draft.authMode : (layer.authMode ?? '')
 
-    const dataScopeLabels = { 'summary-only':'仅发送运行摘要', 'diff-and-errors':'发送变更统计与错误尾部' }
+    const dataScopeLabels = { 'summary-only':'仅发送运行摘要', 'diff-and-errors':'发送代码差异、相关测试片段与错误尾部' }
     const dataScope = el('select')
     dataScope.add(new Option(fallbackText('dataScope', dataScopeLabels[inherited.dataScope || 'summary-only'] || inherited.dataScope || '仅发送运行摘要'), ''))
     for (const [val, lbl] of Object.entries(dataScopeLabels)) dataScope.add(new Option(lbl, val))
     dataScope.value = draft ? draft.dataScope : (layer.dataScope ?? '')
+    const reviewConsent = {}
+    for (const key of ['allowReviewDiff','allowReviewTests']) {
+      const select = el('select')
+      select.add(new Option(fallbackText(key, inherited[key] ? '允许' : '关闭'), ''))
+      select.add(new Option('关闭','false'))
+      select.add(new Option('允许','true'))
+      select.value = draft?.[key] ?? (layer[key] === undefined ? '' : String(layer[key]))
+      reviewConsent[key] = select
+    }
 
     const skillContent = el('select')
     skillContent.add(new Option(fallbackText('allowSkillContent', inherited.allowSkillContent ? '允许' : '关闭'), ''))
@@ -4042,31 +4445,33 @@
     unlimitedChk.checked = maxCallsVal === '0' || (maxCallsVal === '' && layer.maxCallsPerDay === 0)
     unlimitedChk.addEventListener('change', () => { if (unlimitedChk.checked) maxCalls.value = ''; syncModelDirty() })
     const unlimitedWrap = el('label'); unlimitedWrap.className = 'inline'; unlimitedWrap.style.gap = '6px'
-    unlimitedWrap.title = '打开后不设每日请求次数上限（适合本机自建或无限额代理）；关闭可填具体次数防误刷'
+    unlimitedWrap.title = '不限制每日请求次数；关闭后按设定次数限额'
     unlimitedWrap.append(unlimitedChk, el('span', '不限次数'))
     const maxCallsField = line('每日上限（含连接测试及失败请求）', maxCalls)
     maxCallsField.append(unlimitedWrap)
 
-    const timeoutMs = el('input'); timeoutMs.type = 'number'; timeoutMs.min = '1000'; timeoutMs.max = '60000'
-    timeoutMs.value = draft ? draft.timeoutMs : (layer.timeoutMs !== undefined ? String(layer.timeoutMs) : '')
-    timeoutMs.placeholder = `${fallbackPrefix('timeoutMs')}：${inherited.timeoutMs ?? 15000}`
-    const maxOutputTokens = el('input'); maxOutputTokens.type = 'number'; maxOutputTokens.min = '64'; maxOutputTokens.max = '4096'
+    const msToSecStr = v => v !== undefined && Number.isFinite(Number(v)) ? String(Math.max(1, Math.round(Number(v) / 1000))) : ''
+    const secToMs = v => Math.round(Number(v) * 1000)
+    const timeoutSec = el('input'); timeoutSec.type = 'number'; timeoutSec.min = '1'; timeoutSec.max = '3600'; timeoutSec.step = '1'
+    timeoutSec.value = draft ? (draft.timeoutSec ?? '') : msToSecStr(layer.timeoutMs)
+    timeoutSec.placeholder = `${fallbackPrefix('timeoutMs')}：${Math.round((inherited.timeoutMs ?? 300000) / 1000)} 秒`
+    const maxOutputTokens = el('input'); maxOutputTokens.type = 'number'; maxOutputTokens.min = '64'; maxOutputTokens.max = '8192'
     maxOutputTokens.value = draft ? draft.maxOutputTokens : (layer.maxOutputTokens !== undefined ? String(layer.maxOutputTokens) : '')
-    maxOutputTokens.placeholder = `${fallbackPrefix('maxOutputTokens')}：${inherited.maxOutputTokens ?? 1024}`
+    maxOutputTokens.placeholder = `${fallbackPrefix('maxOutputTokens')}：${inherited.maxOutputTokens ?? 2048}`
     const maxInputChars = el('input'); maxInputChars.type = 'number'; maxInputChars.min = '500'; maxInputChars.max = '128000'
     maxInputChars.value = draft ? (draft.maxInputChars ?? '') : (layer.maxInputChars !== undefined ? String(layer.maxInputChars) : '')
     maxInputChars.placeholder = `${fallbackPrefix('maxInputChars')}：${inherited.maxInputChars ?? 24000} 字`
-    maxInputChars.title = '单次请求最多发送多少字符给模型（最大 128000）。超出会自动截断，越长消耗的 Token 越多。'
+    maxInputChars.title = '单次发送的最大字符数（上限 128000），超出部分自动截断'
     const reasoningSel = el('select')
-    reasoningSel.add(new Option('默认（跟随模型服务商设置）', ''))
-    reasoningSel.add(new Option('低（更快、省 Token）', 'low'))
-    reasoningSel.add(new Option('中（均衡）', 'medium'))
-    reasoningSel.add(new Option('高（更深入推理，较慢）', 'high'))
+    reasoningSel.add(new Option('默认', ''))
+    reasoningSel.add(new Option('低', 'low'))
+    reasoningSel.add(new Option('中', 'medium'))
+    reasoningSel.add(new Option('高', 'high'))
     reasoningSel.value = draft ? (draft.reasoningEffort ?? '') : (layer.reasoningEffort || '')
-    reasoningSel.title = '控制模型思考深度：会按提供商映射为 reasoning_effort / thinking / thinkingConfig；选默认则不传该参数，兼容性最好。'
+    reasoningSel.title = '控制模型推理深度，选「默认」时不附带该参数'
 
     const envRow = line('环境变量', apiKeyEnv)
-    const keyRow = line('API Key', apiKey, '本机文件以明文保存密钥。可改用环境变量，避免在面板输入密钥。')
+    const keyRow = line('API Key', apiKey, '密钥将保存于本机配置；推荐改用环境变量')
     apiKey.autocomplete = 'new-password'
     const hostAuthNote = el('small', '请求不附带本机密钥，仅适用于已提供授权的服务端。')
     const otherSecret = !scopeSecret.hasApiKey && !draftCopySecretFrom && cfg.hasApiKey && cfg.apiKeySource && !cfg.apiKeySource.startsWith('env:')
@@ -4100,7 +4505,7 @@
     const health = cfg.health || {}
     const layerTriggers = layer.autoTriggers && typeof layer.autoTriggers === 'object' ? layer.autoTriggers : {}
     const baseTriggers = { failureDiagnosis: true, blindSpotScan: true, l5AutoDraft: false, goalDrift: true, ...(inherited.autoTriggers || {}) }
-    const baseTriggersAll = { ...baseTriggers, autoReview: false }
+    const baseTriggersAll = { autoReview: false, ...baseTriggers }
     const triggers = { ...baseTriggersAll, ...layerTriggers }
     const triggerBox = el('div')
     triggerBox.append(el('div', '自动辅助'))
@@ -4110,16 +4515,17 @@
     triggerBox.append(trigNote)
     const triggerMeta = [
       ['failureDiagnosis', '失败归因'],
-      ['blindSpotScan', '盲区聚合'],
+      ['blindSpotScan', '补测分析'],
       ['l5AutoDraft', '资产起草'],
       ['goalDrift', '目标偏离提醒'],
-      ['autoReview', '自动复核未复核拦截（仅限确认/误拦，可人工改判）'],
+      ['autoReview', '自动复核未处理拦截'],
     ]
     const triggerChecks = {}
     for (const [k, labelText] of triggerMeta) {
       const lbl = el('label'); lbl.className = 'row field'
+      if (k === 'autoReview') lbl.title = '仅处理有失败证据的拦截。需要扩展数据范围，模型结论可由人工确认或修改'
       const chk = el('input'); chk.type = 'checkbox'; chk.className = 'switch'
-      chk.checked = draft?.autoTriggers ? draft.autoTriggers[k] !== false : triggers[k] !== false
+      chk.checked = draft?.autoTriggers?.[k] ?? triggers[k] ?? false
       chk.addEventListener('change', () => { draftInheritTriggers = false })
       triggerChecks[k] = chk
       lbl.append(el('span', labelText), chk)
@@ -4130,7 +4536,7 @@
     const metricsWrap = el('div'); metricsWrap.className = 'inline'
     metricsWrap.append(
       pill('校验通过率 ' + schemaRate),
-      pill('均值 ' + (health.avgLatencyMs || 0) + 'ms'),
+      pill('均值 ' + formatDuration(health.avgLatencyMs || 0)),
     )
     if (health.circuitOpen) metricsWrap.append(pill('试探恢复中', 'warn'))
     healthRow.append(metricsWrap)
@@ -4164,13 +4570,14 @@
       setIfChanged('provider', provider.value, layer.provider)
       setIfChanged('authMode', authMode.value, layer.authMode)
       setIfChanged('dataScope', dataScope.value, layer.dataScope)
+      for (const [key,select] of Object.entries(reviewConsent)) setIfChanged(key,select.value,layer[key],v=>v==='true')
       setIfChanged('allowSkillContent', skillContent.value, layer.allowSkillContent, v => v === 'true')
       setIfChanged('baseUrl', baseUrl.value.trim(), layer.baseUrl, v => v, true)
       setIfChanged('model', model.value.trim(), layer.model, v => v, true)
       if (!envRow.hidden) setIfChanged('apiKeyEnv', apiKeyEnv.value.trim(), layer.apiKeyEnv, v => v, true)
       const maxCallsRaw = unlimitedChk.checked ? '0' : maxCalls.value.trim()
       setIfChanged('maxCallsPerDay', maxCallsRaw, layer.maxCallsPerDay, Number)
-      setIfChanged('timeoutMs', timeoutMs.value.trim(), layer.timeoutMs, Number)
+      setIfChanged('timeoutMs', timeoutSec.value.trim(), layer.timeoutMs, secToMs)
       setIfChanged('maxOutputTokens', maxOutputTokens.value.trim(), layer.maxOutputTokens, Number)
       setIfChanged('maxInputChars', maxInputChars.value.trim(), layer.maxInputChars, Number)
       setIfChanged('reasoningEffort', reasoningSel.value, layer.reasoningEffort)
@@ -4196,6 +4603,7 @@
       provider: provider.value,
       authMode: authMode.value,
       dataScope: dataScope.value,
+      ...Object.fromEntries(Object.entries(reviewConsent).map(([k,s])=>[k,s.value])),
       allowSkillContent: skillContent.value,
       baseUrl: baseUrl.value,
       model: model.value,
@@ -4203,7 +4611,7 @@
       apiKey: apiKey.value,
       maxCallsPerDay: maxCalls.value,
       unlimitedCalls: unlimitedChk.checked,
-      timeoutMs: timeoutMs.value,
+      timeoutSec: timeoutSec.value,
       maxOutputTokens: maxOutputTokens.value,
       maxInputChars: maxInputChars.value,
       reasoningEffort: reasoningSel.value,
@@ -4253,7 +4661,7 @@
 
     const adv = el('details')
     adv.append(el('summary', '高级参数（超时 / Token / 上下文 / 推理强度）'),
-      line('超时时间（ms）', timeoutMs), line('最大输出 Token', maxOutputTokens),
+      line('超时时间（秒）', timeoutSec), line('最大输出 Token', maxOutputTokens),
       line('单次上下文上限（字符，500–128000）', maxInputChars), line('推理强度', reasoningSel))
     const keySourceText = !cfg.apiKeySource ? ''
       : cfg.apiKeySource === 'global' ? '个人全局默认'
@@ -4275,12 +4683,13 @@
         if (projLayer.provider !== undefined) provider.value = projLayer.provider
         if (projLayer.authMode !== undefined) authMode.value = projLayer.authMode
         if (projLayer.dataScope !== undefined) dataScope.value = projLayer.dataScope
+        for (const [key,select] of Object.entries(reviewConsent)) if (projLayer[key] !== undefined) select.value = String(projLayer[key])
         if (projLayer.allowSkillContent !== undefined) skillContent.value = String(projLayer.allowSkillContent)
         if (projLayer.baseUrl !== undefined) baseUrl.value = projLayer.baseUrl
         if (projLayer.model !== undefined) model.value = projLayer.model
         if (projLayer.apiKeyEnv !== undefined) apiKeyEnv.value = projLayer.apiKeyEnv
         if (projLayer.maxCallsPerDay !== undefined) { maxCalls.value = projLayer.maxCallsPerDay === 0 ? '' : String(projLayer.maxCallsPerDay); unlimitedChk.checked = projLayer.maxCallsPerDay === 0 }
-        if (projLayer.timeoutMs !== undefined) timeoutMs.value = String(projLayer.timeoutMs)
+        if (projLayer.timeoutMs !== undefined) timeoutSec.value = msToSecStr(projLayer.timeoutMs)
         if (projLayer.maxOutputTokens !== undefined) maxOutputTokens.value = String(projLayer.maxOutputTokens)
         if (projLayer.maxInputChars !== undefined) maxInputChars.value = String(projLayer.maxInputChars)
         if (projLayer.reasoningEffort !== undefined) reasoningSel.value = projLayer.reasoningEffort || ''
@@ -4309,6 +4718,7 @@
         provider.value = ''
         authMode.value = ''
         dataScope.value = ''
+        for (const select of Object.values(reviewConsent)) select.value = ''
         skillContent.value = ''
         baseUrl.value = ''
         model.value = ''
@@ -4316,7 +4726,7 @@
         apiKey.value = ''
         maxCalls.value = ''
         unlimitedChk.checked = layer.maxCallsPerDay === 0
-        timeoutMs.value = ''
+        timeoutSec.value = ''
         maxOutputTokens.value = ''
         maxInputChars.value = ''
         reasoningSel.value = ''
@@ -4336,14 +4746,18 @@
       stat('生效凭据', cfg.hasApiKey ? (cfg.apiKeyPreview || '已配置') + (keySourceText ? `（${keySourceText}）` : '') : '未配置'),
       helperRow, line('启用', enabled), line('提供商', provider), line('认证方式', authMode),
       line('Base URL', baseUrl), line('模型', model), keyRow, clearWrap, otherSecretNote, envRow, hostAuthNote,
-      line('运行数据范围', dataScope), line('单独授权技能正文', skillContent), maxCallsField, triggerBox, adv,
+      line('运行数据范围', dataScope),
+      line('复核时发送代码差异', reviewConsent.allowReviewDiff, '仅扩展范围生效，含手动、批量及自动复核'),
+      line('复核时发送失败测试源码', reviewConsent.allowReviewTests, '仅扩展范围生效，只发送能核对来源的测试片段'),
+      line('单独授权技能正文', skillContent), maxCallsField, triggerBox, adv,
     ]
     if (!isGlobal) {
-      const jumpRow = el('div'); jumpRow.style.textAlign = 'right'
-      const jumpBtn = el('button', '去全局设置修改模型默认 →'); jumpBtn.type = 'button'; jumpBtn.className = 'settings-jump'
+      const subRow = el('div'); subRow.className = 'section-sub-row'
+      const subText = el('p', '当前项目默认继承全局设置。'); subText.className = 'section-sub'
+      const jumpBtn = el('button', '全局默认'); jumpBtn.type = 'button'; jumpBtn.className = 'settings-jump'
       jumpBtn.onclick = () => openGlobalSettingsView('model')
-      jumpRow.append(jumpBtn)
-      nodes.unshift(jumpRow)
+      subRow.append(subText, jumpBtn)
+      nodes.unshift(subRow)
     }
     box.append(scopeRow, ...nodes)
 
@@ -4351,7 +4765,7 @@
     const saveBtn = el('button', `保存到${scopeLabel}`); saveBtn.type = 'button'; saveBtn.className = 'primary'
     saveBtn.disabled = !packEnabled
     saveBtn.onclick = () => {
-      for (const input of [maxCalls, timeoutMs, maxOutputTokens, maxInputChars]) {
+      for (const input of [maxCalls, timeoutSec, maxOutputTokens, maxInputChars]) {
         if (!input.validity.valid) { adv.open = true; input.reportValidity(); return }
       }
       return saveModel()
@@ -4378,7 +4792,7 @@
       addStr('baseUrl', baseUrl.value.trim())
       addStr('model', model.value.trim())
       if (!envRow.hidden) addStr('apiKeyEnv', apiKeyEnv.value.trim())
-      if (timeoutMs.value.trim() !== '') draftArgs.timeoutMs = Number(timeoutMs.value.trim())
+      if (timeoutSec.value.trim() !== '') draftArgs.timeoutMs = secToMs(timeoutSec.value.trim())
       else if (layer.timeoutMs !== undefined) inherit.push('timeoutMs')
       if (maxOutputTokens.value.trim() !== '') draftArgs.maxOutputTokens = Number(maxOutputTokens.value.trim())
       if (maxInputChars.value.trim() !== '') draftArgs.maxInputChars = Number(maxInputChars.value.trim())
@@ -4441,7 +4855,7 @@
     }
 
     testBtn.onclick = async () => {
-      if (timeoutMs.value && !timeoutMs.validity.valid) { adv.open = true; timeoutMs.reportValidity(); return }
+      if (timeoutSec.value && !timeoutSec.validity.valid) { adv.open = true; timeoutSec.reportValidity(); return }
       await perform(async () => {
         const currentChanged = buildModelPatch().changed > 0
         const res = await call('gate_model', { action: 'test_connection', ...buildTestDraft() })
@@ -4496,6 +4910,15 @@
     box.append(actions, testHint, testResultBox)
   }
 
+  function isRuleDeterminedRun(run) {
+    if (!run) return false
+    const isBlock = run.decision === 'block'
+    const isCleanPass = run.decision === 'pass' && run.testResult === 'passed'
+    const isLargeChange = run.decision === 'unevaluated' && run.reason === 'large-change'
+    const isCoverageReduced = run.decision === 'unevaluated' && run.reason === 'coverage-reduced'
+    return !isBlock && !isCleanPass && !isLargeChange && !isCoverageReduced
+  }
+
   function buildRecordButton(r) {
     const item = el('button')
     item.type = 'button'
@@ -4507,8 +4930,13 @@
     const dot = el('span'); dot.className = 'dot dot-' + (runTone(r) || 'muted')
     title.append(dot, el('span', outcome(r)))
     const metaRight = el('span'); metaRight.className = 'inline'
-    if (r.review) metaRight.append(pill(verdicts[r.review.verdict] || '已复核', r.review.verdict === 'confirmed' ? 'ok' : 'warn'))
-    else if (Number.isFinite(r.durationMs)) metaRight.append(el('small', formatDuration(r.durationMs)))
+    if (r.review) {
+      metaRight.append(pill(verdicts[r.review.verdict] || '已复核', r.review.verdict === 'confirmed' ? 'ok' : 'warn'))
+    } else {
+      if (isRuleDeterminedRun(r)) metaRight.append(pill('规则已定性'))
+      else if (r.decision === 'block') metaRight.append(pill('待复核', 'warn'))
+      if (Number.isFinite(r.durationMs)) metaRight.append(el('small', formatDuration(r.durationMs)))
+    }
     head.append(title, metaRight)
     const sub = el('small', [relativeTime(r.at) || when(r.at), r.trigger === 'stop' ? '自动收工检查' : triggers[r.trigger] || '', r.runner,
       { full:'全部测试', subset:'部分测试', none:'未执行' }[r.scope],
@@ -4527,18 +4955,16 @@
     const panel = $('detail')
     panel.replaceChildren()
 
-    const head = el('div'); head.className = 'row'
-    const titleWrap = el('div'); titleWrap.className = 'inline'
+    const head = el('div'); head.className = 'detail-header'
+    const headLeft = el('div'); headLeft.className = 'detail-header-left'
+    const titleWrap = el('div'); titleWrap.className = 'detail-title-row'
     const h2 = el('strong', '运行详情'); h2.className = 'detail-title'
-    const closeDetailBtn = el('button', '收起'); closeDetailBtn.type = 'button'; closeDetailBtn.className = 'plain link sm'
-    closeDetailBtn.onclick = (e) => { e.stopPropagation(); collapseRunDetail() }
-    titleWrap.append(h2, pill(outcome(run), runTone(run)), closeDetailBtn)
-    const toolBtns = el('div'); toolBtns.className = 'inline'
-    const copyId = el('button', '复制 ID'); copyId.type = 'button'; copyId.className = 'plain link sm'
-    copyId.onclick = () => copyText(run.id, '已复制运行 ID', copyId)
-    toolBtns.append(copyId)
+    titleWrap.append(h2, pill(outcome(run), runTone(run)))
+    const subInfo = el('small', info(run)); subInfo.className = 'muted'
+    headLeft.append(titleWrap, subInfo)
+    const toolBtns = el('div'); toolBtns.className = 'detail-toolbar'
     if (run.decision === 'block' || run.testResult === 'failed') {
-      const diagBtn = el('button', '失败归因诊断'); diagBtn.type = 'button'; diagBtn.className = 'plain link sm'
+      const diagBtn = el('button', '失败归因诊断'); diagBtn.type = 'button'; diagBtn.className = 'ghost-btn sm'
       diagBtn.onclick = () => perform(async () => {
         await bound('qa_assist', { action: 'diagnose', runId: run.id })
         current.qa = await bound('qa_assist', { action: 'status' })
@@ -4558,27 +4984,61 @@
       toolBtns.append(diagBtn)
     }
     if (hostCapabilities?.message && (run.decision === 'block' || run.testResult === 'failed')) {
-      const ask = el('button', '发到当前对话排查'); ask.type = 'button'; ask.className = 'plain link sm'
+      const ask = el('button', '发到当前对话排查'); ask.type = 'button'; ask.className = 'ghost-btn sm'
       ask.onclick = () => {
         const failing = (run.attempts || []).flatMap(a => a.failing || []).slice(0, 10)
         sendToChat(`请帮我排查项目「${current.project.name}」的测试运行 ${run.id}：${outcome(run)}（${reasons[run.reason] || run.reason || ''}）。${failing.length ? '失败用例：' + failing.join('、') : ''}`, { actionLabel: '发送失败排查请求' })
       }
       toolBtns.append(ask)
     }
-    head.append(titleWrap, toolBtns)
-    panel.append(head, el('p', info(run)),
-      stat('触发方式', triggers[run.trigger] || run.trigger || '未知'),
-      stat('耗时', formatDuration(run.durationMs)),
-      stat('模块', run.module === '.' || !run.module ? '项目根目录' : run.module))
-    if (run.messages?.length) panel.append(el('p', run.messages.join(' '), 'muted'))
-    if (run.referenceOnly) panel.append(el('p', '注意：本次运行入口与保护基线不一致，结果仅供参考，未修改保护基线。', 'muted'))
-    if (run.schedule) panel.append(stat('选择依据', ({
+    const copyId = el('button', '复制 ID'); copyId.type = 'button'; copyId.className = 'ghost-btn sm'
+    copyId.onclick = () => copyText(run.id, '已复制运行 ID', copyId)
+    const closeDetailBtn = el('button', '收起'); closeDetailBtn.type = 'button'; closeDetailBtn.className = 'plain sm'
+    closeDetailBtn.onclick = (e) => { e.stopPropagation(); collapseRunDetail() }
+    toolBtns.append(copyId, closeDetailBtn)
+    head.append(headLeft, toolBtns)
+
+    const metaGrid = el('div'); metaGrid.className = 'meta-grid'
+    const addMeta = (label, value) => {
+      const cell = el('div'); cell.className = 'meta-cell'
+      cell.append(el('small', label), el('strong', value))
+      metaGrid.append(cell)
+    }
+    addMeta('触发方式', triggers[run.trigger] || run.trigger || '未知')
+    addMeta('耗时', formatDuration(run.durationMs))
+    addMeta('模块', run.module === '.' || !run.module ? '项目根目录' : run.module)
+    if (run.schedule) addMeta('选择依据', ({
       prepare:'采集修改前基线', strict:'严格全量', affected:'受影响目标', unmapped:'无法完整映射，检查全部',
       'full-requested':'指定全量', 'shared-config':'配置或依赖变化', 'shared-code':'公共代码变化',
       'large-change':'大范围改动', 'subset-fallback':'子集失败，回退全量'
-    })[run.schedule.reason] || run.schedule.reason))
-    if (run.repeatOf) panel.append(stat('重复问题', run.repeatOf))
-    if (run.parentRunId) panel.append(stat('复验来源', run.parentRunId))
+    })[run.schedule.reason] || run.schedule.reason)
+    if (run.repeatOf) addMeta('重复问题', run.repeatOf)
+    if (run.parentRunId) addMeta('复验来源', run.parentRunId)
+    panel.append(head, metaGrid)
+
+    if (run.messages?.length) {
+      const fullMsg = run.messages.join(' ')
+      const callout = el('div'); callout.className = 'detail-callout' + (runTone(run) === 'ok' ? ' is-ok' : '')
+      if (fullMsg.length > 160) {
+        const p = el('p', fullMsg.slice(0, 150) + '…')
+        const toggle = el('button', '展开完整说明'); toggle.type = 'button'; toggle.className = 'ghost-btn sm'
+        let expanded = false
+        toggle.onclick = () => {
+          expanded = !expanded
+          p.textContent = expanded ? fullMsg : fullMsg.slice(0, 150) + '…'
+          toggle.textContent = expanded ? '收起说明' : '展开完整说明'
+        }
+        callout.append(p, toggle)
+      } else {
+        callout.append(el('p', fullMsg))
+      }
+      panel.append(callout)
+    }
+    if (run.referenceOnly) {
+      const callout = el('div'); callout.className = 'detail-callout'
+      callout.append(el('p', '注意：本次运行入口与保护基线不一致，结果仅供参考，未修改保护基线。'))
+      panel.append(callout)
+    }
     const diagnostic = current?.qa?.recentDiagnoses?.find(item=>item.runId === run.id)
     if (diagnostic) {
       const diag = el('details')
@@ -4599,24 +5059,122 @@
     const alertCount = failingNames.length + problems.length + (run.changedAssertions?.length || 0) +
       (run.assetChanges?.length || 0) + (run.missingCases?.length || 0)
     if (alertCount) {
-      const fBox = el('div'); fBox.className = 'failure-box'
-      fBox.append(el('h3', '失败与异常摘要 · ' + alertCount))
-      for (const msg of problems) fBox.append(el('p', msg))
-      for (const name of failingNames) {
-        const row = el('div'); row.className = 'row stat'
-        const nm = el('span', name); nm.style.color = 'var(--danger)'
-        const cp = el('button', '复制'); cp.type = 'button'; cp.className = 'plain link sm'
-        cp.onclick = () => copyText(name, '已复制失败用例名', cp)
-        row.append(nm, cp)
-        fBox.append(row)
+      const fBox = el('details'); fBox.className = 'failure-box'; fBox.open = true
+      const fSum = el('summary')
+      const fTitle = el('span', '失败与异常摘要')
+      fTitle.append(' ', pill(alertCount + ' 项', 'danger'))
+      fSum.append(fTitle)
+      fBox.append(fSum)
+
+      const buildFailureGroup = (title, items, { defaultOpen = false, searchable = false, copyTextFn, renderItem } = {}) => {
+        if (!items?.length) return
+        const grp = el('details'); grp.className = 'fold-sub failure-group'; grp.open = defaultOpen
+        const sum = el('summary')
+        const headSpan = el('span'); headSpan.className = 'fail-group-head'
+        headSpan.append(el('span', title), pill(items.length + ' 项', 'danger'))
+        sum.append(headSpan)
+        grp.append(sum)
+
+        const list = el('div'); list.className = 'scroll-list'
+        const toolbar = el('div'); toolbar.className = 'fail-toolbar'
+        let searchInput = null
+        let countNote = null
+        const drawRows = q => {
+          const kw = String(q || '').trim().toLowerCase()
+          const matched = kw
+            ? items.map((item, idx) => ({ item, idx })).filter(({ item }) => String(typeof item === 'string' ? item : (item?.file || item)).toLowerCase().includes(kw))
+            : items.map((item, idx) => ({ item, idx }))
+          list.replaceChildren()
+          if (!matched.length) {
+            const empty = el('p', '没有匹配的项目'); empty.className = 'muted'
+            empty.style.padding = '10px 4px'
+            list.append(empty)
+          } else {
+            for (const { item, idx } of matched) list.append(renderItem(item, idx))
+          }
+          if (countNote) countNote.textContent = kw ? `匹配 ${matched.length} / ${items.length}` : `共 ${items.length} 项`
+        }
+        if (searchable && items.length > 8) {
+          searchInput = el('input'); searchInput.type = 'search'; searchInput.className = 'fail-search'
+          searchInput.placeholder = `筛选${title}…`
+          searchInput.setAttribute('aria-label', `筛选${title}`)
+          searchInput.oninput = () => drawRows(searchInput.value)
+          countNote = el('small', `共 ${items.length} 项`); countNote.className = 'muted'
+          toolbar.append(searchInput, countNote)
+        }
+        if (copyTextFn && items.length > 1) {
+          const copyAll = el('button', '复制全部'); copyAll.type = 'button'; copyAll.className = 'ghost-btn sm'
+          copyAll.onclick = () => copyText(copyTextFn(), `已复制全部${title}`, copyAll)
+          toolbar.append(copyAll)
+        }
+        if (toolbar.childElementCount) grp.append(toolbar)
+        grp.append(list)
+        drawRows('')
+        fBox.append(grp)
       }
-      for (const name of run.changedAssertions || []) fBox.append(stat('请核对原测试断言', name))
-      for (const d of run.assetChanges || []) {
-        const w = el('div'); w.className = 'row stat'
-        w.append(fileLink(d.file), el('span', d.reason === 'samples' ? '输入或预期变化 · ' + d.previous + ' → ' + d.current + ' 项' : d.reason === 'range' ? '覆盖区间缩减' : '调用入口或模板变化'))
-        fBox.append(w)
-      }
-      for (const name of run.missingCases || []) fBox.append(stat('缺少受保护用例', name))
+
+      buildFailureGroup('运行异常', problems, {
+        defaultOpen: true,
+        copyTextFn: () => problems.join('\n'),
+        renderItem: (msg, idx) => {
+          const row = el('div'); row.className = 'fail-row'
+          const n = el('span', '#' + (idx + 1)); n.className = 'fail-idx'
+          const txt = el('span', msg); txt.className = 'fail-name is-danger'
+          row.append(n, txt)
+          return row
+        },
+      })
+      buildFailureGroup('失败用例', failingNames, {
+        defaultOpen: failingNames.length <= 8,
+        searchable: true,
+        copyTextFn: () => failingNames.join('\n'),
+        renderItem: (name, idx) => {
+          const row = el('div'); row.className = 'fail-row'
+          const n = el('span', '#' + (idx + 1)); n.className = 'fail-idx'
+          const nm = el('span', name); nm.className = 'fail-name is-danger'
+          const cp = el('button', '复制'); cp.type = 'button'; cp.className = 'ghost-btn sm'
+          cp.onclick = () => copyText(name, '已复制失败用例名', cp)
+          row.append(n, nm, cp)
+          return row
+        },
+      })
+      buildFailureGroup('原测试断言变更', run.changedAssertions || [], {
+        defaultOpen: (run.changedAssertions?.length || 0) <= 5,
+        searchable: true,
+        copyTextFn: () => (run.changedAssertions || []).join('\n'),
+        renderItem: (name, idx) => {
+          const row = el('div'); row.className = 'fail-row'
+          const n = el('span', '#' + (idx + 1)); n.className = 'fail-idx'
+          const nm = el('span', name); nm.className = 'fail-name'
+          row.append(n, nm)
+          return row
+        },
+      })
+      buildFailureGroup('测试资产变化', run.assetChanges || [], {
+        defaultOpen: (run.assetChanges?.length || 0) <= 5,
+        renderItem: (d, idx) => {
+          const row = el('div'); row.className = 'fail-row'
+          const n = el('span', '#' + (idx + 1)); n.className = 'fail-idx'
+          const reason = el('span', d.reason === 'samples' ? '输入或预期变化 · ' + d.previous + ' → ' + d.current + ' 项' : d.reason === 'range' ? '覆盖区间缩减' : '调用入口或模板变化')
+          reason.className = 'muted'
+          row.append(n, fileLink(d.file), reason)
+          return row
+        },
+      })
+      buildFailureGroup('缺少受保护用例', run.missingCases || [], {
+        defaultOpen: (run.missingCases?.length || 0) <= 5,
+        searchable: true,
+        copyTextFn: () => (run.missingCases || []).join('\n'),
+        renderItem: (name, idx) => {
+          const row = el('div'); row.className = 'fail-row'
+          const n = el('span', '#' + (idx + 1)); n.className = 'fail-idx'
+          const nm = el('span', name); nm.className = 'fail-name'
+          const cp = el('button', '复制'); cp.type = 'button'; cp.className = 'ghost-btn sm'
+          cp.onclick = () => copyText(name, '已复制用例名', cp)
+          row.append(n, nm, cp)
+          return row
+        },
+      })
       panel.append(fBox)
     }
 
@@ -4641,18 +5199,28 @@
     if (run.review && !canReviseModelReview) {
       const rv = el('div'); rv.className = 'card card-soft'
       const rh = el('div'); rh.className = 'row'
-      rh.append(el('strong', '复核结果'), pill(verdicts[run.review.verdict] || run.review.verdict, run.review.verdict === 'confirmed' ? 'ok' : 'warn'))
+      rh.append(el('strong', '复核结果'), pill(verdictLabel(run.review.verdict, run), run.review.verdict === 'confirmed' ? 'ok' : 'warn'))
       rv.append(rh)
       if (run.review.note) rv.append(el('p', run.review.note))
       if (run.review.at) rv.append(el('small', when(run.review.at)))
+      panel.append(rv)
+    } else if (isRuleDeterminedRun(run) && !canReviseModelReview) {
+      const rv = el('div'); rv.className = 'card card-soft'
+      const rh = el('div'); rh.className = 'row'
+      rh.append(el('strong', '门禁判定'), pill('规则已定性'))
+      rv.append(rh, el('p', '该状态已由门禁规则直接定性（' + (reasons[run.reason] || run.reason || '规则定性') + '），无需人工复核或调用分析模型。'))
       panel.append(rv)
     } else {
       const review = el('details'); review.open = run.decision === 'block'
       const box = el('div'); box.className = 'review-box'
       const verdict = el('select'), note = el('input'), count = el('small', '0 / 500'), submit = el('button', canReviseModelReview ? '确认 / 修改复核结论' : '提交复核')
       submit.type = 'button'; submit.className = 'primary'
-      const options = run.decision === 'block' ? ['confirmed','false-block'] : run.testResult === 'passed' ? ['missed','false-green'] : ['missed']
-      verdict.append(new Option('选择结论', ''), ...options.map(k => new Option(verdicts[k], k)))
+      const options = run.decision === 'block'
+        ? ['confirmed', 'false-block']
+        : run.decision === 'pass' && run.testResult === 'passed'
+          ? ['confirmed', 'missed', 'false-green']
+          : ['confirmed', 'missed']
+      verdict.append(new Option('选择结论', ''), ...options.map(k => new Option(verdictLabel(k, run), k)))
       if (canReviseModelReview) { verdict.value = run.review.verdict; note.value = run.review.note || '' }
       verdict.setAttribute('aria-label','复核结论')
       note.setAttribute('aria-label','复核备注')
@@ -4674,8 +5242,27 @@
           perform(async () => {
             const s = await bound('qa_assist', { action: 'suggest_review', runId: run.id })
             if (s.verdict && options.includes(s.verdict)) { verdict.value = s.verdict; verdict.dispatchEvent(new Event('change')) }
-            if (s.note) { note.value = s.note; note.dispatchEvent(new Event('input')) }
-            notify(s.source === 'model' ? '已填入分析模型建议，请核对后点击提交' : '模型未给出建议，已按本地规则预填，可自行修改', s.source === 'model' ? 'ok' : undefined)
+            if (s.note && s.reason !== 'insufficient-evidence') { note.value = s.note; note.dispatchEvent(new Event('input')) }
+            const evLabels = { 'git-diff': '代码 Diff', 'commit-diff': '基线提交 Diff', 'protected-diff': '受保护测试基线 Diff', 'error-tail': '报错堆栈', 'test-snippet': '相关用例源码', 'gate-diagnostics': '门禁诊断与测试配置' }
+          const used = Array.isArray(s.evidenceUsed) && s.evidenceUsed.length
+            ? s.evidenceUsed.map(k => evLabels[k] || k).join(' + ')
+            : ''
+          notify(
+            s.source === 'model'
+              ? (used ? `已结合 ${used} 生成分析模型建议，请核对后点击提交` : '已填入分析模型建议，请核对后点击提交')
+              : s.reason === 'rule-determined'
+                ? '该状态由门禁规则直接定性，已按本地规则填入准确说明（无需调用模型）'
+                : s.reason === 'insufficient-evidence'
+                  ? (s.note || '缺少可核对的运行证据或输入预算不足，未调用模型')
+                  : s.reason === 'reasoning-token-exhausted'
+                    ? '模型思考耗尽了最大输出 Token，已按本地规则预填（可在设置调高最大输出 Token）'
+                    : s.reason === 'request-timeout'
+                      ? `分析模型请求超时（${s.timeoutSec || Math.round((current?.gateModel?.timeoutMs || 300000) / 1000)} 秒），已按本地规则预填，可在设置调大超时`
+                      : s.reason === 'request-failed'
+                        ? `分析模型请求失败，已按本地规则预填${s.error ? '：' + String(s.error).slice(0, 80) : ''}`
+                        : '模型未给出建议，已按本地规则预填，可自行修改',
+            s.source === 'model' ? 'ok' : undefined,
+          )
           }).finally(() => { if (suggestBtn.isConnected) { suggestBtn.disabled = false; suggestBtn.textContent = '让分析模型建议结论' } })
         }
         box.append(verdict, note, noteRow, suggestBtn, submit)
@@ -4687,7 +5274,7 @@
         if (!verdict.value) return notify('请选择复核结论', true)
         const registersDefect = !run.review && ['missed','false-green'].includes(verdict.value)
         const lockNote = canReviseModelReview ? '将以此结论覆盖模型先前的判断，保存后锁定不可再改。' : '本次结论提交后无法更改。'
-        if (!await confirmAction({ title:'提交「' + verdicts[verdict.value] + '」复核？',
+        if (!await confirmAction({ title:'提交「' + verdictLabel(verdict.value, run) + '」复核？',
           body:lockNote + (registersDefect ? '同时会登记项目缺陷。' : '') + (note.value ? '\n备注 · ' + note.value : ''),
           confirmLabel:'确认提交' })) return
         perform(async () => {
@@ -4751,10 +5338,12 @@
     if (run.changedFiles?.length) {
       const files = el('details')
       files.append(el('summary', '改动文件 · ' + run.changedFiles.length))
-      for (const file of run.changedFiles) files.append(fileLink(file))
+      const flist = el('div'); flist.className = 'scroll-list'
+      for (const file of run.changedFiles) flist.append(fileLink(file))
+      files.append(flist)
       panel.append(files)
     }
-    for (const d of panel.querySelectorAll('details')) d.classList.add('fold-sub')
+    for (const d of panel.querySelectorAll(':scope > details:not(.failure-box)')) d.classList.add('fold-sub')
     mountDetailUnderRecord(run.id)
   }
 
@@ -4839,7 +5428,7 @@
       $('records').replaceChildren()
       if (!selectedRunId || !page.items.some(r => r.id === selectedRunId)) {
         selectedRunId = null
-        const empty = el('div', '选择一条运行记录，查看证据并提交复核。')
+        const empty = el('div', '选择记录查看详情')
         empty.className = 'detail-empty'
         $('detail').replaceChildren(empty)
         if (home) home.hidden = true
@@ -4870,15 +5459,21 @@
     return tool(name, { binding, ...args }, opts)
   }
   async function refreshOverview({ fromPoll = false } = {}) {
+    const epoch = viewEpoch
+    const binding = current.project.binding
     const opts = fromPoll ? { silent: true } : {}
-    const page = await bound('project_overview', {}, opts)
+    const page = await boundWith(binding,'project_overview', {}, opts)
+    if (epoch !== viewEpoch || page.project?.binding !== binding) return
     const filtering = Object.values(appliedFilters).some(Boolean)
-    if (pinnedTask) pinnedTask = await bound('task_get',{id:pinnedTask.id, view:'full'}, opts)
-    const filtered = filtering ? await bound('runs_list', {offset:0, ...appliedFilters}, opts) : null
+    const task = pinnedTask && await boundWith(binding,'task_get',{id:pinnedTask.id, view:'full'}, opts)
+    const filtered = filtering ? await boundWith(binding,'runs_list', {offset:0, ...appliedFilters}, opts) : null
+    if (epoch !== viewEpoch) return
+    if (task) pinnedTask = task
     populate(page, {preserveFilters:true, fromPoll})
     if (filtered) records(filtered)
     if (selectedRunId && selectedTab === 'history') {
       const fresh = await bound('run_detail', {id:selectedRunId}, opts)
+      if (epoch !== viewEpoch || fresh.id !== selectedRunId) return
       const hasDraft = !!$('detail').querySelector('.review-box select')?.value || !!$('detail').querySelector('.review-box input')?.value
       const hasAnalysis = !!$('detail').querySelector('.analysis-box')
       if (fresh.review || (!hasDraft && !(fromPoll && hasAnalysis))) renderRunDetail(fresh)
@@ -4908,7 +5503,8 @@
     }
     if (!locked && current) {
       const noRunner = !current.runner
-      $('run').disabled = $('runDelivery').disabled = $('runFeedback').disabled = $('custom').disabled = noRunner
+      $('run').disabled = $('runDelivery').disabled = $('runFeedback').disabled = runInFlight || noRunner
+      if ($('custom')) $('custom').disabled = noRunner
       const once = $('scope').value === 'once'
       $('save').disabled = (once && noRunner) || !$('reloadSettings').hidden
       const taskEnabled = current.modules?.toolPacks?.taskL3 !== false
@@ -4986,10 +5582,19 @@
       if (res?.change) notify(formatSettingReceipt(res), 'ok')
     })
   }
-  function runTests(opts = {}, singleUse = false) {
-    perform(async () => {
-      const r = await bound('project_run', { ...opts, view: 'panel' })
-      const page = r.page || await bound('project_overview', {})
+  async function runTests(opts = {}, singleUse = false) {
+    if (runInFlight || !ready) return
+    const run = startProjectRun()
+    try {
+      const r = await boundWith(run.binding,'project_run', { ...opts, requestId:run.requestId, view: 'panel' })
+      if (!ownsRun(run)) return
+      if (r?.cancelled) {
+        notify(r.message || '已手动停止本次测试运行')
+        await refreshOverview()
+        return
+      }
+      const page = r.page || await boundWith(run.binding,'project_overview', {})
+      if (!ownsRun(run) || page.project?.binding !== run.binding) return
       if (singleUse) {
         settingsDirty = false
         $('scope').value = 'project'
@@ -4998,7 +5603,11 @@
       populate(page)
       if (!r.runId) notify(r.messages?.join(' ') || outcome(r), true)
       else notify('')
-    })
+    } catch (e) {
+      if (ownsRun(run)) notify(e.message || '运行失败', true)
+    } finally {
+      finishProjectRun(run)
+    }
   }
   async function loadRecords(offset, opts = {}) {
     return perform(async () => {
@@ -5045,11 +5654,12 @@
     })
   }
   function searchAssetsPage(append = false) {
+    const view = $('assets')
+    if (!view) return
     perform(async () => {
-      const query = append ? lastAssetQuery : $('assetQuery').value.trim()
+      const query = append ? lastAssetQuery : ($('assetQuery')?.value.trim() || '')
       if (!append) { lastAssetQuery = query; assetOffset = 0 }
       const assets = await bound('task_assets', { ...(query ? { query } : {}), offset: assetOffset })
-      const view = $('assets')
       if (!append) {
         view.replaceChildren()
         assetTotals = { methods: 0, tests: 0 }
@@ -5058,7 +5668,7 @@
         const empty = el('p','没有匹配的测试或方法，请检查关键词或清空后查看全部。')
         empty.className = 'empty-state'
         view.append(empty)
-        $('moreAssets').hidden = true
+        if ($('moreAssets')) $('moreAssets').hidden = true
         return notify('')
       }
       if (assets.methods.length) {
@@ -5097,7 +5707,7 @@
       }
       assetNext = assets.page?.next ?? null
       assetOffset = assetNext ?? 0
-      $('moreAssets').hidden = assetNext === null
+      if ($('moreAssets')) $('moreAssets').hidden = assetNext === null
       notify(assetNext !== null ? '已加载当前页，可继续加载更多。' : '搜索完成。')
     })
   }
@@ -5105,18 +5715,21 @@
   const paths = value => [...new Set(value.split(/\r?\n/).map(s => s.trim().replace(/\\/g,'/')).filter(Boolean))]
 
   function hideTaskList() {
-    $('taskList').hidden = true
-    $('taskList').replaceChildren()
-    $('recentTasks').setAttribute('aria-expanded','false')
+    if ($('taskList')) {
+      $('taskList').hidden = true
+      $('taskList').replaceChildren()
+    }
+    if ($('recentTasks')) $('recentTasks').setAttribute('aria-expanded','false')
   }
-  $('recentTasks').onclick = () => {
-    if (!$('taskList').hidden) return hideTaskList()
+  if ($('recentTasks')) $('recentTasks').onclick = () => {
+    const box = $('taskList')
+    if (!box) return
+    if (!box.hidden) return hideTaskList()
     perform(async () => {
       const page = await bound('project_overview',{view:'tasks'})
-      const box = $('taskList')
       box.replaceChildren(el('small',current.sessionAvailable ? '本次会话最近创建的 20 项任务' : '本项目中未绑定独立会话的最近 20 项任务'))
       box.hidden = false
-      $('recentTasks').setAttribute('aria-expanded','true')
+      $('recentTasks')?.setAttribute('aria-expanded','true')
       for (const task of page.items) {
         const button = el('button')
         button.type = 'button'
@@ -5134,11 +5747,15 @@
     })
   }
   function closeTaskForm() {
-    $('taskForm').hidden = true
-    $('taskForm').reset()
-    $('taskChecks').replaceChildren()
-    $('newTask').setAttribute('aria-expanded','false')
-    $('newTask').textContent = '＋ 新建任务'
+    if ($('taskForm')) {
+      $('taskForm').hidden = true
+      $('taskForm').reset()
+    }
+    if ($('taskChecks')) $('taskChecks').replaceChildren()
+    if ($('newTask')) {
+      $('newTask').setAttribute('aria-expanded','false')
+      $('newTask').textContent = '＋ 新建任务'
+    }
     taskDirty = false
   }
   function formField(label, name, placeholder, maxLength, multiline = false) {
@@ -5152,16 +5769,22 @@
     return wrap
   }
   function syncChecks() {
-    const rows = [...$('taskChecks').children]
+    const checksEl = $('taskChecks')
+    if (!checksEl) return
+    const rows = [...checksEl.children]
     rows.forEach((row,i) => {
       row.querySelector('strong').textContent = '验收条件 ' + (i+1)
       row.querySelector('button').hidden = rows.length < 2
     })
-    $('addCheck').disabled = rows.length >= 50
-    $('pureCheck').disabled = rows.length !== 1
-    if (rows.length !== 1) $('pureCheck').checked = false
+    if ($('addCheck')) $('addCheck').disabled = rows.length >= 50
+    if ($('pureCheck')) {
+      $('pureCheck').disabled = rows.length !== 1
+      if (rows.length !== 1) $('pureCheck').checked = false
+    }
   }
   function addCheck() {
+    const checksEl = $('taskChecks')
+    if (!checksEl) return
     const row = el('div'), head = el('div'), remove = el('button','移除')
     row.className = 'form-grid check-entry'
     head.className = 'row'
@@ -5171,40 +5794,42 @@
     head.append(el('strong'), remove)
     row.append(head, formField('预期行为','behavior','例如，折扣金额不得超过订单总价',300),
       formField('测试用例名','test','与测试代码中的用例名一致',500))
-    $('taskChecks').append(row)
+    checksEl.append(row)
     syncChecks()
     row.querySelector('input').focus()
   }
-  $('newTask').onclick = async () => {
-    if (!$('taskForm').hidden) {
+  if ($('newTask')) $('newTask').onclick = async () => {
+    const form = $('taskForm')
+    if (!form) return
+    if (!form.hidden) {
       if (!taskDirty || await discard('任务')) closeTaskForm()
       return
     }
-    $('taskForm').hidden = false
-    $('newTask').setAttribute('aria-expanded','true')
-    $('newTask').textContent = '收起表单'
+    form.hidden = false
+    $('newTask')?.setAttribute('aria-expanded','true')
+    if ($('newTask')) $('newTask').textContent = '收起表单'
     addCheck()
-    $('taskTitle').focus()
+    $('taskTitle')?.focus()
   }
-  $('taskForm').oninput = () => { taskDirty = true }
-  $('addCheck').onclick = addCheck
-  $('cancelTask').onclick = () => $('newTask').click()
-  $('taskForm').onsubmit = e => e.preventDefault()
-  $('createTask').onclick = () => {
-    if (!$('taskForm').reportValidity()) return
-    const checks = [...$('taskChecks').children].map(row => ({
+  if ($('taskForm')) $('taskForm').oninput = () => { taskDirty = true }
+  if ($('addCheck')) $('addCheck').onclick = addCheck
+  if ($('cancelTask')) $('cancelTask').onclick = () => $('newTask')?.click()
+  if ($('taskForm')) $('taskForm').onsubmit = e => e.preventDefault()
+  if ($('createTask')) $('createTask').onclick = () => {
+    if (!$('taskForm')?.reportValidity()) return
+    const checks = [...($('taskChecks')?.children || [])].map(row => ({
       behavior: row.querySelector('[name=behavior]').value.trim(),
       test: row.querySelector('[name=test]').value.trim()
     }))
     if (new Set(checks.map(c => c.test)).size !== checks.length) return notify('每项验收条件需要不同的用例名。',true)
-    const files = paths($('taskFiles').value)
+    const files = paths($('taskFiles')?.value || '')
     if (files.length > 50) return notify('授权文件最多 50 个。',true)
-    if ($('pureCheck').checked) {
+    if ($('pureCheck')?.checked) {
       if (!files.length) return notify('声明纯函数时请填写目标实现文件。',true)
       checks[0].pure = true
     }
     perform(async () => {
-      await bound('task_start', {title:$('taskTitle').value.trim(),files,checks})
+      await bound('task_start', {title:$('taskTitle')?.value.trim() || '',files,checks})
       closeTaskForm()
       pinnedTask = null
       hideTaskList()
@@ -5246,6 +5871,7 @@
   async function openProposal(defect) {
     if (proposalDefect && !await discard('候选')) return
     proposalDefect = defect
+    if ($('l5PipelineBox')) { $('l5PipelineBox').hidden = false; $('l5PipelineBox').open = true }
     $('proposalHeading').textContent = '为缺陷登记候选 · ' + (defect.summary || defect.id)
     $('proposal').hidden = false
     $('proposalKind').value = 'regression-test'
@@ -5293,16 +5919,13 @@
     editor()
     tab('settings')
   }
-  function defectHasInput() {
-    return [...document.querySelectorAll('#defectDraft input')].some(i => i.value.trim().length > 0)
-  }
   function reviewHasDraft() {
     const sel = $('detail').querySelector('.review-box select')
     const inp = $('detail').querySelector('.review-box input')
     return !!(sel?.value || inp?.value)
   }
   function hasDraft() {
-    return settingsDirty || modelDirty || taskDirty || proposalDirty || defectHasInput() || reviewHasDraft()
+    return settingsDirty || modelDirty || taskDirty || proposalDirty || reviewHasDraft()
   }
 
   // Event bindings
@@ -5325,6 +5948,8 @@
           return
         }
         const parts = [`已让分析模型复核 ${res.applied} 条`]
+        const insufficient = res.items?.filter(item => item.reason === 'insufficient-evidence').length
+        if (insufficient) parts.push(`${insufficient} 条证据不足，保留人工复核`)
         if (res.skipped) parts.push(`未写入 ${res.skipped} 条`)
         if (res.remaining) parts.push(`剩余未复核 ${res.remaining} 条`)
         if (res.stopReason === 'daily-budget-exceeded') parts.push('每日模型额度已用完，可明天再试或到全局设置调高额度')
@@ -5439,21 +6064,21 @@
     if (!r) return
     sendToChat(`请帮我排查项目「${current.project.name}」最近一次测试失败：${outcome(r)}（${reasons[r.reason] || r.reason || ''}，运行 ID：${r.id || '未知'}）。`, { actionLabel: '发送失败排查请求' })
   }
-  $('verifyTask').onclick = () => perform(async () => {
+  if ($('verifyTask')) $('verifyTask').onclick = () => perform(async () => {
     const { id, revision } = pinnedTask || current.task
     await bound('task_verify', { id, revision })
     await refreshOverview()
     notify('任务验证结束，请核对各项验收结果。')
   })
-  $('characterize').onclick = () => perform(async () => {
+  if ($('characterize')) $('characterize').onclick = () => perform(async () => {
     const { id, revision } = pinnedTask || current.task
     await bound('task_characterize', { id, revision })
     await refreshOverview()
   })
-  $('startTaskChat').onclick = () => sendToChat(`请在项目「${current.project.name}」中创建一个开发任务：我会说明要实现的功能、允许修改的文件和验收条件，请先调用 task_start。`, { actionLabel: '发送创建任务指令' })
-  $('searchAssets').onclick = () => searchAssetsPage(false)
-  $('moreAssets').onclick = () => searchAssetsPage(true)
-  $('assetQuery').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); searchAssetsPage(false) } })
+  if ($('startTaskChat')) $('startTaskChat').onclick = () => sendToChat(`请在项目「${current.project.name}」中创建一个开发任务：我会说明要实现的功能、允许修改的文件和验收条件，请先调用 task_start。`, { actionLabel: '发送创建任务指令' })
+  if ($('searchAssets')) $('searchAssets').onclick = () => searchAssetsPage(false)
+  if ($('moreAssets')) $('moreAssets').onclick = () => searchAssetsPage(true)
+  if ($('assetQuery')) $('assetQuery').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); searchAssetsPage(false) } })
   $('sendFamilyChat').onclick = () => {
     const fam = current?.family
     if (!fam) return
@@ -5461,11 +6086,41 @@
     const members = ph ? fam.members.filter(m => m.phase === ph).map(m => m.name) : fam.plan
     sendToChat(`请对项目「${current.project.name}」按以下 e2e-suite 技能编排顺序执行测试（先确认后再逐个加载）：${members.join(' → ')}`, { actionLabel: '发送技能编排指令' })
   }
-  $('prepare').onclick = () => perform(async () => {
-    const r = await bound('baseline_prepare', { requirement: $('requirement').value, fromHead: true })
-    populate(await bound('project_overview', {}), { preserveFilters: true })
-    notify(r.messages?.join(' ') || reasons[r.reason] || outcome(r), r.decision !== 'pass' ? true : 'ok')
-  })
+  $('prepare').onclick = async () => {
+    if (runInFlight || !ready) return
+    const run = startProjectRun()
+    try {
+      const r = await boundWith(run.binding,'baseline_prepare', { requestId:run.requestId, requirement: $('requirement').value, fromHead: true })
+      if (!ownsRun(run)) return
+      if (r?.cancelled) { notify(r.message || '已停止建立基线'); return }
+      await refreshOverview()
+      if (!ownsRun(run)) return
+      notify(r.messages?.join(' ') || reasons[r.reason] || outcome(r), r.decision !== 'pass' ? true : 'ok')
+    } catch (e) {
+      if (ownsRun(run)) notify(e.message || '建立基线失败', true)
+    } finally {
+      finishProjectRun(run)
+    }
+  }
+  if ($('cancelRun')) $('cancelRun').onclick = async () => {
+    const run = pendingRun, progress = liveProgressData
+    if (!run || !ownsRun(run) || !progress?.cancellable || progress.requestId !== run.requestId) return
+    const btn = $('cancelRun')
+    const lbl = $('cancelRunLabel')
+    btn.disabled = true
+    if (lbl) lbl.textContent = '正在停止…'
+    try {
+      const res = await boundWith(run.binding,'modules_manage', { action: 'cancel_run', id:progress.progressId })
+      if (!ownsRun(run)) return
+      if (!res.cancelled) { btn.disabled = false; if (lbl) lbl.textContent = '停止' }
+      notify(res?.message || (res?.cancelled ? '已发送停止指令' : '当前没有正在运行的测试'))
+    } catch (e) {
+      if (!ownsRun(run)) return
+      notify('停止失败：' + e.message, true)
+      btn.disabled = false
+      if (lbl) lbl.textContent = '停止'
+    }
+  }
   $('resetGate').onclick = async () => {
     const ok = await confirmAction({
       title: '重置项目基线与门禁缓存？',
@@ -5503,7 +6158,7 @@
     $('pending').textContent = '完成后将自动刷新结果'
   })
   $('configure').onclick = () => { editScope('project'); tab('settings'); highlightElement($('policySection')) }
-  $('custom').onclick = () => editScope('once')
+  if ($('custom')) $('custom').onclick = () => editScope('once')
   function syncHistoryPager() {
     const info = $('historyPageInfo'), prev = $('historyPrev'), nxt = $('historyNext')
     if (!info || !prev || !nxt) return
@@ -5546,7 +6201,7 @@
     applyBtn.hidden = true
     body.replaceChildren(renderSteps(1))
 
-    const info = el('p', '请选择本次更新的目标通道。无论选择哪个通道，都只会更新插件代码文件，不会修改或丢失你的运行数据、保护基线、项目设置或自定义技能。')
+    const info = el('p', '选择更新通道。仅更新插件代码，不影响运行记录、基线与设置。')
     info.className = 'muted'
     body.append(info)
 
@@ -5554,15 +6209,14 @@
     const makeCard = (id, title, desc, method) => {
       const btn = el('button'); btn.type = 'button'; btn.className = 'upd-card'; btn.id = id
       btn.append(el('strong', title), el('small', desc), el('small', method))
-      btn.onclick = () => { updateChannelChoice = title.startsWith('正式版') ? 'stable' : 'dev'; checkPluginUpdate(btn.title.startsWith('正式版') ? 'stable' : 'dev', window.__devSourceDir || '') }
       // 用稳定 dataset 标识通道避免文案差异
       btn.dataset.channel = id === 'pickStableChannel' ? 'stable' : 'dev'
       btn.onclick = () => { updateChannelChoice = btn.dataset.channel; checkPluginUpdate(btn.dataset.channel, window.__devSourceDir || '') }
       return btn
     }
     cards.append(
-      makeCard('pickStableChannel', '正式版（GitHub 官方发布）', '来自官方仓库已验证的发布 tag，适合稳定使用', '更新方式：增量更新（按 tag 清单校验 sha256，失败自动回滚）'),
-      makeCard('pickDevChannel', '开发版（本机仓库代码）', '同步本机工作区最新代码改动，适合开发调试', '更新方式：精准差异同步（只写变化托管文件，绝不碰用户数据）')
+      makeCard('pickStableChannel', '正式版（GitHub 发布）', '官方仓库已验证的发布版本', '按发布清单增量同步并校验完整性'),
+      makeCard('pickDevChannel', '开发版（本机仓库）', '同步本机工作区最新代码改动', '仅更新有变动的托管文件')
     )
     body.append(cards)
 
@@ -5581,11 +6235,11 @@
     body.append(loading)
     try {
       const ctx = await getGlobalContext()
-      if (!ctx?.binding) { loading.textContent = '请先选择项目后再检查更新'; return }
+      const binding = ctx?.binding || '__global__'
       loading.remove()
       // 客户端只把 channel 发给服务端统一入口，所有路径/方式分流由服务端处理
-      const res = await tool('modules_manage', { binding: ctx.binding, action: 'check_update', channel })
-      renderUpdateResult(res, ctx.binding, channel)
+      const res = await tool('modules_manage', { binding, action: 'check_update', channel })
+      renderUpdateResult(res, binding, channel)
     } catch (e) {
       loading.textContent = '检查失败：' + e.message
       const retry = el('button', '重试'); retry.type = 'button'; retry.className = 'sm'
@@ -5599,7 +6253,7 @@
     body.querySelectorAll('.res-box, .dev-src-form').forEach(n => n.remove())
     const box = el('div'); box.className = 'res-box'; body.append(box)
     const bar = el('div'); bar.className = 'row'; bar.style.justifyContent = 'space-between'
-    const back = el('button', '← 更换通道'); back.type = 'button'; back.className = 'plain link sm'
+    const back = el('button', '更换通道'); back.type = 'button'; back.className = 'plain link sm'
     back.onclick = () => openUpdateChannelPicker()
     bar.append(back, pill(channel === 'dev' ? '开发版通道' : '正式版通道', channel === 'dev' ? 'warn' : 'accent'))
     box.append(bar)
@@ -5612,6 +6266,11 @@
     const m = el('p', '更新方式：' + (res.modeLabel || '')); m.className = 'muted'
     box.append(m)
 
+    if (res.updatable === false) {
+      box.append(el('p', res.message || '当前安装方式不支持原地更新。'))
+      applyBtn.hidden = true
+      return
+    }
     if (res.status !== 'update-available' || !res.planToken) {
       box.append(el('p', channel === 'dev' ? '当前开发版代码与本机仓库完全一致，无需更新。' : '当前已是最新正式版 v' + (res.latestVersion || res.currentVersion) + '。'))
       applyBtn.hidden = true
@@ -5669,12 +6328,12 @@
 
     const btns = el('div'); btns.className = 'actions row start'; btns.style.marginTop = '10px'
     if (result.applied) {
-      const reloadBtn = el('button', '立即刷新面板界面'); reloadBtn.type = 'button'; reloadBtn.className = 'sm primary'
+      const reloadBtn = el('button', '立即刷新面板数据'); reloadBtn.type = 'button'; reloadBtn.className = 'sm primary'
       reloadBtn.onclick = async () => {
         try {
-          const content = await rpc('resources/read', { uri: 'ui://e2e-suite/project.html' })
-          if (content?.contents?.[0]?.text) window.location.reload()
-        } catch (e) { notify('刷新面板失败：' + e.message + '，请手动关闭并重新打开面板', true) }
+          if (current) await refreshOverview()
+          notify('已刷新当前面板数据；界面代码更新需关闭并重新打开侧栏或重启宿主生效。', 'ok')
+        } catch (e) { notify('刷新面板数据失败：' + e.message + '，请手动关闭并重新打开面板', true) }
       }
       btns.append(reloadBtn)
     }
@@ -5688,6 +6347,7 @@ $('checkUpdate').onclick = () => openUpdateChannelPicker()
   $('updateLater').onclick = () => $('updateDialog').close()
   $('closeBaselineDialog').onclick = () => $('baselineDialog').close()
   $('closeTestCaseDialog').onclick = () => $('testCaseDialog').close()
+  if ($('closeUpdateDialog')) $('closeUpdateDialog').onclick = () => $('updateDialog').close()
   $('openBaselineDetail').onclick = () => openBaselineDetailModal()
   $('jumpPolicyGlobal').onclick = (e) => { e.preventDefault(); e.stopPropagation(); openGlobalSettingsView('policy') }
   $('settings').addEventListener('click', e => {

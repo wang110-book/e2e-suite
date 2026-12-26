@@ -20,7 +20,7 @@
  */
 import { reviewedAssertions, unresolved } from './expectations.mjs'
 import { inspectTests, guardEnvironment } from './test-safety.mjs'
-import { captureQaFacts, afterGate } from './qa-assistant.mjs'
+import { captureQaFacts, afterGate, captureReviewSnapshot, persistRunEvidence } from './qa-assistant.mjs'
 import { observeNode, nodeFailures, nodeFailCount, checkEvidence, passedNames, observedPassedNames, observedFailureNames } from './evidence.mjs'
 import { observeMethods } from './method-evidence.mjs'
 import { nodeTargets } from './feedback.mjs'
@@ -32,7 +32,8 @@ import { inheritedCoverage } from './continuity.mjs'
 import { activeSelectionRules } from './l5-assets.mjs'
 import { testNames } from './task-assets.mjs'
 import { appendRun, hostSession, projectIdentity, projectDir, settingsFor, protectionFor, publishProtection, capabilities as available,
-  recordRecoveries, resetProtection, listRuns, runDetail, atomicWriteFile, atomicWriteJson } from './project-store.mjs'
+  recordRecoveries, resetProtection, listRuns, runDetail, atomicWriteFile, atomicWriteJson,
+  writeRunningProgress, clearRunningProgress } from './project-store.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
@@ -72,6 +73,7 @@ export function stateFor(projectRoot) {
   return {
     key, stateDir,
     markerPath: path.join(stateDir, 'dirty'),
+    obligationPath: path.join(stateDir, 'pending-edit.json'),
     markerHeadPath: path.join(stateDir, 'dirty.head'),
     baselinePath: path.join(stateDir, 'baseline.json'),
     everGreenPath: path.join(stateDir, 'ever-green'),
@@ -246,6 +248,10 @@ export function markEdit(projectRoot, filePath) {
     marked = true
     const head = headRevision(projectRoot)
     if (head) {
+      // The working tree can be clean after a commit without ever having been tested.
+      let since = head
+      try { since = JSON.parse(fs.readFileSync(st.obligationPath, 'utf8')).since || head } catch {}
+      atomicWriteJson(st.obligationPath, { since, edit: crypto.randomUUID() })
       try { fs.writeFileSync(st.markerHeadPath, head + '\n', { mode: 0o600 }) } catch {}
     }
   }
@@ -406,7 +412,7 @@ export function detect(projectRoot, { allowEmpty = false } = {}) {
       else if (has('jest.config.js') || has('jest.config.ts') || has('jest.config.cjs') || pkg.jest) runner = 'jest'
       else if (has('vitest.config.js') || has('vitest.config.ts') || has('vitest.config.mjs')) runner = 'vitest'
       else if (has('.mocharc.json') || has('.mocharc.js') || has('.mocharc.yml')) runner = 'mocha'
-      const parser = { 'node-test': nodeFailures, jest: parseJest, vitest: parseVitest, mocha: parseMocha, generic: parseGeneric }[runner]
+      const parser = { 'node-test': nodeFailures, jest: parseJest, vitest: parseVitest, mocha: parseMocha, pytest: parsePytest, generic: parseGeneric }[runner]
       // 仅宿主显式启用。存在生命周期脚本或自定义入口时始终使用包管理器。
       const native = process.env.E2E_SUITE_NODE_ENTRY === 'native' && pm === 'npm' &&
         script.trim() === 'node --test' && !pkg.scripts.pretest && !pkg.scripts.posttest &&
@@ -418,7 +424,7 @@ export function detect(projectRoot, { allowEmpty = false } = {}) {
           { cmd: pm, args: pm === 'npm' ? ['test', '--silent'] : ['run', 'test'] },
         ...(runner === 'node-test' ? { select: selectNode(projectRoot) } : {}),
         parse: (o) => parser(stripAnsi(o)),
-        failCount: runner === 'node-test' ? nodeFailCount : runner === 'vitest' ? vitestFailCount : runner === 'jest' ? jestFailCount : testCount,
+        failCount: runner === 'node-test' ? nodeFailCount : runner === 'vitest' ? vitestFailCount : runner === 'jest' ? jestFailCount : runner === 'pytest' ? pytestFailCount : testCount,
       }
     }
   }
@@ -889,7 +895,7 @@ export function runGate(projectRoot, options = {}) {
   const started = Date.now()
   const attempts = []
   const deadline = started + (policy.budgetMs == null ? (options.ci ? Infinity : 86400000) : policy.budgetMs)
-  const context = { ...options, workspace, explicitDelivery: options.delivery === true, commit: undefined, delivery, strict, policy, attempts, deadline, layers: config.layers }
+  const context = { ...options, workspace, explicitDelivery: options.delivery === true, commit: undefined, delivery, strict, policy, attempts, deadline, startedAt: started, layers: config.layers }
   if (options.prepare) {
     context.full = context.force = true
     if (options.ci || typeof (options.requirement ?? '') !== 'string' || (options.requirement || '').length > 500) {
@@ -924,15 +930,19 @@ export function runGate(projectRoot, options = {}) {
         failing, fresh, policy, attempts, changedFiles: context.changedFiles, commit: context.commit,
         module, timeoutKey: context.timeoutKey, protection: result.protection, schedule: result.schedule, pending: result.pending,
         issue: result.issue, repeatOf: result.repeatOf, missingCases: result.missingCases, changedAssertions:result.changedAssertions, assetChanges:result.assetChanges, parentRunId: options.parentRunId,
-        referenceOnly: Boolean(context.runnerChangedBypass), messages: context.runnerChangedBypass ? [context.runnerChangedMessage, ...(result.messages || [])] : result.messages, reviewFiles:result.reviewFiles, nextAction:result.nextAction, hazards:result.hazards, nsWarnings:result.nsWarnings, taskId: options.taskId, passed: result.passed, methodEvidence: result.methodEvidence,
+        referenceOnly: Boolean(context.runnerChangedBypass), messages: context.runnerChangedBypass ? [context.runnerChangedMessage, ...(result.messages || [])] : result.messages, protectedFile: result.protectedFile, reviewFiles:result.reviewFiles, nextAction:result.nextAction, hazards:result.hazards, nsWarnings:result.nsWarnings, taskId: options.taskId, passed: result.passed, methodEvidence: result.methodEvidence,
         durationMs: Date.now() - started, trigger: options.taskId ? 'task' : options.parentRunId ? 'background' : options.prepare ? 'prepare'
           : options.ci ? 'ci' : options.force ? 'manual' : 'stop' }
+      if (context.reviewSnapshot) runData.reviewSnapshot = context.reviewSnapshot
       if (result.tail) runData.tail = redactDiagnostic(result.tail).slice(-3000)
       if (!options.ci && !options.prepare && !options.feedbackOnly && !options.plan && attempts.length) {
         try { Object.assign(runData,captureQaFacts(projectRoot,context.changedFiles || [])) }
         catch { runData.qaUnavailable = true }
       }
       const run = measure('recordMs', () => appendRun(workspace, session, runData))
+      if (!options.ci && !options.prepare && !options.feedbackOnly && !options.plan) {
+        try { persistRunEvidence(workspace, projectRoot, run) } catch {}
+      }
       result.runId = run.id
       if (context.runnerChangedBypass) { result.referenceOnly = true; result.messages = [context.runnerChangedMessage, ...(result.messages || [])] }
       result.changedFiles = run.changedFiles
@@ -940,11 +950,91 @@ export function runGate(projectRoot, options = {}) {
       try { afterGate(workspace,run) }
       catch { result.messages = [...(result.messages || []),'辅助分析不可用，门禁判定已保存。'] }
       if (context.clearMarker) context.clearMarker()
+      if (decision === 'pass' && scope === 'full' && !context.feedbackOnly && !context.gitError &&
+          !context.runnerChangedBypass && !options.plan) context.finishEdit?.()
     } catch (error) {
       result.messages = [...(result.messages || []), '运行历史保存失败：' + error.message]
     }
   }
   return result
+}
+
+function buildHumanDecisionPrompt(reason, ctx = {}) {
+  const hasFailures = (ctx.failingCount || 0) > 0 || ctx.testResult === 'failed'
+  const guidance = '参考模板，请结合当前代码改动背景用大白话灵活调整问题与选项，优先填入宿主原生提问弹窗（ask_question / AskUserQuestion）；无弹窗工具时退回简明文字选项。'
+  if (reason === 'frozen-test') {
+    if (hasFailures) {
+      return {
+        flexible: true,
+        reason,
+        needsFixFirst: true,
+        suggestedQuestion: ctx.file ? `受保护测试 ${ctx.file} 有改动且当前仍有失败用例，请先修复或恢复原测试：` : '受保护测试文件有改动且当前存在失败用例，请先修复或恢复原测试：',
+        suggestedOptions: ['先恢复原受保护测试并修复失败用例', '暂不改动，先查看失败详情与具体 diff'],
+        guidance: '当前仍有失败用例，请优先修复代码或恢复原受保护测试，切勿在红盘状态下建议覆盖保护基线。',
+      }
+    }
+    return {
+      flexible: true,
+      reason,
+      suggestedQuestion: ctx.file ? `受保护测试 ${ctx.file} 有改动，你希望如何处理？` : '受保护测试文件有改动，你希望如何处理？',
+      suggestedOptions: ['认可本次测试改动：提交后重建保护基线', '恢复原受保护测试文件，将新增用例拆到独立文件', '先暂不处理，让我核对具体 diff'],
+      guidance,
+    }
+  }
+  if (reason === 'assertion-review') {
+    if (hasFailures) {
+      return {
+        flexible: true,
+        reason,
+        needsFixFirst: true,
+        suggestedQuestion: `既有测试断言发生变化${ctx.files?.length ? '（' + ctx.files.slice(0, 3).join('、') + '）' : ''}且当前存在失败用例，请先修复或恢复原断言：`,
+        suggestedOptions: ['恢复原有测试断言并修复代码回归', '暂不改动，先核对失败日志与断言 diff'],
+        guidance: '当前仍有失败用例，请优先修复回归或恢复原断言，切勿在红盘状态下建议更新基线。',
+      }
+    }
+    return {
+      flexible: true,
+      reason,
+      suggestedQuestion: `既有测试断言发生变化${ctx.files?.length ? '（' + ctx.files.slice(0, 3).join('、') + '）' : ''}，是否符合预期？`,
+      suggestedOptions: ['符合新需求预期：保留改动并在确认后更新基线', '非预期变更：恢复原有测试断言', '先让我核对具体断言 diff'],
+      guidance,
+    }
+  }
+  if (reason === 'expectation-conflict') {
+    return {
+      flexible: true,
+      reason,
+      suggestedQuestion: '当前测试结果与历史已登记的业务样例预期存在冲突，如何处理？',
+      suggestedOptions: ['业务需求已更新：确认采用新预期并更新保护基线', '预期冲突属回归：修复代码以符合原业务样例', '先让我核对冲突样例详情'],
+      guidance,
+    }
+  }
+  if (reason === 'coverage-reduced') {
+    if (hasFailures) {
+      return {
+        flexible: true,
+        reason,
+        needsFixFirst: true,
+        suggestedQuestion: `受保护用例出现缺失或跳过${ctx.missingCases?.length ? '（共 ' + ctx.missingCases.length + ' 项）' : ''}，且当前仍有失败用例，请先处理失败与缺失：`,
+        suggestedOptions: ['先恢复缺失用例并修复失败回归', '暂不改动，先核对失败详情与缺失清单'],
+        guidance: '当前仍有失败用例，请优先修复回归或恢复被删/跳过用例，切勿在红盘状态下建议重建基线。',
+      }
+    }
+    return {
+      flexible: true,
+      reason,
+      suggestedQuestion: `受保护用例数量减少或未发现${ctx.missingCases?.length ? '（' + ctx.missingCases.slice(0, 3).join('、') + '）' : ''}，是否属于合法改名/重构？`,
+      suggestedOptions: ['合法改名或重构：确认后重置并重建保护基线', '误删或误跳过：恢复缺失的受保护用例', '先让我核对具体 diff 与缺失清单'],
+      guidance,
+    }
+  }
+  return {
+    flexible: true,
+    reason,
+    suggestedQuestion: `项目测试入口已从 ${ctx.from || '原入口'} 变为 ${ctx.to || '新入口'}，如何处理保护基线？`,
+    suggestedOptions: ['合法切换：按当前测试入口重建保护基线', '误改动：恢复原测试入口配置'],
+    guidance,
+  }
 }
 
 function evaluateGate(projectRoot, context) {
@@ -1000,7 +1090,29 @@ function evaluateGate(projectRoot, context) {
   }
 
   if (skipDirtyCheck && !strict && !context.prepare) return R('pass', 'skip-dirty-check')
+  let obligation
+  try { obligation = fs.readFileSync(st.obligationPath, 'utf8') } catch {}
   const dirtyFiles = dirtyPaths(projectRoot, st, context)
+  if (obligation && !ci && !context.prepare && !context.taskId) {
+    const { since } = JSON.parse(obligation)
+    const head = context.commit || headRevision(projectRoot)
+    if (head && head !== since) {
+      const delta = spawnSync('git', ['diff', '--name-only', '--relative', '-z', since, head, '--', '.'],
+        {cwd:projectRoot, encoding:'utf8', windowsHide:true, timeout:5000})
+      if (delta.status !== 0) context.gitError = true
+      else {
+        const committed = delta.stdout.split('\0').filter(f => f && !isNonTriggerDoc(f))
+        if (committed.length) {
+          for (const file of committed) if (!dirtyFiles.includes(file)) dirtyFiles.push(file)
+          context.committedEdit = true
+        }
+      }
+    }
+    context.finishEdit = () => {
+      try { if (fs.readFileSync(st.obligationPath, 'utf8') === obligation) fs.unlinkSync(st.obligationPath) } catch {}
+    }
+    if (!dirtyFiles.length && !context.gitError) context.finishEdit()
+  }
   context.changedFiles = dirtyFiles
   if (context.gitError && !dirtyFiles.length && !force && !ci) {
     return R('unevaluated', 'git-status-failed', { messages: ['无法读取 Git 改动状态，本次未验证。'] })
@@ -1010,7 +1122,7 @@ function evaluateGate(projectRoot, context) {
   const plan = injectedPlan || detect(projectRoot, { allowEmpty: !!context.bootstrap })
   const risk = riskReason(dirtyFiles)
   context.schedule = { risk: risk ? 'high' : 'normal', reason: context.prepare ? 'prepare' : strict ? 'strict'
-    : full || policy.values.testScope === 'full' ? 'full-requested' : risk || 'unmapped' }
+    : full || context.committedEdit || policy.values.testScope === 'full' ? 'full-requested' : risk || 'unmapped' }
   try { context.protection = protectionFor(projectRoot) }
   catch (error) { return R('unevaluated', 'invalid-protection', { messages: [error.message] }) }
   const protection = context.protection
@@ -1048,7 +1160,11 @@ function evaluateGate(projectRoot, context) {
     { messages: ['无法确认保护基线属于当前提交的历史，请核对分支和 Git 历史。'] })
   if (protection && plan?.runner !== protection.runner) {
     const rcMsg = `测试入口与保护基线不一致（基线 ${protection.runner}，当前 ${plan?.runner || '未识别'}），本次结果仅作参考，不更新保护基线。`
-    const rcNext = { action: 'rebuild-baseline', hint: '若确认当前测试入口是合法变更，可点击「重建保护基线并运行」按当前入口重新记录基线；否则恢复 package.json 的原测试入口。' }
+    const rcNext = {
+      action: 'rebuild-baseline',
+      hint: '若确认当前测试入口是合法变更，可点击「重建保护基线并运行」按当前入口重新记录基线；否则恢复 package.json 的原测试入口。',
+      askPrompt: buildHumanDecisionPrompt('runner-changed', { from: protection.runner, to: plan?.runner || '未识别' }),
+    }
     if (!force && !ci && !context.taskId && !context.delivery) {
       return R('unevaluated', 'runner-changed', {
         runner: plan?.runner, testResult: 'not-run', pending: false, messages: [rcMsg, rcNext.hint], nextAction: rcNext,
@@ -1071,6 +1187,9 @@ function evaluateGate(projectRoot, context) {
     if (hazards.length) return R('block','unsafe-test-asset',{runner:plan.runner,testResult:'not-run',
       messages:['发现依赖 Git 内部文件或临时取证的测试，未执行。请移出测试入口，用 gate-cli diagnose 在隔离副本诊断。'],
       nextAction:{action:'isolate-diagnostic',files:hazards.map(h=>h.file)},hazards})
+  }
+  if (!ci && !context.prepare && !injectedPlan && !context.feedbackOnly) {
+    context.reviewSnapshot = captureReviewSnapshot(context.workspace, projectRoot, dirtyFiles)
   }
   for (const b of plan.build || []) {
     const r = executeStep(b)
@@ -1136,8 +1255,33 @@ function evaluateGate(projectRoot, context) {
   // 首跑、补全和重跑使用相同的执行证据与异常检查。
   function attempt(step) {
     const execute = env => executeStep(step, (context.prepare || context.taskId) && plan.runner === 'pytest' ? { PYTHONDONTWRITEBYTECODE: '1', ...env } : env)
-    const result = observeMethods(plan.runner, context.check?.targets || context.methods, env => plan.runner === 'node-test'
-      ? observeNode(extra => execute({ ...env, ...extra }), !!context.replayFile) : execute(env), context.check?.testFiles)
+    const progressId = process.env.E2E_RUN_OWNER || crypto.randomUUID()
+    const runProgressBase = {
+      active: true,
+      startedAt: new Date(context.startedAt || Date.now()).toISOString(),
+      runner: plan.runner,
+      scope: selection ? 'subset' : 'full',
+      expectedTotal: selection ? null : (protection?.total || null),
+      cancellable: process.env.E2E_RUN_CANCELLABLE === '1',
+    }
+    let result
+    if (plan.runner === 'node-test') {
+      try {
+        result = observeMethods(plan.runner, context.check?.targets || context.methods, env =>
+          observeNode(extra => execute({ ...env, ...extra }), !!context.replayFile, {
+            onTrace: casesFile => writeRunningProgress(projectRoot, { ...runProgressBase, casesFile },progressId),
+          }), context.check?.testFiles)
+      } finally {
+        clearRunningProgress(projectRoot,progressId)
+      }
+    } else {
+      writeRunningProgress(projectRoot, runProgressBase,progressId)
+      try {
+        result = observeMethods(plan.runner, context.check?.targets || context.methods, env => execute(env), context.check?.testFiles)
+      } finally {
+        clearRunningProgress(projectRoot,progressId)
+      }
+    }
     const out = (result.stdout || '') + '\n' + (result.stderr || '')
     const failure = spawnFailure(result)
     const targets = context.check?.files ? [...new Set([...expected,...context.check.files])] : expected
@@ -1165,7 +1309,7 @@ function evaluateGate(projectRoot, context) {
       problem, evidence: observed, failing: names,
       targets: selection && ['pytest', 'gotest', 'node-test'].includes(plan.runner)
         ? (selection.targets || selection.args.slice(plan.runner === 'gotest' ? 1 : plan.test.args.length)) : undefined })
-    return { result, out, names, passed: [...observedPassedNames(plan.runner, out, caseEvents)], failedCount, parseIncomplete, problem, message: failure?.message }
+    return { result, out, names, passed: [...observedPassedNames(plan.runner, out, caseEvents)], caseEvents, failedCount, parseIncomplete, problem, message: failure?.message }
   }
   const unknown = (run, reason = run.problem) => {
     const missing = evidence.missing || []
@@ -1231,13 +1375,15 @@ function evaluateGate(projectRoot, context) {
   let run = attempt(testStep)
   if (context.check?.issue === 'frozen-test') {
     const file = context.check.file
+    const frozenTestResult = run.problem ? 'unknown' : run.result.status === 0 ? 'passed' : 'failed'
+    const frozenFailingCount = Array.isArray(run.names) ? run.names.length : 0
     const hint = file
       ? `请恢复受保护测试文件 ${file}，并在独立新测试文件中补充测试。`
       : '请恢复受保护测试文件，并在独立新测试文件中补充测试。'
     return R('block','frozen-test',{runner:plan.runner,
       ...(file ? { protectedFile: file } : {}),
-      nextAction: { action: 'restore-protected-test', ...(file ? { file } : {}), hint },
-      testResult:run.problem?'unknown':run.result.status===0?'passed':'failed',failing:run.names,
+      nextAction: { action: 'restore-protected-test', ...(file ? { file } : {}), hint, askPrompt: buildHumanDecisionPrompt('frozen-test', { file, failingCount: frozenFailingCount, testResult: frozenTestResult }) },
+      testResult:frozenTestResult,failing:run.names,
       messages:[file ? `受保护测试发生变化（${file}），请恢复该原测试并在独立文件补测。` : '受保护测试发生变化，请保留原测试并在独立文件补测。']})
   }
   if (run.problem) return unknown(run)
@@ -1260,8 +1406,17 @@ function evaluateGate(projectRoot, context) {
       return R('block', 'prepare-failures', { runner: plan.runner, failing: names, messages: ['现有保护策略拒绝吸收本次失败。'] })
     }
     try {
+      const caseFiles = {}
+      if (Array.isArray(run.caseEvents)) {
+        for (const ev of run.caseEvents) {
+          if (!ev?.name || !ev?.file) continue
+          const rel = path.relative(projectRoot, String(ev.file)).replaceAll('\\', '/')
+          if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) caseFiles[String(ev.name)] = rel
+        }
+      }
       publishProtection(projectRoot, { commit: context.commit, runner: plan.runner, requirement: context.requirement || '',
         cases, failing: names, total: evidence.total, skipped: evidence.skipped,
+        ...(Object.keys(caseFiles).length ? { caseFiles } : {}),
         assertions:baselineAssertions(projectRoot,run.passed) })
       context.protection = protectionFor(projectRoot)
     } catch (error) { return R('unevaluated', 'prepare-conflict', { messages: [error.message] }) }
@@ -1272,7 +1427,8 @@ function evaluateGate(projectRoot, context) {
     try {
       const conflicts=unresolved(projectRoot,protection,new Set(run.passed),context.deadline)
       if (conflicts.length) return R('block','expectation-conflict',{runner:plan.runner,testResult:'passed',
-        messages:['已知业务样例仍有冲突，未认可当前测试预期。'],nextAction:{action:'review-expectation',tests:conflicts}})
+        messages:['已知业务样例仍有冲突，未认可当前测试预期。'],
+        nextAction:{action:'review-expectation',tests:conflicts,askPrompt:buildHumanDecisionPrompt('expectation-conflict',{tests:conflicts})}})
     } catch {return R('unevaluated','expectation-unavailable',{messages:['无法核对历史预期冲突。']})}
   }
   let inherited=[]
@@ -1309,8 +1465,17 @@ function evaluateGate(projectRoot, context) {
     }
     const missingCases = required.filter(name => !seen.has(name))
     if (unmappedSelection || missingCases.length || evidence.total == null || (protection && !selection && evidence.total - evidence.skipped < protection.total - protection.skipped)) {
-      return R('unevaluated', 'coverage-reduced', { runner: plan.runner, missingCases, failing: attempted.names,
-        messages: ['受保护用例缺失或跳过，无法完成验证：' + (missingCases.slice(0, 6).join(', ') || '选测范围无法核对基线用例')] })
+      const fresh = attempted.names.filter(n => !protection?.failing?.includes(n) && !passed.has(n))
+      const regression = attempted.result.status !== 0 && !attempted.parseIncomplete && fresh.length > 0
+      return R(regression ? 'block' : 'unevaluated', 'coverage-reduced', { runner: plan.runner, missingCases, failing: attempted.names,
+        ...(regression ? { testResult:'failed', fresh } : {}),
+        ...(attempted.out ? { tail: redactDiagnostic(attempted.out).slice(-3000) } : {}),
+        nextAction: {
+          action: regression ? 'fix-regression-and-coverage' : 'review-coverage-drop',
+          missingCases: missingCases.slice(0, 10),
+          askPrompt: buildHumanDecisionPrompt('coverage-reduced', { missingCases, failingCount: attempted.names.length, testResult: regression ? 'failed' : 'unknown' }),
+        },
+        messages: [...(regression ? ['同时出现新增失败：' + fresh.join(', ')] : []), '受保护用例缺失或跳过，无法完成验证：' + (missingCases.slice(0, 6).join(', ') || '选测范围无法核对基线用例')] })
     }
     if (attempted.names.some(n => passed.has(n)) || seen.size !== evidence.total - evidence.skipped) {
       return unknown(attempted, 'ambiguous-test-identity')
@@ -1326,10 +1491,15 @@ function evaluateGate(projectRoot, context) {
     const retained=reviewedAssertions(projectRoot,protection,assertions,reviewFiles)
     const changed=changedAssertions(projectRoot,retained,protection.commit,assetChanges)
     const newFailure = names.some(n=>!protection.failing.includes(n))
-    if (changed.length) return R(newFailure ? 'block' : 'unevaluated','assertion-review',{
-      runner:plan.runner,changedAssertions:changed,reviewFiles,assetChanges,failing:names,testResult:t.status===0?'passed':'failed',
-      nextAction:{action:'restore-or-confirm-assertion',files:[...new Set(reviewFiles.map(f=>f.file))].slice(0,5),hint:'请恢复被弱化或修改的旧测试断言，或另建独立测试文件覆盖新预期。'},
+    if (changed.length) {
+      const arFiles=[...new Set(reviewFiles.map(f=>f.file))].slice(0,5)
+      const arTestResult=t.status===0?'passed':'failed'
+      return R(newFailure ? 'block' : 'unevaluated','assertion-review',{
+      runner:plan.runner,changedAssertions:changed,reviewFiles,assetChanges,failing:names,testResult:arTestResult,
+      ...(out ? { tail: redactDiagnostic(out).slice(-3000) } : {}),
+      nextAction:{action:'restore-or-confirm-assertion',files:arFiles,hint:'请恢复被弱化或修改的旧测试断言，或另建独立测试文件覆盖新预期。',askPrompt:buildHumanDecisionPrompt('assertion-review',{files:arFiles,failingCount:names.length,testResult:arTestResult})},
       messages:['旧测试的断言、输入范围、入口或位置发生变化，请核对原预期。未确认等价：'+changed.slice(0,5).join(', ')]})
+    }
   }
   if (context.delivery && !context.adaptiveFallback && t.status === 0) {
     const check = context.check
@@ -1424,12 +1594,14 @@ function evaluateGate(projectRoot, context) {
         tail: redactDiagnostic(out).slice(-3000) })
     }
     if (dirtyFiles.length) return R('unevaluated', 'baseline-unknown', { runner: plan.runner, failing: names,
+      ...(out ? { tail: redactDiagnostic(out).slice(-3000) } : {}),
       messages: ['缺少修改前证据，本次失败待核实，不计入历史失败：' + names.join(', ')] })
     // 未检测到改动时兼容旧的本地观察基线。它不是显式的修改前证据。
     saveBaseline(st, projectRoot, { failing: names, signature: outSig, failedCount })
     clearMarker()
     log(st, `基线登记：${names.length} 个已知失败 — 首放`)
     return R('pass', 'baseline-created', { runner: plan.runner, failing: names,
+      ...(out ? { tail: redactDiagnostic(out).slice(-3000) } : {}),
       messages: [`已记录首次完整观察的 ${names.length} 个失败，修改前状态未知`] })
   }
 
@@ -1437,6 +1609,7 @@ function evaluateGate(projectRoot, context) {
   // 此刻拿到的是全量可解析红盘，用它补全基线，绝不把未纳入基线的既有红当成新增失败。
   if (base.partial || ((base.failing || []).length === 0 && base.signature)) {
     if (dirtyFiles.length) return R('unevaluated', 'baseline-unknown', { runner: plan.runner, failing: names,
+      ...(out ? { tail: redactDiagnostic(out).slice(-3000) } : {}),
       messages: ['旧基线证据不完整，未用改动后的失败覆盖历史记录。'] })
     saveBaseline(st, projectRoot, { failing: names, signature: outSig, failedCount })
     clearMarker()
@@ -1454,6 +1627,7 @@ function evaluateGate(projectRoot, context) {
   if (fresh.length) {
     if (policy.values.profile === 'light') {
       return R('unevaluated', 'retry-pending', { runner: plan.runner, fresh,
+        ...(out ? { tail: redactDiagnostic(out).slice(-3000) } : {}),
         messages: ['轻量检查发现新增失败，待复验：' + fresh.join(', ')] })
     }
     log(st, `新增失败 ${fresh.length} 个 — 重跑一次甄别抖动`)
@@ -1490,7 +1664,8 @@ function evaluateGate(projectRoot, context) {
 
   clearMarker()
   log(st, `失败 ${names.length} 个均在基线/隔离内 — 放行`)
-  return R('pass', 'known-failures', { runner: plan.runner, failing: names })
+  return R('pass', 'known-failures', { runner: plan.runner, failing: names,
+    ...(out ? { tail: redactDiagnostic(out).slice(-3000) } : {}) })
 }
 
 export function status(projectRoot) {
@@ -1538,7 +1713,7 @@ export function reset(projectRoot) {
     fs.writeFileSync(epochFile, String(Date.now()) + '-' + crypto.randomUUID().slice(0, 8), { mode: 0o600 })
   } catch {}
   if (resetProtection(projectRoot)) removed.push('protection')
-  for (const [f, name] of [[st.baselinePath, 'baseline'], [st.everGreenPath, 'ever-green'], [st.markerPath, 'marker'], [st.markerHeadPath, 'marker-head'], [st.quarantinePath, 'quarantine'], [st.lastRunPath, 'last-run'], [path.join(projectDir(projectRoot), 'auto-baseline.json'), 'auto-baseline']]) {
+  for (const [f, name] of [[st.baselinePath, 'baseline'], [st.everGreenPath, 'ever-green'], [st.markerPath, 'marker'], [st.markerHeadPath, 'marker-head'], [st.obligationPath, 'pending-edit'], [st.quarantinePath, 'quarantine'], [st.lastRunPath, 'last-run'], [path.join(projectDir(projectRoot), 'auto-baseline.json'), 'auto-baseline']]) {
     try { fs.unlinkSync(f); removed.push(name) } catch {}
   }
   log(st, 'RESET — 基线/绿史/脏标记/隔离区已清')

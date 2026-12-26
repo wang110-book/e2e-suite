@@ -21,11 +21,11 @@ test('批量复核：一次处理全部待复核拦截并写入模型来源结�
   t.after(() => cleanup(root))
   commitFixture(root)
   configureGateModel(root, {
-    scope: 'project', enabled: true, provider: 'openai-compatible', authMode: 'api-key',
+    scope: 'project', dataScope:'diff-and-errors', enabled: true, provider: 'openai-compatible', authMode: 'api-key',
     baseUrl: 'https://api.example.com/v1', model: 'm1', apiKey: 'sk-test-1234567890', maxCallsPerDay: 20,
   })
-  const blocked = [1, 2, 3].map(i => appendRun(root, 's1', { decision: 'block', reason: 'strict-failures', testResult: 'failed', scope: 'full', module: '.', failing: ['case' + i], runner: 'node-test' }))
-  const already = appendRun(root, 's1', { decision: 'block', reason: 'strict-failures', testResult: 'failed', scope: 'full', module: '.', failing: ['done'], runner: 'node-test' })
+  const blocked = [1, 2, 3].map(i => appendRun(root, 's1', { decision: 'block', reason: 'strict-failures', testResult: 'failed', tail:'AssertionError: fixture', scope: 'full', module: '.', failing: ['case' + i], runner: 'node-test' }))
+  const already = appendRun(root, 's1', { decision: 'block', reason: 'strict-failures', testResult: 'failed', tail:'AssertionError: fixture', scope: 'full', module: '.', failing: ['done'], runner: 'node-test' })
   reviewRun(root, already.id, 'confirmed', '人工已复核')
   const passed = appendRun(root, 's1', { decision: 'pass', reason: 'green', testResult: 'passed', scope: 'full', module: '.', runner: 'node-test' })
 
@@ -55,10 +55,10 @@ test('批量复核：受每日额度约束，额度耗尽即停止并报告剩�
   t.after(() => cleanup(root))
   commitFixture(root)
   configureGateModel(root, {
-    scope: 'project', enabled: true, provider: 'openai-compatible', authMode: 'api-key',
+    scope: 'project', dataScope:'diff-and-errors', enabled: true, provider: 'openai-compatible', authMode: 'api-key',
     baseUrl: 'https://api.example.com/v1', model: 'm1', apiKey: 'sk-test-1234567890', maxCallsPerDay: 2,
   })
-  const runs = [1, 2, 3].map(i => appendRun(root, 's1', { decision: 'block', reason: 'strict-failures', testResult: 'failed', scope: 'full', module: '.', failing: ['c' + i], runner: 'node-test' }))
+  const runs = [1, 2, 3].map(i => appendRun(root, 's1', { decision: 'block', reason: 'strict-failures', testResult: 'failed', tail:'AssertionError: fixture', scope: 'full', module: '.', failing: ['c' + i], runner: 'node-test' }))
   let calls = 0
   const fetchImpl = async () => { calls++; return jsonResponse({ choices: [{ message: { content: '{"verdict":"confirmed","note":"确认真实失败"}' } }] }) }
   const res = await QA.bulkReviewUnreviewed(root, { fetchImpl })
@@ -75,7 +75,7 @@ test('批量复核：模型给出不安全结论时不写入，未启用模型�
   const root = tmpProject({ 'package.json': '{"scripts":{"test":"node --test"}}' })
   t.after(() => cleanup(root))
   commitFixture(root)
-  const run = appendRun(root, 's1', { decision: 'block', reason: 'strict-failures', testResult: 'failed', scope: 'full', module: '.', failing: ['x'], runner: 'node-test' })
+  const run = appendRun(root, 's1', { decision: 'block', reason: 'strict-failures', testResult: 'failed', tail:'AssertionError: fixture', scope: 'full', module: '.', failing: ['x'], runner: 'node-test' })
   // 未启用模型
   const off = await QA.bulkReviewUnreviewed(root, { fetchImpl: async () => { throw Error('should not call') } })
   assert.equal(off.ok, false)
@@ -83,7 +83,7 @@ test('批量复核：模型给出不安全结论时不写入，未启用模型�
   assert.equal(off.remaining, 1)
   // 启用模型但返回 missed/false-green（block 运行不允许）
   configureGateModel(root, {
-    scope: 'project', enabled: true, provider: 'openai-compatible', authMode: 'api-key',
+    scope: 'project', dataScope:'diff-and-errors', enabled: true, provider: 'openai-compatible', authMode: 'api-key',
     baseUrl: 'https://api.example.com/v1', model: 'm1', apiKey: 'sk-test-1234567890', maxCallsPerDay: 20,
   })
   const res = await QA.bulkReviewUnreviewed(root, {
@@ -99,7 +99,7 @@ test('MCP 服务层 qa_assist 支持 bulk_review 动作（模型未启用时返�
   const root = tmpProject({ 'package.json': '{"scripts":{"test":"node --test"}}' })
   t.after(() => cleanup(root))
   commitFixture(root)
-  appendRun(root, 's1', { decision: 'block', reason: 'strict-failures', testResult: 'failed', scope: 'full', module: '.', failing: ['x'], runner: 'node-test' })
+  appendRun(root, 's1', { decision: 'block', reason: 'strict-failures', testResult: 'failed', tail:'AssertionError: fixture', scope: 'full', module: '.', failing: ['x'], runner: 'node-test' })
   const service = createProjectService('sess-bulk', { defaultView: 'full' })
   service.bind([root])
   const overview = service.call('project_overview')

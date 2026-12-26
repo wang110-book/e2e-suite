@@ -86,7 +86,7 @@ function assertSafeTarget(root, rel) {
 }
 
 const SENSITIVE_ENV_RE = /(?:KEY|TOKEN|SECRET|PASSWORD|PASS|CREDENTIAL|AUTH|COOKIE|PRIVATE|BEARER)/i
-const DANGEROUS_CODE_RE = /\b(?:child_process|execSync|spawnSync|execFileSync|rmSync|unlinkSync|rmdirSync|shutil\.rmtree|os\.system|subprocess\.(?:run|Popen|call)|eval\s*\(|new\s+Function)\b|\bfetch\s*\(/
+const DANGEROUS_CODE_RE = /\b(?:child_process|execSync|spawnSync|execFileSync|rmSync|unlinkSync|rmdirSync|shutil\.rmtree|os\.system|subprocess\.(?:run|Popen|call)|eval\s*\(|new\s+Function|readFileSync|writeFileSync|node:fs|fs\/promises|node:http|node:https|node:net|node:tls|node:dgram|node:dns|node:worker_threads|process\.binding|process\.dlopen|urllib|http\.client|socket|ctypes|__import__)\b|\b(?:fetch|exec)\s*\(/
 const ASSERT_RE = /\b(?:assert|expect|test|it|def\s+test_|pytest\.raises|unittest)\b/
 
 export function sandboxEnv(tmpHome, baseEnv = process.env) {
@@ -159,10 +159,32 @@ function resolveCommit(root, ref) {
   }
 }
 
-function runIsolatedGate(srcRoot, commit, candidateFile, candidateContent, tmpHome, method = null) {
-  const cloneDir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-l5-replay-'))
+function linkNodeModules(sourceDir, targetDir, excludeRel, excludeFile, createdLinks) {
+  const src = path.join(sourceDir, 'node_modules')
+  const dst = path.join(targetDir, 'node_modules')
+  if (!fs.existsSync(src) || fs.existsSync(dst)) return
   try {
-    execFileSync('git', ['clone', '--no-hardlinks', '--local', '--quiet', srcRoot, cloneDir], {
+    fs.mkdirSync(path.dirname(excludeFile), { recursive: true })
+    fs.appendFileSync(excludeFile, `\n${excludeRel}\n`)
+    fs.symlinkSync(src, dst, process.platform === 'win32' ? 'junction' : 'dir')
+    createdLinks.push(dst)
+  } catch {}
+}
+
+function runIsolatedGate(srcRoot, commit, candidateFile, candidateContent, tmpHome, method = null) {
+  const rootReal = fs.realpathSync.native(srcRoot)
+  let repoTop = rootReal
+  try {
+    repoTop = fs.realpathSync.native(execFileSync('git', ['rev-parse', '--show-toplevel'], {
+      cwd: rootReal, env: gitEnv(), encoding: 'utf8', windowsHide: true, timeout: 5000,
+    }).trim())
+  } catch {}
+  const relPrefix = path.relative(repoTop, rootReal).replaceAll('\\', '/')
+  const cloneDir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-l5-replay-'))
+  const createdLinks = []
+  let safeToRemove = true
+  try {
+    execFileSync('git', ['clone', '--no-hardlinks', '--local', '--quiet', repoTop, cloneDir], {
       env: gitEnv(),
       stdio: ['ignore', 'pipe', 'pipe'],
       timeout: 30000,
@@ -173,13 +195,20 @@ function runIsolatedGate(srcRoot, commit, candidateFile, candidateContent, tmpHo
       stdio: ['ignore', 'pipe', 'pipe'],
       timeout: 15000,
     })
-    if (candidateFile) {
-      const target = assertSafeTarget(cloneDir, candidateFile)
-      fs.mkdirSync(path.dirname(target.abs), { recursive: true })
-      fs.writeFileSync(target.abs, candidateContent, 'utf8')
+    const cloneModule = relPrefix ? path.join(cloneDir, ...relPrefix.split('/')) : cloneDir
+    const excludeFile = path.join(cloneDir, '.git', 'info', 'exclude')
+    linkNodeModules(repoTop, cloneDir, '/node_modules', excludeFile, createdLinks)
+    if (relPrefix) {
+      linkNodeModules(rootReal, cloneModule, `/${relPrefix}/node_modules`, excludeFile, createdLinks)
     }
-    const res = spawnSync(process.execPath, [GATE_CLI, 'run', cloneDir, '--ci', ...(method ? ['--replay-method',method] : ['--replay-file',candidateFile])], {
-      cwd: cloneDir,
+    if (candidateFile) {
+      const target = assertSafeTarget(cloneModule, candidateFile)
+      fs.mkdirSync(path.dirname(target.abs), { recursive: true })
+      if (!method && fs.existsSync(target.abs)) return {status:null, parsed:null, reason:'existing-regression-target'}
+      fs.writeFileSync(target.abs, candidateContent, {encoding:'utf8',flag:method ? 'w' : 'wx'})
+    }
+    const res = spawnSync(process.execPath, [GATE_CLI, 'run', cloneModule, '--ci', ...(method ? ['--replay-method',method] : ['--replay-file',candidateFile])], {
+      cwd: cloneModule,
       env: sandboxEnv(tmpHome),
       encoding: 'utf8',
       timeout: 90000,
@@ -191,7 +220,13 @@ function runIsolatedGate(srcRoot, commit, candidateFile, candidateContent, tmpHo
     } catch { /* 保留原始输出摘要供诊断 */ }
     return { status: res.status, parsed, stderr: (res.stderr || '').slice(-1000), stdout: (res.stdout || '').slice(-2000) }
   } finally {
-    safeRmSync(cloneDir)
+    for (const link of createdLinks) {
+      try { fs.unlinkSync(link) }
+      catch {
+        try { fs.rmdirSync(link) } catch { safeToRemove = false }
+      }
+    }
+    if (safeToRemove) safeRmSync(cloneDir)
   }
 }
 
@@ -290,6 +325,7 @@ export function proposeCandidate(root, input = {}) {
   if (kind === 'regression-test') {
     const file = cleanRelPath(input.file, 'file')
     if (!TEST_FILE_RE.test(file)) throw Error('回归测试文件需符合常规发现命名规则：' + file)
+    if (fs.existsSync(assertSafeTarget(root,file).abs)) throw Error('回归测试必须使用独立新文件，不能替换已有测试')
     const testName = String(input.testName || '').trim()
     if (!testName || testName.length > 200) throw Error('regression-test 需要有效的 testName')
     const content = typeof input.content === 'string' ? input.content : ''
@@ -418,7 +454,10 @@ export function verifyCandidate(root, candidateId) {
     const { file, testName, content, bugCommit, fixedCommit } = candidate.spec
     const bugSha = resolveCommit(root, bugCommit)
     const fixSha = resolveCommit(root, fixedCommit)
-    if (!bugSha || !fixSha || bugSha === fixSha) {
+    if (snapshot.files[0][1] !== null) {
+      verification = {ok:false, reason:'existing-regression-target',detail:'回归测试必须使用独立新文件',at:nowIso()}
+      candidate.status = 'rejected'
+    } else if (!bugSha || !fixSha || bugSha === fixSha) {
       verification = {
         ok: false,
         reason: 'missing-samples',
@@ -445,10 +484,10 @@ export function verifyCandidate(root, candidateId) {
         const fixedPassed = fixRun.status === 0 && fixRun.parsed?.decision === 'pass'
         const regularDiscovered = fixedPassed && replayCase(fixRun.parsed, 'passed', file, testName)
         const ok = bugFailed && fixedPassed && regularDiscovered
-        const reason = ok ? 'verified'
+        const reason = bugRun.reason || fixRun.reason || (ok ? 'verified'
           : !bugFailed ? 'bug-not-reproduced'
           : !fixedPassed ? 'fix-did-not-pass'
-          : 'not-discovered-by-regular-entry'
+          : 'not-discovered-by-regular-entry')
         verification = {
           ok,
           reason,
@@ -574,9 +613,10 @@ export function applyCandidate(root, _session, candidateId, { capLevel = 0 } = {
   } else {
     const { clean, abs } = assertSafeTarget(root, candidate.spec.file)
     const beforeContent = fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : null
+    if (candidate.kind === 'regression-test' && beforeContent !== null) throw Error('回归测试必须使用独立新文件')
     if (beforeContent === null) {
       fs.mkdirSync(path.dirname(abs), {recursive:true})
-      fs.writeFileSync(abs, candidate.spec.content, {flag:'wx',mode:0o600})
+      fs.writeFileSync(abs, candidate.spec.content, {flag:'wx',mode:0o644})
     } else {
       if (hash(beforeContent) !== proof.snapshot.files[0][1]) throw Error('目标文件已变化，请重新验证')
       atomicWriteFile(abs, candidate.spec.content, {mode:fs.statSync(abs).mode})
@@ -706,10 +746,11 @@ export function l5Summary(root, candidateId) {
   const durations = store.candidates.map(c => c.verification?.durationMs).filter(Number.isFinite)
   const avgVerifyDurationMs = durations.length ? Math.round(durations.reduce((a, b) => a + b, 0) / durations.length) : null
   const countStatus = s => store.candidates.filter(c => c.status === s).length
+  const activeDefects = store.defects.filter(d => d.status !== 'dismissed')
   return {
-    defectsTotal: store.defects.length,
+    defectsTotal: activeDefects.length,
     duplicateReportsMerged: store.stats.duplicateReportsMerged || 0,
-    unreproducibleDefects: store.defects.filter(d => d.status === 'unreproducible').length,
+    unreproducibleDefects: activeDefects.filter(d => d.status === 'unreproducible').length,
     candidatesTotal: store.candidates.length,
     verifiedCandidates: countStatus('verified'),
     appliedAssets: countStatus('applied'),
@@ -720,7 +761,7 @@ export function l5Summary(root, candidateId) {
     regularDiscoveryRate: regressionCandidates.length ? discovered / regressionCandidates.length : null,
     avgVerifyDurationMs,
     extraSummaryCalls: store.stats.extraSummaryCalls || 0,
-    defects: store.defects.filter(d => d.status !== 'dismissed'),
+    defects: activeDefects,
     candidates: store.candidates.map(c => ({
       id: c.id,
       kind: c.kind,

@@ -12,6 +12,18 @@ import { checkChangedGuards } from '../harness/changed-guards.mjs'
 
 checkChangedGuards(true)
 
+test('pytest 执行时新增失败和跳过同时发生，保留两个清单并拦截',t=>{
+  const root=tmpProject({'pytest.ini':'[pytest]\n','test_price.py':'def test_a(): assert True\ndef test_b(): assert True\n'})
+  t.after(()=>cleanup(root))
+  commitFixture(root)
+  assert.equal(CORE.runGate(root,{prepare:true}).reason,'green')
+  fs.writeFileSync(path.join(root,'test_price.py'),'import pytest\ndef test_a(): assert False\n@pytest.mark.skip\ndef test_b(): assert True\n')
+  const result=CORE.runGate(root,{force:true,full:true,once:{profile:'strict'}})
+  assert.equal(result.decision,'block',JSON.stringify(result))
+  assert.deepEqual(result.fresh,['test_price.py::test_a'])
+  assert.deepEqual(result.missingCases,['test_price.py::test_b'])
+})
+
 test('pytest 空项目只在原实现上收集并保护真实通过的特征用例', () => {
   const dir = tmpProject({'pytest.ini':'[pytest]\n', 'price.py':'def amount(n): return n * 2\n'})
   try {

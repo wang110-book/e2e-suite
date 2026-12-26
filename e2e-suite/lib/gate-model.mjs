@@ -6,6 +6,7 @@ import { redactDiagnostic } from './diagnostics.mjs'
 import { randomUUID } from 'node:crypto'
 import { projectDir, runDetail, atomicWriteJson } from './project-store.mjs'
 import { l5Summary, recordExtraSummaryCall } from './l5-assets.mjs'
+import { readSecret, writeSecret, deleteSecret, secretBackendLabel } from './secret-store.mjs'
 
 const MAX_RESPONSE_BYTES = 1024 * 1024
 
@@ -28,9 +29,11 @@ const DEFAULTS = {
   apiKeyEnv: '',
   dataScope: 'summary-only',
   allowSkillContent: false,
+  allowReviewDiff: true,
+  allowReviewTests: true,
   maxCallsPerDay: 20,
-  timeoutMs: 15000,
-  maxOutputTokens: 1024,
+  timeoutMs: 300000,
+  maxOutputTokens: 2048,
   maxInputChars: 24000,
   reasoningEffort: '',
   autoTriggers: { ...DEFAULT_AUTO_TRIGGERS },
@@ -74,6 +77,15 @@ function maskKey(key) {
   return key.slice(0, 3) + '***' + key.slice(-4)
 }
 
+const FORBIDDEN_ENV_RE = /^(?:GITHUB_|GH_|AWS_|AZURE_(?!OPENAI)|GCP_|GOOGLE_APPLICATION_|FIREBASE_|E2E_SUITE_|SSH_|NPM_|NODE_|DOCKER_|KUBE|PG|MYSQL_|REDIS_|DB_|DATABASE_|STRIPE_|SLACK_|DISCORD_|TELEGRAM_|TWILIO_|SENDGRID_|SENTRY_|VERCEL_|CLOUDFLARE_|HF_HUB_|COOKIE|SESSION)/i
+const ALLOWED_MODEL_ENV_RE = /^(?:OPENAI|ANTHROPIC|CLAUDE|GEMINI|GOOGLE_API|DEEPSEEK|ZHIPU|GLM|MOONSHOT|KIMI|DASHSCOPE|QWEN|OPENROUTER|GROQ|MISTRAL|COHERE|AZURE_OPENAI|SILICONFLOW|VOLCENGINE|ARK|XAI|TOGETHER|FIREWORKS|PERPLEXITY|OLLAMA|VLLM|LITELLM|E2E_TEST_MODEL|GATE_MODEL|LLM|MODEL)[A-Z0-9_]*$/i
+
+export function isAllowedModelEnvVar(name) {
+  if (typeof name !== 'string' || !name) return false
+  if (FORBIDDEN_ENV_RE.test(name)) return false
+  return ALLOWED_MODEL_ENV_RE.test(name)
+}
+
 function validateBaseUrl(raw) {
   if (raw === '' || raw === null || raw === undefined) return ''
   if (typeof raw !== 'string') throw Error('baseUrl 必须是字符串')
@@ -93,7 +105,7 @@ function validatePatch(patch) {
   const out = {}
   const allowed = new Set([
     'scope', 'inherit', 'enabled', 'provider', 'authMode', 'baseUrl', 'model',
-    'apiKey', 'apiKeyEnv', 'clearApiKey', 'copySecretFrom', 'dataScope', 'allowSkillContent',
+    'apiKey', 'apiKeyEnv', 'clearApiKey', 'copySecretFrom', 'dataScope', 'allowSkillContent', 'allowReviewDiff', 'allowReviewTests',
     'maxCallsPerDay', 'timeoutMs', 'maxOutputTokens', 'maxInputChars', 'reasoningEffort', 'autoTriggers',
   ])
   for (const key of Object.keys(patch)) {
@@ -101,6 +113,11 @@ function validatePatch(patch) {
   }
   if (patch.copySecretFrom !== undefined && !['project', 'global'].includes(patch.copySecretFrom)) {
     throw Error('copySecretFrom 可选 project 或 global')
+  }
+  for (const key of ['allowReviewDiff','allowReviewTests']) {
+    if (patch[key] === undefined) continue
+    if (typeof patch[key] !== 'boolean') throw Error(key + ' 必须是布尔值')
+    out[key] = patch[key]
   }
   if (patch.allowSkillContent !== undefined) {
     if (typeof patch.allowSkillContent !== 'boolean') throw Error('allowSkillContent 必须是布尔值')
@@ -126,6 +143,9 @@ function validatePatch(patch) {
   if (patch.apiKeyEnv !== undefined) {
     const v = String(patch.apiKeyEnv || '').trim()
     if (v && !/^[A-Z_][A-Z0-9_]*$/i.test(v)) throw Error('apiKeyEnv 必须是合法环境变量名')
+    if (v && !isAllowedModelEnvVar(v)) {
+      throw Error('apiKeyEnv 仅允许模型服务相关环境变量名（如 OPENAI_API_KEY、ANTHROPIC_API_KEY、GEMINI_API_KEY）')
+    }
     out.apiKeyEnv = v
   }
   if (patch.dataScope !== undefined) {
@@ -139,8 +159,8 @@ function validatePatch(patch) {
     out[name] = v
   }
   intField('maxCallsPerDay', 0, 500)
-  intField('timeoutMs', 1000, 60000)
-  intField('maxOutputTokens', 64, 4096)
+  intField('timeoutMs', 1000, 3600000)
+  intField('maxOutputTokens', 64, 8192)
   intField('maxInputChars', 500, 128000)
   if (patch.reasoningEffort !== undefined) {
     if (!REASONING_EFFORTS.includes(patch.reasoningEffort)) throw Error('reasoningEffort 可选 low、medium、high，留空表示默认')
@@ -423,8 +443,8 @@ function resolveRaw(root) {
     else merged[k] = v
     sources[k] = 'project'
   }
-  const projectSecret = readJson(pathsFor(root, 'project').secret, null)
-  const globalSecret = readJson(pathsFor(root, 'global').secret, null)
+  const projectSecret = readSecret(pathsFor(root, 'project').secret)
+  const globalSecret = readSecret(pathsFor(root, 'global').secret)
   const storedKey = projectSecret?.apiKey || globalSecret?.apiKey || ''
   const secretSource = projectSecret?.apiKey ? 'project' : globalSecret?.apiKey ? 'global' : null
   const envKey = merged.authMode === 'env' && merged.apiKeyEnv ? (process.env[merged.apiKeyEnv] || '') : ''
@@ -440,17 +460,22 @@ export function gateModelConfig(root) {
     const list = readJson(pathsFor(root, 'project').analyses, [])
     recent = Array.isArray(list) ? list.slice(-5) : []
   } catch { recent = [] }
+  const secretBackend = merged.authMode === 'env'
+    ? (activeKey ? 'env' : null)
+    : (secretSource === 'project' ? projectSecret?.backend : secretSource === 'global' ? globalSecret?.backend : null) || null
   return {
     ...merged,
     sources,
     layers: { global: globalCfg, project: projectCfg, defaults: { ...DEFAULTS } },
     secrets: {
-      global: { hasApiKey: !!globalSecret?.apiKey, apiKeyPreview: maskKey(globalSecret?.apiKey) },
-      project: { hasApiKey: !!projectSecret?.apiKey, apiKeyPreview: maskKey(projectSecret?.apiKey) },
+      global: { hasApiKey: !!globalSecret?.apiKey, apiKeyPreview: maskKey(globalSecret?.apiKey), backend: globalSecret?.backend || null },
+      project: { hasApiKey: !!projectSecret?.apiKey, apiKeyPreview: maskKey(projectSecret?.apiKey), backend: projectSecret?.backend || null },
     },
     hasApiKey: !!activeKey,
     apiKeyPreview: maskKey(activeKey),
     apiKeySource: merged.authMode === 'env' ? (activeKey ? 'env:' + merged.apiKeyEnv : null) : (activeKey ? secretSource : null),
+    secretBackend,
+    secretBackendLabel: secretBackendLabel(secretBackend),
     callsToday: usage.count,
     remainingCallsToday: merged.maxCallsPerDay > 0 ? Math.max(0, merged.maxCallsPerDay - usage.count) : 999999,
     health: readHealth(root),
@@ -489,7 +514,7 @@ export function configureGateModel(root, patch = {}) {
     if (patch.copySecretFrom === scope) {
       throw Error('copySecretFrom 不能与当前作用域相同')
     }
-    const srcSecret = readJson(pathsFor(root, patch.copySecretFrom).secret, null)
+    const srcSecret = readSecret(pathsFor(root, patch.copySecretFrom).secret)
     if (!srcSecret?.apiKey) throw Error('来源作用域尚未保存 API Key')
     copiedSecret = srcSecret.apiKey
   }
@@ -501,12 +526,15 @@ export function configureGateModel(root, patch = {}) {
     if (effective.authMode === 'env' && !effective.apiKeyEnv) throw Error('authMode=env 时必须填写 apiKeyEnv')
   }
   writeJson(target.config, next)
+  const urlChanged = cleaned.baseUrl !== undefined && Boolean(nextBase.baseUrl) && cleaned.baseUrl !== nextBase.baseUrl
   if (patch.clearApiKey === true) {
-    fs.rmSync(target.secret, { force: true })
+    deleteSecret(target.secret)
   } else if (patch.apiKey !== undefined) {
-    writeJson(target.secret, { apiKey: patch.apiKey.trim(), updatedAt: new Date().toISOString() })
+    writeSecret(target.secret, patch.apiKey.trim())
   } else if (copiedSecret !== null) {
-    writeJson(target.secret, { apiKey: copiedSecret, updatedAt: new Date().toISOString() })
+    writeSecret(target.secret, copiedSecret)
+  } else if (urlChanged) {
+    deleteSecret(target.secret)
   }
   return gateModelConfig(root)
 }
@@ -518,9 +546,10 @@ function buildRequest(cfg, apiKey, prompt, systemText) {
   const effortBudget = effort === 'low' ? 1024 : effort === 'medium' ? 2048 : 4096
   if (cfg.provider === 'openai-compatible') {
     if (apiKey) headers.authorization = 'Bearer ' + apiKey
+    const maxTokens = effort ? Math.min(8192, Math.max(cfg.maxOutputTokens, effortBudget + 512)) : cfg.maxOutputTokens
     const body = {
       model: cfg.model,
-      max_tokens: cfg.maxOutputTokens,
+      max_tokens: maxTokens,
       messages: [
         { role: 'system', content: systemText },
         { role: 'user', content: prompt },
@@ -580,11 +609,18 @@ function buildRequest(cfg, apiKey, prompt, systemText) {
 async function sendModelRequest(root, cfg, apiKey, prompt, systemText, fetchImpl, purpose, inputs = {}) {
   // All optional content is added here, never interpolated into an assistant template.
   if (purpose === 'skill' && cfg.allowSkillContent !== true) throw Error('skill-content-disabled')
+  if (purpose === 'review-suggestion') {
+    const used = inputs.evidenceUsed || []
+    if (prompt.length > cfg.maxInputChars || (used.length && cfg.dataScope !== 'diff-and-errors') ||
+        (used.includes('git-diff') && !cfg.allowReviewDiff) ||
+        (used.includes('test-snippet') && !cfg.allowReviewTests)) throw Error('review-scope-changed')
+  }
   const parts = [prompt]
   if (purpose === 'skill') parts.push('技能内容：'+String(inputs.skill || '').slice(0,14000))
   if (cfg.dataScope === 'diff-and-errors') {
     if (inputs.stat) parts.push('变更统计：'+String(inputs.stat).slice(0,2000))
-    if (inputs.tail) parts.push('错误尾部：'+redactDiagnostic(String(inputs.tail)).slice(-3000))
+    const rawTail = inputs.tail || inputs.attempts?.at(-1)?.tail
+    if (rawTail) parts.push('错误尾部：'+redactDiagnostic(String(rawTail)).slice(-3000))
     if (inputs.goals) parts.push('目标关键词匹配：'+JSON.stringify(inputs.goals))
   }
   const finish = reserveCall(root,cfg,purpose)
@@ -642,7 +678,18 @@ async function requestProvider(cfg, apiKey, prompt, systemText, fetchImpl = glob
   }
   let data = null
   try { data = JSON.parse(rawText) } catch { throw Error('模型响应不是合法 JSON') }
-  return { status: res.status, latencyMs, text: String(req.extract(data) || '').slice(0, 8000) }
+  const choice0 = data?.choices?.[0]
+  const finishReason = choice0?.finish_reason || data?.stop_reason || data?.candidates?.[0]?.finishReason || null
+  const reasoningText = choice0?.message?.reasoning_content || choice0?.message?.reasoning || ''
+  const reasoningTokens = data?.usage?.completion_tokens_details?.reasoning_tokens || 0
+  const text = String(req.extract(data) || '').slice(0, 8000)
+  return {
+    status: res.status,
+    latencyMs,
+    text,
+    finishReason,
+    reasoningExhausted: !text.trim() && finishReason === 'length' && Boolean(reasoningText || reasoningTokens > 0),
+  }
 }
 
 function buildPayload(root, cfg, { runId, defectId, prompt }) {
@@ -701,6 +748,18 @@ export async function invokeStructuredModel(root, { prompt, systemText, schemaSp
   try {
     const out = await sendModelRequest(root,effectiveCfg,activeKey,String(prompt || ''),systemText,fetchImpl,purpose,inputs)
     if (recordAsExtra) recordExtraSummaryCall(root)
+    if (out.reasoningExhausted) {
+      recordHealthOutcome(root, { ok: true, schemaOk: false, latencyMs: out.latencyMs })
+      return {
+        ok: false,
+        usedModel: true,
+        partial: null,
+        errors: ['思考链耗尽了 maxOutputTokens 预算，未输出正文，请调高最大输出 Token（建议 ≥ 2048）'],
+        rawText: '',
+        latencyMs: out.latencyMs,
+        reason: 'reasoning-token-exhausted',
+      }
+    }
     const parsed = parseTolerantJson(out.text, schemaSpec)
     recordHealthOutcome(root, { ok: true, schemaOk: parsed.ok, latencyMs: out.latencyMs })
     if (parsed.ok) {
@@ -712,11 +771,20 @@ export async function invokeStructuredModel(root, { prompt, systemText, schemaSp
       return {ok:false,usedModel:false,reason:e.message}
     }
     const nextHealth = recordHealthOutcome(root, { ok: false, latencyMs: e.latencyMs || 0, error: e.message || e })
-    return { ok: false, usedModel: true, circuitOpen: nextHealth.circuitOpen, error: String(e.message || e), status: e.status || null, reason: 'request-failed' }
+    const isTimeout = e?.name === 'TimeoutError' || /timed?\s*out|aborted due to timeout/i.test(String(e?.message || ''))
+    return {
+      ok: false,
+      usedModel: true,
+      circuitOpen: nextHealth.circuitOpen,
+      error: String(e.message || e),
+      status: e.status || null,
+      reason: isTimeout ? 'request-timeout' : 'request-failed',
+      ...(isTimeout ? { timeoutSec: Math.round(effectiveCfg.timeoutMs / 1000) } : {}),
+    }
   }
 }
 
-export async function testGateModelConnection(root, { fetchImpl, draft } = {}) {
+export async function testGateModelConnection(root, { fetchImpl, draft, forbidCrossUrlCopy = false, forbidDraftEnv = false } = {}) {
   const { merged, activeKey, globalCfg, projectCfg, globalSecret, projectSecret } = resolveRaw(root)
   let effective = merged
   let testKey = activeKey
@@ -751,12 +819,28 @@ export async function testGateModelConnection(root, { fetchImpl, draft } = {}) {
       if (effective.authMode === 'authorized-host') {
         testKey = ''
       } else if (effective.authMode === 'env') {
+        const ownCfg = scope === 'global' ? globalCfg : projectCfg
+        const envChanged = cleaned.apiKeyEnv !== undefined && cleaned.apiKeyEnv !== ownCfg.apiKeyEnv
+        const urlChanged = cleaned.baseUrl !== undefined && Boolean(ownCfg.baseUrl) && cleaned.baseUrl !== ownCfg.baseUrl
+        if (forbidDraftEnv && (envChanged || urlChanged || (cleaned.authMode === 'env' && ownCfg.authMode !== 'env'))) {
+          throw Error('远程 HTTP 连接器不允许通过草稿读取宿主环境变量')
+        }
+        if ((envChanged || urlChanged) && effective.apiKeyEnv && !isAllowedModelEnvVar(effective.apiKeyEnv)) {
+          throw Error('apiKeyEnv 仅允许模型服务相关环境变量名')
+        }
         testKey = effective.apiKeyEnv ? (process.env[effective.apiKeyEnv] || '') : ''
       } else {
         const explicitKey = typeof draft.apiKey === 'string' ? draft.apiKey.trim() : ''
-        const copiedKey = draft.copySecretFrom
-          ? (readJson(pathsFor(root, draft.copySecretFrom).secret, null)?.apiKey || '')
-          : ''
+        let copiedKey = ''
+        if (draft.copySecretFrom) {
+          const srcCfg = draft.copySecretFrom === 'global' ? globalCfg : projectCfg
+          const srcUrl = String(srcCfg.baseUrl || '').replace(/\/+$/, '')
+          const dstUrl = String(effective.baseUrl || '').replace(/\/+$/, '')
+          if (forbidCrossUrlCopy && srcUrl && dstUrl && srcUrl !== dstUrl) {
+            throw Error('跨地址复制密钥已被拒绝：目标 baseUrl 与来源作用域不一致，请显式输入新密钥')
+          }
+          copiedKey = readSecret(pathsFor(root, draft.copySecretFrom).secret)?.apiKey || ''
+        }
         // Never implicitly carry a saved key to a different Base URL: that would leak credentials.
         // Explicit apiKey or an explicit copySecretFrom action (user chose to copy key for the new URL) is allowed.
         let implicitKey = ''

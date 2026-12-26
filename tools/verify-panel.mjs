@@ -75,10 +75,15 @@ async function check(ag) {
     send({method:'notifications/initialized'})
     const html=(await rpc('resources/read',{uri:'ui://e2e-suite/project.html'})).contents[0].text
     let showFailureHistory=false, delayRunMs=0, mockBg=null, slowPollMs=0
+    let delayedRun, runReady
     await page.exposeFunction('callTool',async params=>{
       if (delayRunMs && params.name==='project_run') await new Promise(r=>setTimeout(r,delayRunMs))
       if (slowPollMs && params.name==='project_overview') await new Promise(r=>setTimeout(r,slowPollMs))
       const response=await rpc('tools/call',params)
+      if (delayedRun && params.name==='project_run') {
+        runReady(response)
+        await delayedRun
+      }
       // The standard price fixture is green. Exercise the nonempty timeline too.
       if (showFailureHistory && params.name==='project_overview' && response.structuredContent?.timeline) {
         response.structuredContent.recentFailures=[
@@ -125,6 +130,7 @@ async function check(ag) {
     await click('#openGlobalSettings')
     await loc('#globalSettings').waitFor({ state: 'visible' })
     const chooserGm = loc('#globalSettings [data-section="model"]')
+    await chooserGm.locator('label').filter({hasText:'自动复核'}).locator('input').check()
     await chooserGm.locator('input[placeholder="模型名"]').fill('chooser-global-model')
     await chooserGm.getByRole('button', { name: '保存到个人全局默认' }).click()
     await ui.getByText(/已保存「个人全局默认」分析模型配置/).waitFor()
@@ -134,14 +140,16 @@ async function check(ag) {
     await ui.getByText(/已关闭「回归资产」/).waitFor()
     await chooserPacks.locator('input[data-pack="l5Assets"]').click()
     await ui.getByText(/已开启「回归资产」/).waitFor()
-    // Clean up model saved from chooser before opening real project so later sections see defaults
+    // Check the inherited trigger on the first project, then restore the fixture defaults.
     const projLayersCleanup = path.join(tmp, 'data', 'global')
-    for (const f of ['gate-model.json', 'gate-model.secret.json']) fs.rmSync(path.join(projLayersCleanup, f), { force: true })
     await click('#closeGlobalSettings')
     await loc('#chooser').waitFor({ state: 'visible' })
 
     await click('.directory:first-of-type button')
     await loc('#overview').waitFor()
+    assert.equal(await page.frames()[1].evaluate(()=>current.gateModel.autoTriggers.autoReview),true)
+    assert.equal(await loc('#gateModelPanel label').filter({hasText:'自动复核'}).locator('input').isChecked(),true)
+    for (const f of ['gate-model.json', 'gate-model.secret.json']) fs.rmSync(path.join(projLayersCleanup, f), { force: true })
     assert.equal(await loc('#run').isDisabled(),true)
     await click('#lookInside')
     await ui.getByText('工具',{exact:true}).waitFor()
@@ -226,6 +234,8 @@ async function check(ag) {
       const gmGlobal = loc('#globalSettings [data-section="model"]')
       await gmGlobal.getByRole('button',{name:'从当前项目填入'}).click()
       await gmGlobal.getByRole('button',{name:'保存到个人全局默认'}).click()
+      await loc('#message').getByText(/分析模型配置/).waitFor()
+      await loc('#refresh:enabled').waitFor()
       await loc('#globalSettings [data-section="model"] summary').getByText(/分析模型/).waitFor()
       // Test global model connection with reasoningEffort + maxInputChars fields visible in Global Settings
       assert.equal(await gmGlobal.locator('#unlimitedCallsChk').isVisible(), true)
@@ -272,19 +282,38 @@ async function check(ag) {
     await loc('#dirtyBadge').waitFor({ state: 'hidden', timeout: 15000 })
     assert.equal(await page.frames()[1].evaluate(() => settingsDirty), false)
     assert.equal(await loc('#dirtyBadge').isVisible(),false)
+    await click('#tab-overview')
+    let releaseRun
+    delayedRun=new Promise(resolve=>{ releaseRun=resolve })
+    const readyRun=new Promise(resolve=>{ runReady=resolve })
+    await click('#run')
+    await loc('#runProgress').waitFor({state:'visible'})
+    const previousRpc=await page.frames()[1].evaluate(()=>activeRun.id)
+    const previousResult=await Promise.race([readyRun, page.waitForTimeout(90000).then(()=>{throw Error('等待原项目运行结果超时')})])
+    assert.equal(previousResult.structuredContent.page.project.name,'转换器')
     await click('#switch')
     await loc('#projects').getByText('转换器',{exact:true}).waitFor()
     await loc('#search').fill('订单')
     await click('.directory button')
     await loc('#overview').waitFor()
+    const chosen=await page.frames()[1].evaluate(()=>current.project.binding)
+    releaseRun()
+    delayedRun=null
+    await page.frames()[1].waitForFunction(id=>!requests.has(id),previousRpc)
+    assert.equal(await loc('#title').textContent(),'订单服务')
+    assert.equal(await page.frames()[1].evaluate(()=>current.project.binding),chosen)
+    assert.equal(await loc('#run').isEnabled(),true)
+    console.log(name+' inherited settings and delayed response OK')
     assert.equal(await loc('#profile').inputValue(),'')
     if (ag) {
-      await click('#custom')
+      await click('#configure')
+      await loc('#scope').selectOption('once')
       await loc('#foregroundBudgetMs').selectOption('900000')
       assert.equal(await loc('#foregroundBudgetMs').inputValue(),'900000')
       await click('#save')
     } else await click('#run')
     await loc('#refresh:enabled').waitFor()
+    await loc('#runProgress').waitFor({ state: 'hidden', timeout: 15000 })
     await loc('#recentRuns .record').first().waitFor()
     assert.match(await loc('#result').textContent(),/测试通过/)
     assert.equal(await loc('#runDelivery').isVisible(),true)
@@ -296,31 +325,13 @@ async function check(ag) {
     await page.keyboard.press('ArrowLeft')
     assert.equal(await loc('#tab-overview').getAttribute('aria-selected'),'true')
     await screenshot(page,name+'-overview')
-    // Check task section (方案 A: 收纳进运行记录页的「按条件验收任务」折叠框)
+    // 任务面板已按产品决策从前端移除（后台 task_* 引擎保留）
     assert.equal(await loc('#tab-task').count(), 0)
-    await click('#tab-history')
-    await loc('#taskFoldBox').evaluate(el => { el.open = true })
-    await loc('#taskFoldBox').scrollIntoViewIfNeeded()
-    await loc('#taskBody').waitFor({state:'visible'})
-    await click('#newTask')
-    await loc('#taskTitle').fill('验证订单价格')
-    await loc('#taskChecks [name=behavior]').fill('折扣后金额不能低于零')
-    await loc('#taskChecks [name=test]').fill('price floor')
-    await click('#addCheck')
-    await loc('#taskChecks button').last().click()
-    await screenshot(page,name+'-task')
-    await click('#createTask')
-    await loc('#taskInfo').getByText('验证订单价格',{exact:true}).waitFor()
-    await click('#recentTasks')
-    await loc('#taskList .record').first().waitFor()
-    assert.equal(await loc('#taskList .record').count(),ag?1:2)
-    await loc('#taskList .record').last().click()
-    await loc('#taskList').waitFor({state:'hidden'})
-    await loc('#refresh:enabled').waitFor()
+    assert.equal(await loc('#taskFoldBox').count(), 0)
+    assert.equal(await loc('#custom').count(), 0)
     showFailureHistory=true
     await click('#refresh')
     await loc('#refresh:enabled').waitFor()
-    await loc('#taskInfo').getByText('验证订单价格',{exact:true}).waitFor()
     await click('#tab-overview')
     await loc('#timeline button').first().waitFor()
     await click('#failureHistory summary')
@@ -377,13 +388,18 @@ async function check(ag) {
     await loc('#skillsLibBox').evaluate(el => { el.open = false })
     assert.equal(await loc('#toggleReportDefect').count(), 0)
     assert.equal(await loc('#l5PipelineBox').count(), 1)
-    await loc('#l5PipelineBox').evaluate(el => { el.open = true })
+    if (ag) {
+      assert.equal(await loc('#l5PipelineBox').isVisible(), false, '空态下 L5 候选与统计应默认隐藏')
+    } else {
+      assert.equal(await loc('#l5PipelineBox').isVisible(), true, '存在待处理回归/缺陷时应展示')
+    }
     // 通过 MCP 工具登记一条测试缺陷（替代已删除的手动表单），验证面板后续候选登记闭环
     await page.frames()[1].evaluate(async () => {
       await window.tool('l5_assets', { binding: current.project.binding, action: 'report_defect', summary: '折扣异常', behavior: '折扣后金额不能低于零', module: '.' })
     })
     await click('#refresh')
     await loc('#refresh:enabled').waitFor()
+    await loc('#l5PipelineBox').evaluate(el => { el.open = true })
     await loc('#defectsFold').evaluate(el => { el.open = true })
     await loc('.defect-card').first().waitFor({ state: 'visible' })
     await screenshot(page, name + '-assets')
@@ -393,6 +409,7 @@ async function check(ag) {
     await loc('[name=dirtyFiles]').fill('price.js')
     await loc('[name=expectedTargets]').fill('price.test.mjs')
     await click('#saveProposal')
+    await loc('#refresh:enabled').waitFor()
     if (ag) {
       await loc('.candidate-card').getByRole('button', { name: '重放验证' }).first().click()
       await click('#confirmSubmit')
@@ -449,7 +466,8 @@ async function check(ag) {
     const original = fs.readFileSync(testFile)
     try {
       fs.writeFileSync(testFile, "import test from 'node:test';test('price',()=>{throw Error('discount')})")
-      await click('#custom')
+      await click('#configure')
+      await loc('#scope').selectOption('once')
       await loc('#profile').selectOption('strict')
       await click('#save')
       await loc('#reviewQueue').waitFor()
@@ -478,6 +496,8 @@ async function check(ag) {
     } finally { fs.writeFileSync(testFile,original) }
     await click('#tab-overview')
     await click('#run')
+    await loc('#runProgress').waitFor({ state: 'hidden', timeout: 15000 })
+    await loc('#result').filter({ hasText: '测试通过' }).waitFor({ timeout: 15000 })
     await loc('#refresh:enabled').waitFor()
     assert.equal(await loc('#result').textContent(),'测试通过')
     // Verify Phase 7: tool packs toggle & cross-panel sync, design goals, 3-tier skill list/preset, skill import invalidate/import/uninstall, and task asset search.
@@ -511,17 +531,6 @@ async function check(ag) {
       await loc('#l5Assets .banner-warn').waitFor()
       await loc('#l5Assets .banner-warn').getByRole('button',{name:'立即开启'}).click()
       await loc('#l5Assets .banner-warn').waitFor({state:'hidden'})
-      // Toggle taskL3 pack OFF -> banner inside #task -> 1-click re-enable -> searchAssets
-      await click('#tab-settings')
-      await loc('#toolPacksBox').evaluate(el => { el.open = true })
-      await loc('#toolPacksPanel input[data-pack="taskL3"]').click()
-      await click('#tab-history')
-      await loc('#taskFoldBox').evaluate(el => { el.open = true })
-      await loc('#taskDisabledBanner').waitFor()
-      await loc('#taskDisabledBanner').getByRole('button',{name:'立即开启'}).click()
-      await loc('#taskDisabledBanner').waitFor({state:'hidden'})
-      await click('#searchAssets')
-      await loc('#assets').getByText('price.test.mjs', { exact: false }).waitFor()
       // Design goals: add via Enter, check drift, remove
       await click('#tab-settings')
       await loc('#designGoalsBox summary').click()
@@ -584,6 +593,13 @@ async function check(ag) {
     for (const selector of ['#runDelivery','#runFeedback']) {
       const previous = await loc('#recentRuns .record').first().getAttribute('data-run-id')
       await click(selector)
+      const deadline = Date.now() + 15000
+      while (Date.now() < deadline) {
+        const cur = await loc('#recentRuns .record').first().getAttribute('data-run-id')
+        if (cur && cur !== previous) break
+        await page.waitForTimeout(150)
+      }
+      await loc('#runProgress').waitFor({ state: 'hidden', timeout: 15000 })
       await loc('#refresh:enabled').waitFor()
       assert.notEqual(await loc('#recentRuns .record').first().getAttribute('data-run-id'),previous)
       assert.equal(await loc('#records .record').first().getAttribute('data-run-id'),
@@ -627,8 +643,8 @@ async function check(ag) {
     await click('#refresh')
     await loc('#refresh:enabled').waitFor()
     await loc('#levelUnlockBox').waitFor()
-    let ub = loc('#levelUnlockBox').getByRole('button', { name: /一键.*启用 L5/ })
-    assert.equal(await ub.isEnabled(), true, '一键启用/补齐按钮不得灰色禁用')
+    let ub = loc('#levelUnlockBox').getByRole('button', { name: /启用 L5/ })
+    assert.equal(await ub.isEnabled(), true, '启用 L5 按钮不得灰色禁用')
     await ub.click()
     await loc('#confirmDialog[open]').waitFor()
     if (await loc('#confirmDialog').getByText('需要先建立保护基线', { exact: true }).count()) {
@@ -640,7 +656,7 @@ async function check(ag) {
       }
       assert.equal(await page.frames()[1].evaluate(() => Boolean(current?.protection)), true, 'fromHead 保护基线应建立成功')
       await loc('#refresh:enabled').waitFor()
-      ub = loc('#levelUnlockBox').getByRole('button', { name: /一键.*启用 L5/ })
+      ub = loc('#levelUnlockBox').getByRole('button', { name: /启用 L5/ })
       await ub.click()
       await loc('#confirmDialog[open]').waitFor()
     }
@@ -750,27 +766,26 @@ async function checkChatGptSkybridge() {
     await page.locator('#overview').waitFor()
     assert.equal(await page.locator('#title').textContent(), '转换器')
     await page.locator('#run').click()
+    await page.locator('#runProgress').waitFor({ state: 'hidden', timeout: 15000 })
+    await page.locator('#result').filter({ hasText: '测试通过' }).waitFor({ timeout: 15000 })
     await page.locator('#refresh:enabled').waitFor()
     assert.equal(await page.locator('#result').textContent(), '测试通过')
 
-    // Verify sendFollowUpMessage integration via task tab (unified target name + cancel/confirm buffer dialog)
-    await page.locator('#tab-history').click()
-    await page.locator('#taskFoldBox').evaluate(el => { el.open = true })
-    await page.locator('#startTaskChat').waitFor({ state: 'visible' })
-    assert.equal(await page.locator('#startTaskChat').textContent(), '发到当前对话创建任务')
-    await page.locator('#startTaskChat').click()
+    // Verify sendFollowUpMessage integration via skills library (unified target name + cancel/confirm buffer dialog)
+    await page.locator('#tab-assetsTab').click()
+    await page.locator('#skillsLibBox').evaluate(el => { el.open = true })
+    await page.locator('#sendFamilyChat').waitFor({ state: 'visible' })
+    await page.locator('#sendFamilyChat').click()
     await page.locator('#confirmDialog[open]').waitFor()
     assert.match(await page.locator('#confirmTitle').textContent(), /ChatGPT 当前对话/)
     assert.match(await page.locator('#confirmBody').textContent(), /主对话窗口/)
-    assert.match(await page.locator('#confirmBody').textContent(), /task_start/)
     await page.locator('#confirmDialog button[value="cancel"]').click()
     await page.locator('#confirmDialog[open]').waitFor({ state: 'hidden' })
     assert.equal(followUps.length, 0)
-    await page.locator('#startTaskChat').click()
+    await page.locator('#sendFamilyChat').click()
     await page.locator('#confirmSubmit').click()
     await page.locator('#message').getByText('已发送到 ChatGPT 当前对话').waitFor()
     assert.equal(followUps.length, 1)
-    assert.match(followUps[0].prompt, /task_start/)
     console.log('ChatGPT-Skybridge OK')
 
   } catch (e) {
@@ -784,5 +799,5 @@ async function checkChatGptSkybridge() {
 try { await check(true); await check(false); await checkChatGptSkybridge() }
 finally {
   await browser.close()
-  fs.rmSync(tmp,{force:true,recursive:true})
+  try { fs.rmSync(tmp,{force:true,recursive:true,maxRetries:5,retryDelay:200}) } catch {}
 }

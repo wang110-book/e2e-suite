@@ -133,6 +133,10 @@ for (const site of SITES) {
   const current = site.read(data);
   if (current === target) { console.log(`SKIP   ${site.file}（已是 ${target}）`); continue; }
   const next = site.write(site.text ? raw : JSON.parse(raw), target);
+  if (site.read(next) !== target) {
+    console.error(`✖ 写入校验失败：${site.file} 未能匹配并更新为 ${target}`);
+    process.exit(1);
+  }
   const out = site.text ? next : JSON.stringify(next, null, 2) + '\n';
   if (!DRY) fs.writeFileSync(abs, out);
   console.log(`${DRY ? 'WOULD ' : 'BUMP  '} ${site.file}  ${current || '(none)'} → ${target}`);

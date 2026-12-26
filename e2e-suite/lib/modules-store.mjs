@@ -109,9 +109,19 @@ export function modulesConfig(root) {
   }
 
   const disabledSet = new Set()
-  for (const list of [g.disabledSkills, p.disabledSkills]) {
-    if (!Array.isArray(list)) continue
-    for (const name of list) {
+  if (Array.isArray(g.disabledSkills)) {
+    for (const name of g.disabledSkills) {
+      if (typeof name === 'string' && name.trim()) disabledSet.add(name.trim())
+    }
+  }
+  // Project-level enabledSkills overrides global.disabledSkills without mutating global config.
+  if (Array.isArray(p.enabledSkills)) {
+    for (const name of p.enabledSkills) {
+      if (typeof name === 'string' && name.trim()) disabledSet.delete(name.trim())
+    }
+  }
+  if (Array.isArray(p.disabledSkills)) {
+    for (const name of p.disabledSkills) {
       if (typeof name === 'string' && name.trim()) disabledSet.add(name.trim())
     }
   }
@@ -157,6 +167,11 @@ export function updateModulesConfig(root, patch = {}) {
   if (patch.disabledSkills !== undefined) {
     if (!Array.isArray(patch.disabledSkills)) throw Error('disabledSkills 必须是数组')
     next.disabledSkills = [...new Set(patch.disabledSkills.map(s => String(s || '').trim()).filter(Boolean))].sort()
+  }
+
+  if (patch.enabledSkills !== undefined) {
+    if (!Array.isArray(patch.enabledSkills)) throw Error('enabledSkills 必须是数组')
+    next.enabledSkills = [...new Set(patch.enabledSkills.map(s => String(s || '').trim()).filter(Boolean))].sort()
   }
 
   if (patch.designGoals !== undefined || patch.driftSensitivity !== undefined) {

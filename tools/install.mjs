@@ -142,7 +142,7 @@ if (DEPLOY_ZCODE) {
     for (const sub of ['assets', 'lib', 'hooks', 'mcp', 'skills', 'catalog', '.codex-plugin']) {
       const src = path.join(PKG, sub);
       if (!fs.existsSync(src)) continue;
-      const n = copyTree(src, path.join(inst.dir, sub), { prune: sub === 'lib' || sub === 'mcp' });
+      const n = copyTree(src, path.join(inst.dir, sub), { prune: ['lib', 'mcp', 'hooks', 'catalog'].includes(sub) });
       if (n) { console.log(`INSTALL  ${path.relative(ZCODE, path.join(inst.dir, sub))}（${n}）`); changed += n; }
     }
     const prunedZcode = pruneObsoleteDirs(path.join(PKG, 'skills'), path.join(inst.dir, 'skills'));
@@ -168,7 +168,7 @@ if (DEPLOY_AG) {
     for (const sub of ['assets', 'lib', 'mcp', 'skills', 'catalog']) {
       const src = path.join(PKG, sub);
       if (!fs.existsSync(src)) continue;
-      const n = copyTree(src, path.join(AG_DIR, sub), { prune: sub === 'lib' || sub === 'mcp' });
+      const n = copyTree(src, path.join(AG_DIR, sub), { prune: ['lib', 'mcp', 'catalog'].includes(sub) });
       if (n) { console.log(`INSTALL  antigravity:${sub}（${n}）`); agChanged += n; }
     }
     const pruned = pruneObsoleteDirs(path.join(PKG, 'skills'), path.join(AG_DIR, 'skills'));

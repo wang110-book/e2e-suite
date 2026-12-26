@@ -101,7 +101,7 @@ function linkNodeModules(sourceDir, targetDir, excludeRel, excludeFile, createdL
 export function prepareBaselineFromHead(root, options = {}) {
   const { session, requirement, trigger = 'auto-baseline' } = options
   const rawBudget = Number(options.budgetMs)
-  const budgetMs = Number.isFinite(rawBudget) ? Math.max(5_000, Math.min(1_200_000, Math.round(rawBudget))) : DEFAULT_BG_BUDGET_MS
+  const budgetMs = Number.isFinite(rawBudget) ? Math.max(5_000, Math.min(3_600_000, Math.round(rawBudget))) : DEFAULT_BG_BUDGET_MS
 
   const existing = protectionFor(root)
   if (existing) {

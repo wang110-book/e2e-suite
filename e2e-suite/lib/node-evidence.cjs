@@ -32,27 +32,27 @@ if (process.env.NODE_TEST_CONTEXT === 'child-v8' && process.env.E2E_GATE_TRACE &
       return origFn.apply(this, res)
     }
   }
-  const findOptsIndex = args => {
-    const last = args[args.length - 1]
-    return (last && typeof last === 'object' && !Array.isArray(last) && typeof last !== 'function') ? args.length - 1 : -1
+  const isOptsObj = v => v && typeof v === 'object' && !Array.isArray(v) && typeof v !== 'function'
+  const injectOptions = (args, hasTrailingCallback) => {
+    const end = hasTrailingCallback && typeof args[args.length - 1] === 'function' ? args.length - 1 : args.length
+    if (end > 0 && isOptsObj(args[end - 1])) {
+      const o = args[end - 1]
+      args[end - 1] = { ...o, env: o.env === undefined ? inheritedEnv() : o.env }
+    } else if (end < args.length) {
+      args.splice(end, 0, { env: inheritedEnv() })
+    } else {
+      args.push({ env: inheritedEnv() })
+    }
+    return args
   }
-  for (const fn of ['spawn', 'spawnSync', 'execFile', 'execFileSync', 'fork']) {
-    wrapWithEnv(fn, args => {
-      const idx = findOptsIndex(args)
-      if (idx >= 0) {
-        const o = args[idx]
-        args[idx] = { ...o, env: o.env === undefined ? inheritedEnv() : o.env }
-      } else {
-        args.push({ env: inheritedEnv() })
-      }
-      return args
-    })
+  for (const fn of ['spawn', 'spawnSync', 'execFileSync', 'fork']) {
+    wrapWithEnv(fn, args => injectOptions(args, false))
   }
+  wrapWithEnv('execFile', args => injectOptions(args, true))
   for (const fn of ['exec', 'execSync']) {
     wrapWithEnv(fn, args => {
-      if (typeof args[1] === 'function' || args[1] === undefined) {
-        return args[1] === undefined ? [args[0], { env: inheritedEnv() }] : args
-      }
+      if (typeof args[1] === 'function') return [args[0], { env: inheritedEnv() }, args[1], ...args.slice(2)]
+      if (args[1] === undefined) return [args[0], { env: inheritedEnv() }, ...args.slice(2)]
       const o = args[1]
       args[1] = { ...o, env: o.env === undefined ? inheritedEnv() : o.env }
       return args

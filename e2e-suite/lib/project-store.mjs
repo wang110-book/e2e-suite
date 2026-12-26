@@ -33,9 +33,14 @@ export function validateSettings(values, allowReset = false) {
     if (!Object.hasOwn(fields, key)) throw Error('未知设置 ' + key)
     if (value === null && allowReset) continue
     const spec = fields[key]
+    if (key === 'foregroundBudgetMs') {
+      if (value !== UNLIMITED_BUDGET_MS && (!Number.isInteger(value) || value < 1 || value > 3600000)) {
+        throw Error('foregroundBudgetMs 必须是 1 至 3600000 的整数')
+      }
+      continue
+    }
     if (spec.enum && !spec.enum.includes(value)) throw Error(key + ' 可选 ' + spec.enum.join('、'))
     if (spec.type === 'boolean' && typeof value !== 'boolean') throw Error(key + ' 必须是布尔值')
-    if (key === 'foregroundBudgetMs' && value === UNLIMITED_BUDGET_MS) continue
     if (spec.type === 'integer' && (!Number.isInteger(value) || value < spec.minimum || value > spec.maximum)) {
       throw Error(key + ' 必须是 ' + spec.minimum + ' 至 ' + spec.maximum + ' 的整数')
     }
@@ -274,7 +279,9 @@ export function appendRun(root, session, run) {
         const hasReview = fs.existsSync(reviewFile)
         if (!hasReview || i >= maxRuns * 2) {
           try { fs.rmSync(path.join(runsDir, name), { force: true }) } catch {}
+          try { fs.rmSync(path.join(runsDir, name.replace('.json', '.evidence.json')), { force: true }) } catch {}
           if (hasReview && i >= maxRuns * 2) {
+            try { fs.rmSync(path.join(reviewsDir,name.replace('.json','.human.json')), {force:true}) } catch {}
             try { fs.rmSync(reviewFile, { force: true }) } catch {}
           }
         }
@@ -370,8 +377,20 @@ export function runDetail(root, id) {
   const record = read(path.join(projectDir(root), 'runs', id + '.json'))
   if (!record || record.id !== id) throw Error('当前项目中找不到这次运行')
   if (record.tail) record.tail = redactDiagnostic(record.tail)
-  const review = read(path.join(projectDir(root), 'reviews', id + '.json'), null)
+  const reviews = path.join(projectDir(root),'reviews')
+  const review = read(path.join(reviews,id+'.human.json'),null) || read(path.join(reviews,id+'.json'),null)
   return review ? { ...record, review } : record
+}
+
+export function saveRunEvidence(root, id, bundle) {
+  if (typeof id !== 'string' || !/^\d{13}-[0-9a-f-]{36}$/.test(id)) throw Error('运行 ID 无效')
+  const runsDir = path.join(projectDir(root), 'runs')
+  publish(runsDir, id + '.evidence.json', bundle)
+}
+
+export function readRunEvidence(root, id) {
+  if (typeof id !== 'string' || !/^\d{13}-[0-9a-f-]{36}$/.test(id)) throw Error('运行 ID 无效')
+  return read(path.join(projectDir(root), 'runs', id + '.evidence.json'), null)
 }
 
 export function listRuns(root, { session, offset = 0, limit = 10, decision, module, from, until, unreviewed = false, reason: reasonFilter } = {}, observe) {
@@ -410,16 +429,89 @@ export function listRuns(root, { session, offset = 0, limit = 10, decision, modu
   return { items, next: index < files.length ? index : null, unreadable }
 }
 
+const localOwner = randomUUID()
+const progressDir = root => path.join(projectDir(root),'gate-state','progress')
+export function runningProgressPath(root, owner=localOwner) {
+  if (!/^[a-f0-9-]{36}$/.test(owner)) throw Error('运行标识无效')
+  return path.join(progressDir(root),owner+'.json')
+}
+export function writeRunningProgress(root, data, owner=localOwner) {
+  try {
+    atomicWriteJson(runningProgressPath(root,owner), { ...data, owner, pid:process.pid,
+      updatedAt:new Date().toISOString(), expiresAt:Date.now()+86400000 })
+  } catch {}
+}
+export function clearRunningProgress(root, owner=localOwner) {
+  if (!root) return
+  try { fs.unlinkSync(runningProgressPath(root,owner)) } catch {}
+}
+export function readRunningProgress(root, owner) {
+  if (!root) return null
+  let files
+  try { files = owner ? [runningProgressPath(root,owner)] :
+    fs.readdirSync(progressDir(root)).filter(f=>/^[a-f0-9-]{36}\.json$/.test(f)).map(f=>path.join(progressDir(root),f)) }
+  catch { return null }
+  let data
+  for (const file of files) {
+    try {
+      const item=JSON.parse(fs.readFileSync(file,'utf8'))
+      if (!item.active || item.expiresAt <= Date.now() || path.basename(file)!==item.owner+'.json') continue
+      try { process.kill(item.pid,0) } catch (e) { if(e.code==='ESRCH') continue }
+      if (!data || item.updatedAt>data.updatedAt) data=item
+    } catch {}
+  }
+  if (!data) return null
+  let completed = 0, passed = 0, failed = 0, currentFile = null
+  if (data.casesFile) {
+    try {
+      const raw = fs.readFileSync(data.casesFile, 'utf8')
+      const lines = raw.split('\n')
+      // 若末尾未以换行结尾，忽略半截行以免误报 JSON 解析错误
+      if (!raw.endsWith('\n')) lines.pop()
+      for (const line of lines) {
+        if (!line.trim()) continue
+        try {
+          const ev = JSON.parse(line)
+          if (!ev) continue
+          completed++
+          if (ev.outcome === 'passed') passed++
+          else if (ev.outcome === 'failing') failed++
+          if (ev.file) currentFile = path.basename(String(ev.file))
+        } catch {}
+      }
+    } catch {}
+  }
+  const total = Number.isFinite(data.expectedTotal) && data.expectedTotal > 0 ? data.expectedTotal : null
+  const percent = total && completed > 0 ? Math.min(99, Math.round((completed / total) * 100)) : null
+  return {
+    active: true,
+    startedAt: data.startedAt || null,
+    runner: data.runner || null,
+    scope: data.scope || 'full',
+    label: data.label || null,
+    completed,
+    passed,
+    failed,
+    total,
+    percent,
+    currentFile,
+    cancellable: Boolean(owner && owner === data.owner && data.cancellable),
+    progressId:data.owner,
+  }
+}
+
 export function reviewRun(root, id, verdict, note = '', options = {}) {
   const run = runDetail(root, id)
-  const allowed = run.decision === 'block' ? ['confirmed', 'false-block']
-    : run.testResult === 'passed' ? ['missed', 'false-green'] : ['missed']
+  const allowed = run.decision === 'block'
+    ? ['confirmed', 'false-block']
+    : run.decision === 'pass' && run.testResult === 'passed'
+      ? ['confirmed', 'missed', 'false-green']
+      : ['confirmed', 'missed']
   if (!allowed.includes(verdict) || typeof note !== 'string' || note.length > 500) throw Error('复核结论或备注无效')
   const fromModel = options?.source === 'gate-model'
-  const reviewFile = path.join(projectDir(root), 'reviews', id + '.json')
   const prior = run.review
   if (prior) {
-    if (prior.verdict === verdict && prior.note === note) return prior
+    if (prior.verdict === verdict && prior.note === note && (prior.source === 'gate-model') === fromModel) return prior
     // Only model-written reviews can be corrected by a human. Human verdicts remain immutable.
     if (prior.source !== 'gate-model' || fromModel) {
       throw Error('该次运行已有复核结论')
@@ -428,7 +520,8 @@ export function reviewRun(root, id, verdict, note = '', options = {}) {
       verdict, note, at: new Date().toISOString(),
       overridden: { verdict: prior.verdict, note: prior.note, at: prior.at, source: prior.source },
     }
-    atomicWriteJson(reviewFile, next)
+    // Immutable acceptance also covers an unchanged model suggestion. Competing humans cannot both win.
+    publish(path.join(projectDir(root),'reviews'),id+'.human.json',next)
     return next
   }
   const review = { verdict, note, at: new Date().toISOString(), ...(fromModel ? { source: 'gate-model' } : {}) }
@@ -442,11 +535,14 @@ export function qualitySummary(page) {
   const waits = runs.filter(r => r.trigger === 'stop' && Number.isFinite(r.durationMs))
     .map(r => r.durationMs).sort((a, b) => a - b)
   const blocks = runs.filter(r => r.decision === 'block')
-  const reviewed = blocks.filter(r => r.review)
+  const reviewed = blocks.filter(r => r.review && r.review.source !== 'gate-model')
+  const model = blocks.filter(r => r.review?.source === 'gate-model')
+  const falseBlocks = reviewed.filter(r=>r.review.verdict === 'false-block').length
   const count = verdict => runs.filter(r => r.review?.verdict === verdict).length
   return { samples: runs.length, unreadable: page.unreadable, stopSamples: waits.length,
     p95Ms: waits[Math.ceil(waits.length * 0.95) - 1] ?? null,
-    reviewed: reviewed.length, unreviewed: blocks.length - reviewed.length,
-    falseBlocks: count('false-block'), falseBlockRate: reviewed.length ? count('false-block') / reviewed.length : null,
+    reviewed: reviewed.length, modelReviewed:model.length, unreviewed: blocks.length - reviewed.length - model.length,
+    modelFalseBlocks:model.filter(r=>r.review.verdict==='false-block').length,
+    falseBlocks, falseBlockRate: reviewed.length ? falseBlocks / reviewed.length : null,
     missed: count('missed'), falseGreen: count('false-green') }
 }

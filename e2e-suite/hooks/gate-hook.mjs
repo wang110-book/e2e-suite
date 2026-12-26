@@ -11,6 +11,11 @@ import { ensureAutoBaseline } from '../lib/auto-baseline.mjs'
 import { finishManaged } from '../lib/managed.mjs'
 
 const MAX_STDIN_BYTES = 4 * 1024 * 1024
+const HUMAN_DECISION_REASONS = new Set(['frozen-test', 'assertion-review', 'runner-changed', 'expectation-conflict'])
+const HUMAN_DECISION_HINT = '[test-gate] 该拦截涉及受保护测试或基线/入口变更，需用户确认：无需调用专用弹窗工具，请结合上下文（可参考 run_detail 中的 nextAction.askPrompt 模板灵活改写）用大白话说明差异，优先调用宿主原生提问弹窗（ask_question / AskUserQuestion）给出选项让用户点选；无弹窗工具时退回文字选项，不要自行覆盖保护基线。\n'
+const HUMAN_DECISION_REPEAT_HINT = '[test-gate] 仍需用户确认：请通过 ask_question / AskUserQuestion（或简洁文字选项）请用户拍板，勿自行覆盖保护基线。\n'
+const isCleanHumanDecision = r =>
+  Boolean(r && HUMAN_DECISION_REASONS.has(r.reason) && r.testResult !== 'failed' && !(Array.isArray(r.failing) && r.failing.length > 0))
 try {
   let raw = ''
   process.stdin.setEncoding('utf8')
@@ -30,6 +35,7 @@ try {
   const session = hostSession() || input.session_id || input.sessionId
 
   if (event === 'PostToolUse') {
+    if (input.error || input.tool_response?.is_error) process.exit(0)
     const fp = input?.tool_input?.file_path || input?.tool_input?.notebook_path || ''
     if (fp) {
       try {
@@ -81,6 +87,7 @@ try {
       const hardBlock = r.decision === 'block' || fakeGreenBlock
       process.stderr.write(`[test-gate] 重复问题（${r.reason}）· ${hardBlock ? '仍拦截' : r.pending ? '未通过验证' : '仍有已知失败'}，详见运行记录 ${r.runId}\n`)
       if (fakeGreenBlock) process.stderr.write('[test-gate] 严格/L5自主模式禁止未执行测试或缺少有效汇总的假绿放行，请修复测试命令或补齐测试后再试。\n')
+      if (hardBlock && isCleanHumanDecision(r)) process.stderr.write(HUMAN_DECISION_REPEAT_HINT)
       process.exit(hardBlock ? 2 : 0)
     }
     for (const m of r.messages || []) process.stderr.write(`[test-gate] ${m}\n`)
@@ -88,10 +95,15 @@ try {
       process.stderr.write(`[test-gate][namespace] ${w.msg}\n  → ${w.fix}\n`)
     }
     if (r.tail) process.stderr.write(r.tail + '\n')
-    if (r.decision === 'block') { log(st, `打回 reason=${r.reason}`); process.exit(2) }
+    if (r.decision === 'block') {
+      if (isCleanHumanDecision(r)) process.stderr.write(HUMAN_DECISION_HINT)
+      log(st, `打回 reason=${r.reason}`)
+      process.exit(2)
+    }
     if (fakeGreenBlock) {
       log(st, `打回假绿 reason=${r.reason}`)
       process.stderr.write(`[test-gate] 严格/L5自主模式拦截假绿（${r.reason}）：请确认测试命令真实执行了测试用例并产生可解析汇总。\n`)
+      if (isCleanHumanDecision(r)) process.stderr.write(HUMAN_DECISION_HINT)
       process.exit(2)
     }
     // unevaluated：无法评估（超时/工具缺失/输出不可解析）——默认不卡会话，但必须显式告警，
