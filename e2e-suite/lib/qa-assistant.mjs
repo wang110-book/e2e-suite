@@ -11,7 +11,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { projectDir, runDetail, reviewRun, atomicWriteJson, listRuns } from './project-store.mjs'
+import { projectDir, runDetail, reviewRun, atomicWriteJson, listRuns, saveRunEvidence, readRunEvidence } from './project-store.mjs'
 import { redactDiagnostic } from './diagnostics.mjs'
 import { modulesConfig, updateModulesConfig } from './modules-store.mjs'
 import { gateModelConfig, invokeStructuredModel } from './gate-model.mjs'
@@ -824,32 +824,256 @@ const TRIGGER_LABELS = {
   'auto-baseline': '自动建立基线',
 }
 
-// No patch or snippet is persisted. Only reproduce evidence for this exact module and input.
+const CODE_FILE_RE = /\.(?:[cm]?[jt]sx?|py|go|rs|cs|cpp|c|h|java|php|rb|vue|svelte)$/i
+const MAX_UNTRACKED_BYTES = 16 * 1024
+
+function normalizeCodeTargets(files) {
+  return [...new Set((files || []).map(f => String(f).replaceAll('\\', '/')))]
+    .filter(f => CODE_FILE_RE.test(f) &&
+      !path.isAbsolute(f) && !f.split('/').some(p => !p || p.startsWith('.') || p === 'node_modules'))
+}
+
+function readUntrackedPreviews(root, untrackedFiles) {
+  const previews = []
+  const digests = {}
+  for (const rel of untrackedFiles.slice(0, 4)) {
+    try {
+      const full = localFile(root, rel)
+      const st = fs.statSync(full)
+      if (!st.isFile() || st.size > MAX_UNTRACKED_BYTES) continue
+      const buf = fs.readFileSync(full)
+      if (buf.includes(0)) continue
+      digests[rel] = digest(buf)
+      const text = redactDiagnostic(buf.toString('utf8')).trim().slice(0, 1400)
+      if (text) previews.push(`+++ new file: ${rel}\n${text}`)
+    } catch {}
+  }
+  return { text: previews.join('\n\n').slice(0, 4000), digests }
+}
+
+function extractTestScripts(root) {
+  try {
+    const pkgPath = path.join(root, 'package.json')
+    const st = fs.lstatSync(pkgPath, { throwIfNoEntry: false })
+    if (!st || st.isSymbolicLink() || !st.isFile() || st.size > 256 * 1024) return ''
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'))
+    const scripts = pkg?.scripts && typeof pkg.scripts === 'object' ? pkg.scripts : null
+    if (!scripts) return ''
+    const matched = Object.entries(scripts)
+      .filter(([k, v]) => typeof v === 'string' && /test|pytest|vitest|jest|mocha|playwright|verify-panel/i.test(`${k} ${v}`))
+      .slice(0, 8)
+      .map(([k, v]) => `${k}: ${v}`)
+    return matched.length ? redactDiagnostic(matched.join('；')).slice(0, 600) : ''
+  } catch { return '' }
+}
+
+function extractDiffStat(root, trackedTargets) {
+  if (!trackedTargets.length) return ''
+  try {
+    const head = git(root, 'rev-parse', '--verify', 'HEAD').trim()
+    return redactDiagnostic(git(root, '--literal-pathspecs', 'diff', '--stat', '--relative', '--no-ext-diff', '--no-color', head, '--', ...trackedTargets)).trim().slice(0, 1200)
+  } catch { return '' }
+}
+
+function buildGateDiagnostics(root, run, diffStat = '') {
+  const lines = []
+  if (run.protection?.commit && run.commit && run.protection.commit !== run.commit) {
+    lines.push(`基线与当前提交差异：保护基线提交 ${String(run.protection.commit).slice(0, 8)}（${run.protection.total ?? '?'} 项）早于当前运行提交 ${String(run.commit).slice(0, 8)}（本次执行 ${run.evidence?.total ?? '?'} 项）`)
+  }
+  const nsWarnings = Array.isArray(run.nsWarnings) ? run.nsWarnings : []
+  if (nsWarnings.length) {
+    const formatted = nsWarnings.slice(0, 6).map(w => `${w.file || '?'} [${w.code || 'warning'}]: ${String(w.msg || '').slice(0, 160)}`).join('；')
+    lines.push(`命名/发现告警：${formatted}`)
+  }
+  const needsScripts = nsWarnings.length > 0 || run.reason === 'frozen-test' || run.reason === 'runner-changed' ||
+    (Array.isArray(run.attempts) && run.attempts.some(a => a.problem === 'tests-not-discovered'))
+  if (needsScripts && root) {
+    const scripts = extractTestScripts(root)
+    if (scripts) lines.push(`package.json 测试脚本：${scripts}`)
+  }
+  if (Array.isArray(run.missingCases) && run.missingCases.length) {
+    lines.push(`缺失/跳过受保护用例（${run.missingCases.length} 项）：${run.missingCases.slice(0, 15).join('、')}`)
+  }
+  if (Array.isArray(run.changedAssertions) && run.changedAssertions.length) {
+    lines.push(`旧断言变更（${run.changedAssertions.length} 项）：${run.changedAssertions.slice(0, 10).map(a => typeof a === 'string' ? a : (a.file || a.name || JSON.stringify(a).slice(0, 80))).join('；')}`)
+  }
+  if (Array.isArray(run.hazards) && run.hazards.length) {
+    lines.push(`安全扫描风险（${run.hazards.length} 项）：${run.hazards.slice(0, 8).map(h => h.file || JSON.stringify(h).slice(0, 80)).join('、')}`)
+  }
+  if (diffStat && (lines.length || run.reason === 'frozen-test')) {
+    lines.push(`改动统计：\n${diffStat}`)
+  }
+  return lines.length ? redactDiagnostic(lines.join('\n')).slice(0, 2000) : ''
+}
+
+function isValidCommitRef(root, ref) {
+  if (!ref || typeof ref !== 'string' || !/^[0-9a-f]{7,40}$/i.test(ref)) return false
+  try {
+    git(root, 'cat-file', '-e', `${ref}^{commit}`)
+    return true
+  } catch { return false }
+}
+
+function extractProtectedDiff(root, run, { historicalHeadFallback = false } = {}) {
+  const pf = run.protectedFile || run.nextAction?.file || ''
+  if (!pf && !['frozen-test', 'assertion-review', 'coverage-reduced'].includes(run.reason)) return ''
+  const primary = normalizeCodeTargets(pf ? [pf] : [])
+  const secondary = normalizeCodeTargets(
+    Array.isArray(run.changedFiles) ? run.changedFiles.filter(f => /test|spec|pytest/i.test(String(f))) : [],
+  ).filter(f => !primary.includes(f))
+  if (!primary.length && !secondary.length) return ''
+  const baseRef = isValidCommitRef(root, run.protection?.commit) ? run.protection.commit : null
+  const args = ['--literal-pathspecs', 'diff', '--relative', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames']
+  const diffTargets = (ref, list) => {
+    if (!list.length) return ''
+    try {
+      const out = git(root, ...args, ref, '--', ...list)
+      return /^@@ /m.test(out) ? redactDiagnostic(out).trim() : ''
+    } catch { return '' }
+  }
+  const combine = (ref) => {
+    const parts = []
+    if (primary.length) {
+      const d = diffTargets(ref, primary)
+      if (d) parts.push(d.slice(0, 5000))
+    }
+    const used = parts.join('\n\n').length
+    if (secondary.length && used < 5600) {
+      const d = diffTargets(ref, secondary)
+      if (d) parts.push(d.slice(0, 6000 - used))
+    }
+    return parts.join('\n\n').slice(0, 6000)
+  }
+  try {
+    if (baseRef && historicalHeadFallback) {
+      const head = git(root, 'rev-parse', '--verify', 'HEAD').trim()
+      const rangeDiff = combine(`${baseRef}..${head}`)
+      if (rangeDiff) {
+        return `[说明：该运行记录生成于证据持久化前，以下为保护基线 ${baseRef.slice(0, 8)} 至当前提交 ${head.slice(0, 8)} 的受保护文件差异]\n${rangeDiff}`
+      }
+      const wtDiff = combine(baseRef)
+      if (wtDiff) {
+        return `[说明：该运行记录生成于证据持久化前，以下为保护基线 ${baseRef.slice(0, 8)} 至当前工作区的受保护文件差异]\n${wtDiff}`
+      }
+      return ''
+    }
+    return combine(baseRef || 'HEAD')
+  } catch { return '' }
+}
+
+function extractProtectedSnippets(root, run) {
+  const pf = run.protectedFile || (run.reason === 'frozen-test' ? run.nextAction?.file : '')
+  if (!pf || !normalizeCodeTargets([pf]).length) return []
+  try {
+    const full = localFile(root, pf)
+    if (!fs.existsSync(full) || !fs.statSync(full).isFile()) return []
+    const buf = fs.readFileSync(full)
+    if (buf.includes(0)) return []
+    const lines = buf.toString('utf8').split(/\r?\n/)
+    const snippet = redactDiagnostic(lines.slice(0, 45).join('\n')).slice(0, 1400)
+    return snippet ? [{ file: pf, name: pf, startLine: 1, snippet }] : []
+  } catch { return [] }
+}
+
+function extractFailingSnippets(root, failingList, tests) {
+  const snippets = []
+  if (!tests || !Array.isArray(failingList) || !failingList.length) return snippets
+  for (const raw of failingList) {
+    const name = String(raw)
+    const matches = tests.tests.filter(t => t.names.includes(name) || t.file === name.replaceAll('\\', '/'))
+    if (matches.length !== 1) continue
+    const { file, names } = matches[0]
+    if (names.filter(n => n === name).length > 1) continue
+    try {
+      const content = fs.readFileSync(localFile(root, file))
+      if (digest(content) !== tests.hashes[file]) continue
+      const lines = content.toString('utf8').split(/\r?\n/)
+      const index = lines.findIndex(l => l.includes(name.split('::').at(-1)))
+      const start = Math.max(0, index - 2)
+      snippets.push({ file, name, startLine: start + 1, snippet: redactDiagnostic(lines.slice(start, start + 28).join('\n')).slice(0, 1200) })
+      if (snippets.length === 4) break
+    } catch {}
+  }
+  return snippets
+}
+
+// Compute live review inputs for this exact module. Tracked diffs are preserved even when untracked files exist.
 function reviewInputs(root, files, allowDiff, allowTests) {
-  const head = git(root, 'rev-parse','--verify','HEAD').trim()
-  const targets = [...new Set(files.map(f=>String(f).replaceAll('\\','/')))]
-    .filter(f=>/\.(?:[cm]?[jt]sx?|py|go|rs|cs|cpp|c|h|java|php|rb|vue|svelte)$/i.test(f) &&
-      !path.isAbsolute(f) && !f.split('/').some(p=>!p || p.startsWith('.') || p === 'node_modules'))
-  const args = ['--literal-pathspecs','diff','--relative','--no-ext-diff','--no-textconv','--no-color','--no-renames']
-  // git diff silently omits untracked files. Do not present a partial delta as a full review.
-  const untracked = allowDiff && targets.length && git(root,'--literal-pathspecs','ls-files','--others','--exclude-standard','-z','--',...targets)
-  const diff = allowDiff && targets.length && !untracked ? git(root,...args,head,'--',...targets) : ''
-  const staged = allowDiff && targets.length ? git(root,...args,'--cached',head,'--',...targets) : ''
+  const head = git(root, 'rev-parse', '--verify', 'HEAD').trim()
+  const targets = normalizeCodeTargets(files)
+  const args = ['--literal-pathspecs', 'diff', '--relative', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames']
+  const untrackedRaw = allowDiff && targets.length
+    ? git(root, '--literal-pathspecs', 'ls-files', '--others', '--exclude-standard', '-z', '--', ...targets)
+    : ''
+  const untrackedSet = new Set(untrackedRaw ? untrackedRaw.split('\0').filter(Boolean).map(f => f.replaceAll('\\', '/')) : [])
+  const trackedTargets = targets.filter(f => !untrackedSet.has(f))
+  const untrackedTargets = targets.filter(f => untrackedSet.has(f))
+  const diff = allowDiff && trackedTargets.length ? git(root, ...args, head, '--', ...trackedTargets) : ''
+  const staged = allowDiff && trackedTargets.length ? git(root, ...args, '--cached', head, '--', ...trackedTargets) : ''
+  const untrackedInfo = allowDiff && untrackedTargets.length ? readUntrackedPreviews(root, untrackedTargets) : { text: '', digests: {} }
   const tests = allowTests ? inventory(root) : null
   const snapshot = {
-    root:digest(fs.realpathSync.native(root)), head,
-    ...(allowDiff ? {diff:digest(JSON.stringify([targets,diff,staged]))} : {}),
-    ...(allowTests ? {tests:digest(JSON.stringify(tests.hashes))} : {}),
+    root: digest(fs.realpathSync.native(root)), head,
+    ...(allowDiff ? { diff: digest(JSON.stringify([trackedTargets, diff, staged, untrackedTargets, untrackedInfo.digests])) } : {}),
+    ...(allowTests ? { tests: digest(JSON.stringify(tests.hashes)) } : {}),
   }
-  return {snapshot,diff,tests}
+  return { snapshot, diff, untrackedPreviews: untrackedInfo.text, trackedTargets, tests }
 }
 
 export function captureReviewSnapshot(workspace, root, files) {
   try {
     const cfg = gateModelConfig(workspace)
-    if (cfg.dataScope !== 'diff-and-errors' || !(cfg.allowReviewDiff || cfg.allowReviewTests)) return
-    return reviewInputs(root, files, cfg.allowReviewDiff, cfg.allowReviewTests).snapshot
+    if (cfg.dataScope !== 'diff-and-errors' || (cfg.allowReviewDiff === false && cfg.allowReviewTests === false)) return
+    return reviewInputs(root, files, cfg.allowReviewDiff !== false, cfg.allowReviewTests !== false).snapshot
   } catch { return undefined }
+}
+
+export function persistRunEvidence(workspace, projectRoot, run) {
+  try {
+    if (!run?.id) return false
+    const cfg = gateModelConfig(workspace)
+    if (cfg.dataScope !== 'diff-and-errors') return false
+    const allowDiff = cfg.allowReviewDiff !== false
+    const allowTests = cfg.allowReviewTests !== false
+    let codeDiff = '', untrackedPreviews = '', diffStat = '', protectedDiff = ''
+    let snippets = []
+    if (allowDiff || allowTests) {
+      try {
+        const inputs = reviewInputs(projectRoot, run.changedFiles || [], allowDiff, allowTests)
+        if (allowDiff) {
+          codeDiff = /^@@ /m.test(inputs.diff) ? redactDiagnostic(inputs.diff).trim().slice(0, 14000) : ''
+          untrackedPreviews = inputs.untrackedPreviews || ''
+          diffStat = extractDiffStat(projectRoot, inputs.trackedTargets)
+          protectedDiff = extractProtectedDiff(projectRoot, run)
+        }
+        if (allowTests) {
+          if (run.testResult !== 'passed' && run.failing?.length) {
+            snippets = extractFailingSnippets(projectRoot, run.failing, inputs.tests)
+          }
+          if (!snippets.length && run.protectedFile) {
+            snippets = extractProtectedSnippets(projectRoot, run)
+          }
+        }
+      } catch {}
+    }
+    const errorTail = redactDiagnostic(String(run.tail || run.attempts?.at(-1)?.tail || '')).trim().slice(-3000)
+    const gateDiagnostics = buildGateDiagnostics(projectRoot, run, diffStat)
+    if (!codeDiff && !untrackedPreviews && !protectedDiff && !snippets.length && !errorTail && !gateDiagnostics) return false
+    saveRunEvidence(workspace, run.id, {
+      version: 1,
+      runId: run.id,
+      module: run.module || '.',
+      commit: run.commit || '',
+      capturedAt: nowIso(),
+      codeDiff,
+      untrackedPreviews,
+      protectedDiff,
+      snippets,
+      errorTail,
+      gateDiagnostics,
+    })
+    return true
+  } catch { return false }
 }
 
 function verifiedReviewInputs(workspace, run, cfg) {
@@ -857,34 +1081,21 @@ function verifiedReviewInputs(workspace, run, cfg) {
   if (!recorded || cfg.dataScope !== 'diff-and-errors') return {}
   try {
     const base = fs.realpathSync.native(workspace)
-    const root = fs.realpathSync.native(path.resolve(base,run.module || '.'))
-    const rel = path.relative(base,root)
+    const root = fs.realpathSync.native(path.resolve(base, run.module || '.'))
+    const rel = path.relative(base, root)
     if (rel.startsWith('..') || path.isAbsolute(rel) || digest(root) !== recorded.root) return {}
-    const wantDiff = cfg.allowReviewDiff && !!recorded.diff
-    const wantTests = run.testResult !== 'passed' && cfg.allowReviewTests && !!recorded.tests && !!run.failing?.length
+    const wantDiff = cfg.allowReviewDiff !== false && !!recorded.diff
+    const wantTests = run.testResult !== 'passed' && cfg.allowReviewTests !== false && !!recorded.tests && !!run.failing?.length
     if (!wantDiff && !wantTests) return {}
-    const {snapshot,diff,tests} = reviewInputs(root,run.changedFiles || [],wantDiff,wantTests)
+    const { snapshot, diff, untrackedPreviews, tests } = reviewInputs(root, run.changedFiles || [], wantDiff, wantTests)
     if (snapshot.head !== recorded.head || (run.commit && run.commit !== recorded.head)) return {}
     const codeDiff = wantDiff && snapshot.diff === recorded.diff && /^@@ /m.test(diff)
       ? redactDiagnostic(diff).trim() : ''
-    const snippets = []
-    if (wantTests && snapshot.tests === recorded.tests) {
-      for (const raw of run.failing) {
-        const name = String(raw)
-        const matches = tests.tests.filter(t => t.names.includes(name) || t.file === name.replaceAll('\\','/'))
-        if (matches.length !== 1) continue
-        const {file,names} = matches[0]
-        if (names.filter(n=>n===name).length > 1) continue
-        const content = fs.readFileSync(localFile(root,file))
-        if (digest(content) !== tests.hashes[file]) continue
-        const lines = content.toString('utf8').split(/\r?\n/)
-        const index = lines.findIndex(l => l.includes(name.split('::').at(-1)))
-        const start = Math.max(0,index - 2)
-        snippets.push({file,name,startLine:start+1,snippet:redactDiagnostic(lines.slice(start,start+28).join('\n')).slice(0,1100)})
-        if (snippets.length === 2) break
-      }
-    }
-    return {codeDiff,snippets}
+    const previews = wantDiff && snapshot.diff === recorded.diff ? (untrackedPreviews || '') : ''
+    const snippets = wantTests && snapshot.tests === recorded.tests
+      ? extractFailingSnippets(root, run.failing, tests)
+      : []
+    return { codeDiff, untrackedPreviews: previews, snippets }
   } catch { return {} }
 }
 
@@ -951,34 +1162,96 @@ export async function suggestRunReview(root, runId, { fetchImpl, preferModel = t
 
   const changedFiles = Array.isArray(run.changedFiles) ? run.changedFiles : []
   const failing = Array.isArray(run.failing) ? run.failing : []
-  const verified = verifiedReviewInputs(root,run,gm)
-  const codeDiff = verified.codeDiff || ''
-  const snippets = isCleanPass || isLargeChange ? [] : verified.snippets || []
-  const tail = !isCleanPass && !isLargeChange && gm.dataScope === 'diff-and-errors'
-    ? redactDiagnostic(String(run.tail || run.attempts?.at(-1)?.tail || '')).trim().slice(-1800) : ''
-  if ((isCleanPass || isLargeChange) && !codeDiff) {
-    if (isLargeChange) return {...deterministic,reason:'rule-determined'}
-    return {...deterministic, reason:'insufficient-evidence',
-      note:'没有获准且能对应当次运行的代码差异。请核对原始运行，不能仅凭摘要判断漏测或假绿。'}
+  const allowDiff = gm.dataScope === 'diff-and-errors' && gm.allowReviewDiff !== false
+  const allowTests = gm.dataScope === 'diff-and-errors' && gm.allowReviewTests !== false
+  const persisted = gm.dataScope === 'diff-and-errors' ? readRunEvidence(root, runId) : null
+  let codeDiff = '', untrackedPreviews = '', protectedDiff = '', gateDiagnostics = ''
+  let snippets = []
+  let tail = ''
+  if (persisted) {
+    if (allowDiff) {
+      codeDiff = persisted.codeDiff ? redactDiagnostic(String(persisted.codeDiff)).trim() : ''
+      untrackedPreviews = persisted.untrackedPreviews ? redactDiagnostic(String(persisted.untrackedPreviews)).trim() : ''
+      protectedDiff = persisted.protectedDiff ? redactDiagnostic(String(persisted.protectedDiff)).trim() : ''
+    }
+    if (!isCleanPass && !isLargeChange && allowTests && Array.isArray(persisted.snippets)) {
+      snippets = persisted.snippets.map(s => ({ ...s, snippet: redactDiagnostic(String(s.snippet || '')) }))
+    }
+    if (!isCleanPass && !isLargeChange) {
+      tail = persisted.errorTail ? redactDiagnostic(String(persisted.errorTail)).trim().slice(-1800)
+        : redactDiagnostic(String(run.tail || run.attempts?.at(-1)?.tail || '')).trim().slice(-1800)
+      if (persisted.gateDiagnostics) gateDiagnostics = redactDiagnostic(String(persisted.gateDiagnostics)).trim()
+    }
+  } else {
+    const verified = verifiedReviewInputs(root, run, gm)
+    codeDiff = verified.codeDiff || ''
+    untrackedPreviews = verified.untrackedPreviews || ''
+    snippets = isCleanPass || isLargeChange ? [] : verified.snippets || []
+    tail = !isCleanPass && !isLargeChange && gm.dataScope === 'diff-and-errors'
+      ? redactDiagnostic(String(run.tail || run.attempts?.at(-1)?.tail || '')).trim().slice(-1800) : ''
+    // Priority 3: reconstruct factual diagnostics and baseline-to-HEAD protected diff for pre-upgrade runs.
+    if ((isBlock || isCoverageReduced) && gm.dataScope === 'diff-and-errors') {
+      let moduleRoot = root
+      try {
+        const base = fs.realpathSync.native(root)
+        const cand = fs.realpathSync.native(path.resolve(base, run.module || '.'))
+        const rel = path.relative(base, cand)
+        if (!rel.startsWith('..') && !path.isAbsolute(rel)) moduleRoot = cand
+      } catch {}
+      gateDiagnostics = buildGateDiagnostics(moduleRoot, run)
+      if (allowDiff && !protectedDiff && (run.protectedFile || run.nextAction?.file) && run.protection?.commit) {
+        protectedDiff = extractProtectedDiff(moduleRoot, run, { historicalHeadFallback: true })
+      }
+    }
+  }
+  const combinedDiff = [codeDiff, untrackedPreviews].filter(Boolean).join('\n\n')
+  if ((isCleanPass || isLargeChange) && !combinedDiff) {
+    if (isLargeChange) return { ...deterministic, reason: 'rule-determined' }
+    return { ...deterministic, reason: 'insufficient-evidence',
+      note: gm.dataScope !== 'diff-and-errors'
+        ? '当前分析模型处于「仅发送运行摘要」模式，未向模型提供代码或报错证据；请到「设置 → 分析模型」开启扩展数据范围后再试。'
+        : '没有获准且能对应当次运行的代码差异。请核对原始运行，不能仅凭摘要判断漏测或假绿。' }
   }
   const evidenceUsed = []
   const evidence = []
   const intro = '请建议复核结论，只输出一行 JSON：{"verdict":"结论key","note":"50字以内的中文判断理由，直接引用证据"}\n'
-    + '判定：' + run.decision + '，原因：' + run.reason + '，测试状态：' + run.testResult + '\n'
   let remaining = gm.maxInputChars - intro.length
   let omittedEvidence = false
-  function include(kind,body) {
-    if (!body || body.length + 1 > remaining) { omittedEvidence = true; return }
-    evidence.push(body)
-    evidenceUsed.push(kind)
-    remaining -= body.length + 1
+  function include(kind, body) {
+    if (!body) return
+    if (body.length + 1 <= remaining) {
+      evidence.push(body)
+      evidenceUsed.push(kind)
+      remaining -= body.length + 1
+      return
+    }
+    if (remaining >= 240) {
+      const marker = '\n...[已按输入上限截断]'
+      const slice = body.slice(0, remaining - marker.length - 1)
+      if ((kind === 'git-diff' || kind === 'protected-diff') && !/^@@ /m.test(slice) && !slice.includes('+++ new file:')) {
+        omittedEvidence = true
+        return
+      }
+      const truncatedBody = slice + marker
+      evidence.push(truncatedBody)
+      evidenceUsed.push(kind)
+      remaining -= truncatedBody.length + 1
+      omittedEvidence = true
+      return
+    }
+    omittedEvidence = true
   }
-  if (tail) include('error-tail','错误尾部节选：\n'+tail)
-  if (codeDiff) include('git-diff','代码改动 Diff：\n'+codeDiff)
-  if (snippets.length) include('test-snippet','失败用例源码片段：\n'+snippets.map(s =>
-    '--- '+s.file+':'+s.startLine+' ('+s.name+') ---\n'+s.snippet).join('\n'))
-  if ((isCleanPass || isLargeChange || isCoverageReduced || automatic) && !evidence.length) {
-    return {...deterministic,reason:'insufficient-evidence',note:'可用证据不足或超出输入预算，未调用模型。'}
+  if (!isCleanPass && !isLargeChange && tail) include('error-tail', '错误尾部节选：\n' + tail)
+  if (protectedDiff && (isBlock || isCoverageReduced)) include('protected-diff', '受保护测试相对基线 Diff：\n' + protectedDiff)
+  if (combinedDiff) include('git-diff', '代码改动 Diff：\n' + combinedDiff)
+  if (!isCleanPass && !isLargeChange && snippets.length) include('test-snippet', (failing.length ? '失败用例源码片段：\n' : '受保护测试源码片段：\n') + snippets.map(s =>
+    '--- ' + s.file + ':' + s.startLine + ' (' + s.name + ') ---\n' + s.snippet).join('\n'))
+  if ((isBlock || isCoverageReduced) && gateDiagnostics) include('gate-diagnostics', '门禁诊断与测试配置：\n' + gateDiagnostics)
+  if (!evidence.length) {
+    return { ...deterministic, reason: 'insufficient-evidence',
+      note: gm.dataScope !== 'diff-and-errors'
+        ? '当前分析模型处于「仅发送运行摘要」模式，未向模型提供代码或报错证据；请到「设置 → 分析模型」开启扩展数据范围后再试。'
+        : '可用证据不足或超出输入预算，未调用模型。' }
   }
 
   const allowed = isBlock
@@ -993,10 +1266,14 @@ export async function suggestRunReview(root, runId, { fetchImpl, preferModel = t
       ? 'confirmed（确认结果正常）、missed（漏测） 或 false-green（假绿）'
       : 'confirmed（确认属实：未完成验证） 或 missed（漏测）'
 
+  const fileListText = changedFiles.length > 12
+    ? `${changedFiles.slice(0, 12).join('、')} 等共 ${changedFiles.length} 个`
+    : (changedFiles.length ? changedFiles.join('、') : '无待检改动')
+
   const contextLines = [
     `判定：${run.decision}，原因：${reasonLabel(run.reason)} (${run.reason || ''})，测试状态：${run.testResult}`,
     `触发方式：${TRIGGER_LABELS[run.trigger] || run.trigger || '未知'} (${run.trigger || ''})，范围：${run.scope}，耗时：${Number.isFinite(run.durationMs) ? Math.round(run.durationMs / 1000) + ' 秒' : '未知'}`,
-    `改动文件（${changedFiles.length} 个）：${changedFiles.length ? changedFiles.slice(0, 12).join('、') : '无待检改动'}`,
+    `改动文件（${changedFiles.length} 个）：${fileListText}`,
     run.protection ? `保护基线：共 ${run.protection.total ?? '未知'} 项用例（基线已知失败 ${Array.isArray(run.protection.failing) ? run.protection.failing.length : 0} 项）` : '',
     Array.isArray(run.messages) && run.messages.length ? `门禁说明：${run.messages.map(m => String(m).trim()).filter(Boolean).join('；').slice(0, 800)}` : '',
     `失败用例（共 ${failing.length} 项）：${failing.slice(0, 8).join('、') || '无'}`,
@@ -1004,13 +1281,15 @@ export async function suggestRunReview(root, runId, { fetchImpl, preferModel = t
     `可选结论：${optionHint}`,
   ].filter(Boolean).join('\n')
 
-  const systemText = isBlock
-    ? '你是测试门禁复核助手。请严格依据给定的报错堆栈、失败用例源码和代码改动 Diff，判断本次拦截是真实代码/回归问题（confirmed）还是环境/端口/工具误判（false-block）。证据不足时保守建议 confirmed，绝不凭空编造原因，绝不建议跳过真实失败。只输出一行严格 JSON。'
-    : isLargeChange
-      ? '你是测试代码审计助手。本次运行因改动范围较大被门禁判为无法评估（unevaluated / large-change，轻量交付证据不足），并非正式放行。请结合给定的代码改动 Diff：1) 若发现新增重要分支、错误处理或边界条件明显缺少测试覆盖，建议 missed 并指出漏测点；2) 若未见明确漏测证据，建议 confirmed，且理由必须点明改动范围较大/轻量交付证据不足（切勿说成“测试全绿无异常”）。只输出一行严格 JSON。'
-      : isCoverageReduced
-        ? '你是测试门禁复核助手。本次运行因受保护用例缺失或被跳过被门禁判为无法评估（unevaluated / coverage-reduced）。请结合报错堆栈、失败用例源码和代码 Diff 判断原因：1) 若证据显示存在明确漏测或未覆盖缺陷，建议 missed；2) 若因测试文件崩溃/语法错误/执行范围不全导致受保护用例未跑完，建议 confirmed 并指出具体崩溃文件或缺失原因。不要提及误拦。只输出一行严格 JSON。'
-        : '你是测试代码审计助手。本次运行虽然全绿通过，请严格检查给定的代码改动 Diff：1) 若改动了测试断言并明显弱化/删除校验/写死恒真，建议 false-green；2) 若新增了重要业务分支/错误处理/边界条件却没有相应测试改动，建议 missed；3) 若改动与测试覆盖匹配且断言合理，建议 confirmed。只输出一行严格 JSON。'
+  const systemText = isBlock && run.reason === 'frozen-test'
+    ? '你是测试门禁复核助手。本次拦截原因是 frozen-test（受保护测试文件发生变化）。请严格依据给定的受保护测试相对基线 Diff、基线与当前提交对比、命名/发现告警（nsWarnings）和 package.json 测试脚本进行判断：1) confirmed（确认真拦截）：受保护测试文件中原有测试断言确实被删改、弱化或跳过，破坏了既有回归保护；2) false-block（误拦）：原有测试断言未被删改弱化（例如仅新增独立用例、或保护基线停留在远早于本次运行的旧提交导致过时拦截、或测试文件按 package.json 刻意归入独立测试脚本如 test:pytest 而触发 tests-not-discovered 告警）。理由必须直接引用 Diff、基线提交或测试脚本证据，50字以内，只输出一行严格 JSON。'
+    : isBlock
+      ? '你是测试门禁复核助手。请严格依据给定的报错堆栈、失败用例源码、代码改动 Diff 和门禁诊断，判断本次拦截是真实代码/回归问题（confirmed）还是环境/端口/工具误判（false-block）。证据不足时保守建议 confirmed，绝不凭空编造原因，绝不建议跳过真实失败。只输出一行严格 JSON。'
+      : isLargeChange
+        ? '你是测试代码审计助手。本次运行因改动范围较大被门禁判为无法评估（unevaluated / large-change，轻量交付证据不足），并非正式放行。请结合给定的代码改动 Diff：1) 若发现新增重要分支、错误处理或边界条件明显缺少测试覆盖，建议 missed 并指出漏测点；2) 若未见明确漏测证据，建议 confirmed，且理由必须点明改动范围较大/轻量交付证据不足（切勿说成“测试全绿无异常”）。只输出一行严格 JSON。'
+        : isCoverageReduced
+          ? '你是测试门禁复核助手。本次运行因受保护用例缺失或被跳过被门禁判为无法评估（unevaluated / coverage-reduced）。请结合报错堆栈、失败用例源码、受保护测试 Diff 和门禁诊断判断原因：1) 若证据显示存在明确漏测或未覆盖缺陷，建议 missed；2) 若因测试文件崩溃/语法错误/执行范围不全导致受保护用例未跑完，建议 confirmed 并指出具体崩溃文件或缺失原因。不要提及误拦。只输出一行严格 JSON。'
+          : '你是测试代码审计助手。本次运行虽然全绿通过，请严格检查给定的代码改动 Diff：1) 若改动了测试断言并明显弱化/删除校验/写死恒真，建议 false-green；2) 若新增了重要业务分支/错误处理/边界条件却没有相应测试改动，建议 missed；3) 若改动与测试覆盖匹配且断言合理，建议 confirmed。只输出一行严格 JSON。'
 
   const res = await invokeStructuredModel(root, {
     prompt: intro + evidence.map(part => part+'\n').join('') + contextLines.slice(0,Math.max(0,remaining)),

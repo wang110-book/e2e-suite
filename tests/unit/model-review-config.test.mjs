@@ -143,11 +143,12 @@ test('分析模型复核建议预填 + 仅模型来源复核允许人工二次�
   })
   t.after(() => cleanup(root))
   commitFixture(root)
-  const run = appendRun(root, 's1', { decision: 'block', reason: 'strict-failures', testResult: 'failed', scope: 'full', module: '.', failing: ['a'], runner: 'node-test' })
+  const run = appendRun(root, 's1', { decision: 'block', reason: 'strict-failures', testResult: 'failed', scope: 'full', module: '.', failing: ['a'], tail: 'Error: fail', runner: 'node-test' })
 
   configureGateModel(root, {
     scope: 'project', enabled: true, provider: 'openai-compatible', authMode: 'api-key',
     baseUrl: 'https://api.example.com/v1', model: 'm1', apiKey: 'sk-test-1234567890',
+    dataScope: 'diff-and-errors',
   })
 
   // 1. 模型建议预填：返回结构化建议但不直接落库

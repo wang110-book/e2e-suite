@@ -9,6 +9,7 @@ import { hostSession, settingsFor } from '../lib/project-store.mjs'
 
 const writes = new Set(['write_file','edit_file','write_to_file','replace_file_content','multi_replace_file_content'])
 const completed = new Set(['NO_TOOL_CALL','TERMINAL_STEP_TYPE'])
+const HUMAN_DECISION_REASONS = new Set(['frozen-test', 'assertion-review', 'runner-changed', 'baseline-unknown'])
 const warn = message => process.stderr.write('[test-gate] '+message+'\n')
 
 function localPath(value) {
@@ -104,8 +105,15 @@ function handle(input) {
   // The reason is injected into the model as a system message. Do not
   // interpolate untrusted test output, file names, or user-provided text.
   const ids = failures.map(f=>f.runId).filter(id=>/^\d{13}-[a-f0-9-]{36}$/.test(id)).slice(0,5)
-  return {decision:'continue',reason:'e2e-suite 收工检查未通过。请核对失败记录，在原任务范围内处理并复验。无法解决时向用户说明，不能宣称通过。'+
-    (ids.length ? '运行记录 '+ids.join('、') : '')}
+  const needsHumanChoice = failures.some(f => HUMAN_DECISION_REASONS.has(f.reason))
+  const suffix = ids.length ? '运行记录 '+ids.join('、') : ''
+  const reason = needsHumanChoice
+    ? (()=>{
+        const reasonTags = [...new Set(failures.map(f => f.reason).filter(r => HUMAN_DECISION_REASONS.has(r)))]
+        return 'e2e-suite 收工检查未通过（'+reasonTags.join('/')+'，需用户确认）。无需调用专用弹窗工具：若上下文已明确或用 run_detail 读取了 nextAction.askPrompt，请用大白话灵活组织问题与选项，优先通过宿主原生提问弹窗（如 ask_question / AskUserQuestion）让用户点选（无弹窗工具时改用简洁文字选项），不要自行覆盖保护基线。'+suffix
+      })()
+    : 'e2e-suite 收工检查未通过。请核对失败记录，在原任务范围内处理并复验。无法解决或需要用户决策时，优先用宿主原生提问弹窗（如 ask_question / AskUserQuestion）向用户说明并提供选项，不能宣称通过。'+suffix
+  return {decision:'continue',reason}
 }
 
 const MAX_STDIN_BYTES = 4 * 1024 * 1024

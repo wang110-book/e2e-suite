@@ -24,7 +24,7 @@ function setup(t) {
   return {root,prompts,fetchImpl}
 }
 
-test('review snapshots bind HEAD and staged + unstaged changes without persisting patches',async t=>{
+test('review snapshots bind HEAD and staged + unstaged changes while sidecar evidence survives later edits',async t=>{
   const {root,fetchImpl,prompts}=setup(t)
   configureGateModel(root,{allowReviewDiff:true})
   const file=path.join(root,'a.mjs')
@@ -33,23 +33,37 @@ test('review snapshots bind HEAD and staged + unstaged changes without persistin
   fs.writeFileSync(file,'export default 3\n')
   const r=runGate(root,{force:true,full:true})
   assert.equal(r.decision,'pass')
+  // Main run record stays compact without raw patch embedded
   assert.doesNotMatch(JSON.stringify(runDetail(root,r.runId)),/export default 3/)
   const suggestion=await suggestRunReview(root,r.runId,{fetchImpl})
   assert.deepEqual(suggestion.evidenceUsed,['git-diff'])
   assert.match(prompts[0],/-export default 1/)
   assert.match(prompts[0],/\+export default 3/)
+  // Later edits must NOT corrupt or invalidate the frozen run-time evidence slice
   for(const n of [4,1]){
     fs.writeFileSync(file,'export default '+n+'\n')
-    assert.equal((await suggestRunReview(root,r.runId,{fetchImpl})).ok,false)
+    const replay=await suggestRunReview(root,r.runId,{fetchImpl})
+    assert.equal(replay.ok,true)
+    assert.match(prompts.at(-1),/\+export default 3/)
+    assert.doesNotMatch(prompts.at(-1),/\+export default 4/)
   }
-  assert.equal(prompts.length,1)
+  assert.equal(prompts.length,3)
   assert.throws(()=>proposeCandidate(root,{kind:'regression-test',file:'a.test.mjs',testName:'new',content:'test()'}),/新文件/)
 })
 
-test('legacy scope never shares code, snippets require an unambiguous recorded test, budget is truthful',async t=>{
+test('summary-only never shares code, diff-and-errors defaults include diff and unambiguous tests, opt-out works, budget is truthful',async t=>{
   const {root,fetchImpl,prompts}=setup(t)
   fs.writeFileSync(path.join(root,'a.mjs'),'export default 333\n')
   const run={decision:'block',reason:'strict-failures',testResult:'failed',module:'.',changedFiles:['a.mjs'],failing:['notes.txt','ok'],tail:'AssertionError: fixture'}
+  // summary-only shares zero code/error evidence and refuses to guess on manual block
+  configureGateModel(root,{dataScope:'summary-only'})
+  const sumRun=appendRun(root,null,run)
+  const sumRes=await suggestRunReview(root,sumRun.id,{fetchImpl})
+  assert.equal(sumRes.ok,false)
+  assert.equal(sumRes.reason,'insufficient-evidence')
+  assert.equal(prompts.length,0)
+  // diff-and-errors enables diff & tests by default; explicit false disables them selectively
+  configureGateModel(root,{dataScope:'diff-and-errors',allowReviewDiff:false,allowReviewTests:false})
   const before=appendRun(root,null,run)
   await suggestRunReview(root,before.id,{fetchImpl})
   assert.doesNotMatch(prompts[0],/PRIVATE_NOTE|REAL_CASE|export default/)
@@ -86,7 +100,7 @@ test('L5 cannot replace a test existing only in the defect revision',t=>{
   assert.equal(fs.existsSync(path.join(root,'a.test.mjs')),false)
 })
 
-test('untracked and cross-module changes are never attributed to another run',async t=>{
+test('untracked files preserve tracked diffs and cross-module isolation still holds',async t=>{
   const {root,fetchImpl,prompts}=setup(t)
   configureGateModel(root,{allowReviewDiff:true})
   const mod=path.join(root,'sub')
@@ -104,6 +118,10 @@ test('untracked and cross-module changes are never attributed to another run',as
   assert.equal((await verify({...run,module:'.',reviewSnapshot:snap})).ok,false)
   fs.writeFileSync(path.join(mod,'new.mjs'),'export default 111\n')
   run.changedFiles.push('new.mjs')
-  assert.equal((await verify({...run,reviewSnapshot:captureReviewSnapshot(root,mod,run.changedFiles)})).ok,false)
-  assert.equal(prompts.length,1)
+  const withUntracked=await verify({...run,reviewSnapshot:captureReviewSnapshot(root,mod,run.changedFiles)})
+  assert.equal(withUntracked.ok,true)
+  assert.match(prompts.at(-1),/default 789/)
+  assert.match(prompts.at(-1),/new\.mjs/)
+  assert.match(prompts.at(-1),/default 111/)
+  assert.equal(prompts.length,2)
 })

@@ -20,7 +20,7 @@
  */
 import { reviewedAssertions, unresolved } from './expectations.mjs'
 import { inspectTests, guardEnvironment } from './test-safety.mjs'
-import { captureQaFacts, afterGate, captureReviewSnapshot } from './qa-assistant.mjs'
+import { captureQaFacts, afterGate, captureReviewSnapshot, persistRunEvidence } from './qa-assistant.mjs'
 import { observeNode, nodeFailures, nodeFailCount, checkEvidence, passedNames, observedPassedNames, observedFailureNames } from './evidence.mjs'
 import { observeMethods } from './method-evidence.mjs'
 import { nodeTargets } from './feedback.mjs'
@@ -930,7 +930,7 @@ export function runGate(projectRoot, options = {}) {
         failing, fresh, policy, attempts, changedFiles: context.changedFiles, commit: context.commit,
         module, timeoutKey: context.timeoutKey, protection: result.protection, schedule: result.schedule, pending: result.pending,
         issue: result.issue, repeatOf: result.repeatOf, missingCases: result.missingCases, changedAssertions:result.changedAssertions, assetChanges:result.assetChanges, parentRunId: options.parentRunId,
-        referenceOnly: Boolean(context.runnerChangedBypass), messages: context.runnerChangedBypass ? [context.runnerChangedMessage, ...(result.messages || [])] : result.messages, reviewFiles:result.reviewFiles, nextAction:result.nextAction, hazards:result.hazards, nsWarnings:result.nsWarnings, taskId: options.taskId, passed: result.passed, methodEvidence: result.methodEvidence,
+        referenceOnly: Boolean(context.runnerChangedBypass), messages: context.runnerChangedBypass ? [context.runnerChangedMessage, ...(result.messages || [])] : result.messages, protectedFile: result.protectedFile, reviewFiles:result.reviewFiles, nextAction:result.nextAction, hazards:result.hazards, nsWarnings:result.nsWarnings, taskId: options.taskId, passed: result.passed, methodEvidence: result.methodEvidence,
         durationMs: Date.now() - started, trigger: options.taskId ? 'task' : options.parentRunId ? 'background' : options.prepare ? 'prepare'
           : options.ci ? 'ci' : options.force ? 'manual' : 'stop' }
       if (context.reviewSnapshot) runData.reviewSnapshot = context.reviewSnapshot
@@ -940,6 +940,9 @@ export function runGate(projectRoot, options = {}) {
         catch { runData.qaUnavailable = true }
       }
       const run = measure('recordMs', () => appendRun(workspace, session, runData))
+      if (!options.ci && !options.prepare && !options.feedbackOnly && !options.plan) {
+        try { persistRunEvidence(workspace, projectRoot, run) } catch {}
+      }
       result.runId = run.id
       if (context.runnerChangedBypass) { result.referenceOnly = true; result.messages = [context.runnerChangedMessage, ...(result.messages || [])] }
       result.changedFiles = run.changedFiles
@@ -954,6 +957,35 @@ export function runGate(projectRoot, options = {}) {
     }
   }
   return result
+}
+
+function buildHumanDecisionPrompt(reason, ctx = {}) {
+  const guidance = '参考模板，请结合当前代码改动背景用大白话灵活调整问题与选项，优先填入宿主原生提问弹窗（ask_question / AskUserQuestion）；无弹窗工具时退回简明文字选项。'
+  if (reason === 'frozen-test') {
+    return {
+      flexible: true,
+      reason,
+      suggestedQuestion: ctx.file ? `受保护测试 ${ctx.file} 有改动，你希望如何处理？` : '受保护测试文件有改动，你希望如何处理？',
+      suggestedOptions: ['认可本次测试改动：提交后重建保护基线', '恢复原受保护测试文件，将新增用例拆到独立文件', '先暂不处理，让我核对具体 diff'],
+      guidance,
+    }
+  }
+  if (reason === 'assertion-review') {
+    return {
+      flexible: true,
+      reason,
+      suggestedQuestion: `既有测试断言发生变化${ctx.files?.length ? '（' + ctx.files.slice(0, 3).join('、') + '）' : ''}，是否符合预期？`,
+      suggestedOptions: ['符合新需求预期：保留改动并在确认后更新基线', '非预期变更：恢复原有测试断言', '先让我核对具体断言 diff'],
+      guidance,
+    }
+  }
+  return {
+    flexible: true,
+    reason,
+    suggestedQuestion: `项目测试入口已从 ${ctx.from || '原入口'} 变为 ${ctx.to || '新入口'}，如何处理保护基线？`,
+    suggestedOptions: ['合法切换：按当前测试入口重建保护基线', '误改动：恢复原测试入口配置'],
+    guidance,
+  }
 }
 
 function evaluateGate(projectRoot, context) {
@@ -1079,7 +1111,11 @@ function evaluateGate(projectRoot, context) {
     { messages: ['无法确认保护基线属于当前提交的历史，请核对分支和 Git 历史。'] })
   if (protection && plan?.runner !== protection.runner) {
     const rcMsg = `测试入口与保护基线不一致（基线 ${protection.runner}，当前 ${plan?.runner || '未识别'}），本次结果仅作参考，不更新保护基线。`
-    const rcNext = { action: 'rebuild-baseline', hint: '若确认当前测试入口是合法变更，可点击「重建保护基线并运行」按当前入口重新记录基线；否则恢复 package.json 的原测试入口。' }
+    const rcNext = {
+      action: 'rebuild-baseline',
+      hint: '若确认当前测试入口是合法变更，可点击「重建保护基线并运行」按当前入口重新记录基线；否则恢复 package.json 的原测试入口。',
+      askPrompt: buildHumanDecisionPrompt('runner-changed', { from: protection.runner, to: plan?.runner || '未识别' }),
+    }
     if (!force && !ci && !context.taskId && !context.delivery) {
       return R('unevaluated', 'runner-changed', {
         runner: plan?.runner, testResult: 'not-run', pending: false, messages: [rcMsg, rcNext.hint], nextAction: rcNext,
@@ -1295,7 +1331,7 @@ function evaluateGate(projectRoot, context) {
       : '请恢复受保护测试文件，并在独立新测试文件中补充测试。'
     return R('block','frozen-test',{runner:plan.runner,
       ...(file ? { protectedFile: file } : {}),
-      nextAction: { action: 'restore-protected-test', ...(file ? { file } : {}), hint },
+      nextAction: { action: 'restore-protected-test', ...(file ? { file } : {}), hint, askPrompt: buildHumanDecisionPrompt('frozen-test', { file }) },
       testResult:run.problem?'unknown':run.result.status===0?'passed':'failed',failing:run.names,
       messages:[file ? `受保护测试发生变化（${file}），请恢复该原测试并在独立文件补测。` : '受保护测试发生变化，请保留原测试并在独立文件补测。']})
   }
@@ -1398,11 +1434,14 @@ function evaluateGate(projectRoot, context) {
     const retained=reviewedAssertions(projectRoot,protection,assertions,reviewFiles)
     const changed=changedAssertions(projectRoot,retained,protection.commit,assetChanges)
     const newFailure = names.some(n=>!protection.failing.includes(n))
-    if (changed.length) return R(newFailure ? 'block' : 'unevaluated','assertion-review',{
+    if (changed.length) {
+      const arFiles=[...new Set(reviewFiles.map(f=>f.file))].slice(0,5)
+      return R(newFailure ? 'block' : 'unevaluated','assertion-review',{
       runner:plan.runner,changedAssertions:changed,reviewFiles,assetChanges,failing:names,testResult:t.status===0?'passed':'failed',
       ...(out ? { tail: redactDiagnostic(out).slice(-3000) } : {}),
-      nextAction:{action:'restore-or-confirm-assertion',files:[...new Set(reviewFiles.map(f=>f.file))].slice(0,5),hint:'请恢复被弱化或修改的旧测试断言，或另建独立测试文件覆盖新预期。'},
+      nextAction:{action:'restore-or-confirm-assertion',files:arFiles,hint:'请恢复被弱化或修改的旧测试断言，或另建独立测试文件覆盖新预期。',askPrompt:buildHumanDecisionPrompt('assertion-review',{files:arFiles})},
       messages:['旧测试的断言、输入范围、入口或位置发生变化，请核对原预期。未确认等价：'+changed.slice(0,5).join(', ')]})
+    }
   }
   if (context.delivery && !context.adaptiveFallback && t.status === 0) {
     const check = context.check

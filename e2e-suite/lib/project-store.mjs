@@ -279,6 +279,7 @@ export function appendRun(root, session, run) {
         const hasReview = fs.existsSync(reviewFile)
         if (!hasReview || i >= maxRuns * 2) {
           try { fs.rmSync(path.join(runsDir, name), { force: true }) } catch {}
+          try { fs.rmSync(path.join(runsDir, name.replace('.json', '.evidence.json')), { force: true }) } catch {}
           if (hasReview && i >= maxRuns * 2) {
             try { fs.rmSync(path.join(reviewsDir,name.replace('.json','.human.json')), {force:true}) } catch {}
             try { fs.rmSync(reviewFile, { force: true }) } catch {}
@@ -379,6 +380,17 @@ export function runDetail(root, id) {
   const reviews = path.join(projectDir(root),'reviews')
   const review = read(path.join(reviews,id+'.human.json'),null) || read(path.join(reviews,id+'.json'),null)
   return review ? { ...record, review } : record
+}
+
+export function saveRunEvidence(root, id, bundle) {
+  if (typeof id !== 'string' || !/^\d{13}-[0-9a-f-]{36}$/.test(id)) throw Error('运行 ID 无效')
+  const runsDir = path.join(projectDir(root), 'runs')
+  publish(runsDir, id + '.evidence.json', bundle)
+}
+
+export function readRunEvidence(root, id) {
+  if (typeof id !== 'string' || !/^\d{13}-[0-9a-f-]{36}$/.test(id)) throw Error('运行 ID 无效')
+  return read(path.join(projectDir(root), 'runs', id + '.evidence.json'), null)
 }
 
 export function listRuns(root, { session, offset = 0, limit = 10, decision, module, from, until, unreviewed = false, reason: reasonFilter } = {}, observe) {

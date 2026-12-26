@@ -43,7 +43,7 @@
   header {
     position:sticky; top:0; z-index:20; min-height:56px; margin-inline:calc(-1 * clamp(12px,3vw,28px));
     padding:8px clamp(12px,3vw,28px); border-bottom:1px solid var(--line);
-    background:var(--surface);
+    background:var(--paper);
     font-size:13px; gap:10px
   }
   h1 { font-size:22px; font-weight:600; letter-spacing:-.022em; line-height:1.28 }
@@ -4277,7 +4277,7 @@
     try { origin = new URL(cfg.baseUrl).origin }
     catch { return notify('模型 Base URL 无效，请先在设置中检查并保存。', true) }
     const data = params.prompt ? '输入的问题' : params.defectId ? '缺陷摘要与预期行为' :
-      cfg.dataScope === 'diff-and-errors' ? ['运行摘要、变更统计及可用的错误尾部',cfg.allowReviewDiff && '代码差异',cfg.allowReviewTests && '失败测试源码'].filter(Boolean).join('、') : '运行摘要'
+      cfg.dataScope === 'diff-and-errors' ? ['运行摘要、变更统计及可用的错误尾部',cfg.allowReviewDiff !== false && '代码差异',cfg.allowReviewTests !== false && '相关测试源码'].filter(Boolean).join('、') : '运行摘要'
     if (!await confirmAction({title:'发送给分析模型？',body:'将把' + data + '发送至 ' + origin +
       '，使用模型 ' + (cfg.model || '默认模型') + '。本次请求可能产生费用。',confirmLabel:'发送分析'})) return
     perform(async () => {
@@ -4395,7 +4395,7 @@
     for (const [val, lbl] of Object.entries(authLabels)) authMode.add(new Option(lbl, val))
     authMode.value = draft ? draft.authMode : (layer.authMode ?? '')
 
-    const dataScopeLabels = { 'summary-only':'仅发送运行摘要', 'diff-and-errors':'发送变更统计与错误尾部' }
+    const dataScopeLabels = { 'summary-only':'仅发送运行摘要', 'diff-and-errors':'发送代码差异、相关测试片段与错误尾部' }
     const dataScope = el('select')
     dataScope.add(new Option(fallbackText('dataScope', dataScopeLabels[inherited.dataScope || 'summary-only'] || inherited.dataScope || '仅发送运行摘要'), ''))
     for (const [val, lbl] of Object.entries(dataScopeLabels)) dataScope.add(new Option(lbl, val))
@@ -5220,7 +5220,7 @@
             const s = await bound('qa_assist', { action: 'suggest_review', runId: run.id })
             if (s.verdict && options.includes(s.verdict)) { verdict.value = s.verdict; verdict.dispatchEvent(new Event('change')) }
             if (s.note) { note.value = s.note; note.dispatchEvent(new Event('input')) }
-            const evLabels = { 'git-diff': '代码 Diff', 'error-tail': '报错堆栈', 'test-snippet': '失败用例源码' }
+            const evLabels = { 'git-diff': '代码 Diff', 'protected-diff': '受保护测试基线 Diff', 'error-tail': '报错堆栈', 'test-snippet': '相关用例源码', 'gate-diagnostics': '门禁诊断与测试配置' }
           const used = Array.isArray(s.evidenceUsed) && s.evidenceUsed.length
             ? s.evidenceUsed.map(k => evLabels[k] || k).join(' + ')
             : ''
@@ -5230,7 +5230,7 @@
               : s.reason === 'rule-determined'
                 ? '该状态由门禁规则直接定性，已按本地规则填入准确说明（无需调用模型）'
                 : s.reason === 'insufficient-evidence'
-                  ? '缺少可核对的运行证据或输入预算不足，已按本地规则预填'
+                  ? (s.note || '缺少可核对的运行证据或输入预算不足，未调用模型')
                   : s.reason === 'reasoning-token-exhausted'
                     ? '模型思考耗尽了最大输出 Token，已按本地规则预填（可在设置调高最大输出 Token）'
                     : '模型未给出建议，已按本地规则预填，可自行修改',
