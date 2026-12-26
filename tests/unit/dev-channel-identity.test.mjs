@@ -1,3 +1,4 @@
+import { completeDevSource } from '../harness/dev-source.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -21,6 +22,7 @@ test('开发版差异同步保留轨道身份 plugin.json 的 name，且仅 name
   fs.mkdirSync(path.join(src, '.antigravity-plugin'), { recursive: true })
   fs.writeFileSync(path.join(src, '.antigravity-plugin/plugin.json'), JSON.stringify({ name: 'e2e-suite', version: '1.4.6' }, null, 2) + '\n')
 
+  completeDevSource(src)
   // 1) ZCode 开发版：清单 name 已改为 e2e-suite-dev，版本还是 1.4.5（需要同步版本号但不能改回 name）
   fs.mkdirSync(path.join(zcodeInst, '.zcode-plugin'), { recursive: true })
   fs.writeFileSync(path.join(zcodeInst, '.zcode-plugin/plugin.json'), JSON.stringify({ name: 'e2e-suite-dev', version: '1.4.5' }, null, 2) + '\n')
@@ -45,6 +47,7 @@ test('开发版差异同步保留轨道身份 plugin.json 的 name，且仅 name
   fs.writeFileSync(path.join(agInst, 'plugin.json'), JSON.stringify({ name: 'e2e-suite-dev', version: '1.4.6' }, null, 2) + '\n')
   fs.writeFileSync(path.join(agInst, '.e2e-suite-channel.json'), JSON.stringify({ channel: 'dev', devSourceDir: src }))
 
+  completeDevSource(agInst)
   const chkAg = await UPD.checkChannelUpdate({ pluginRoot: agInst, channel: 'dev', devSourceDir: src })
   assert.equal(chkAg.layout, 'antigravity')
   assert.equal(chkAg.hasUpdate, false, '反重力开发版根 plugin.json 仅 name 不同不应误报更新: ' + JSON.stringify(chkAg.diff))

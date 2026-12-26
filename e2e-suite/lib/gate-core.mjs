@@ -20,7 +20,7 @@
  */
 import { reviewedAssertions, unresolved } from './expectations.mjs'
 import { inspectTests, guardEnvironment } from './test-safety.mjs'
-import { captureQaFacts, afterGate } from './qa-assistant.mjs'
+import { captureQaFacts, afterGate, captureReviewSnapshot } from './qa-assistant.mjs'
 import { observeNode, nodeFailures, nodeFailCount, checkEvidence, passedNames, observedPassedNames, observedFailureNames } from './evidence.mjs'
 import { observeMethods } from './method-evidence.mjs'
 import { nodeTargets } from './feedback.mjs'
@@ -73,6 +73,7 @@ export function stateFor(projectRoot) {
   return {
     key, stateDir,
     markerPath: path.join(stateDir, 'dirty'),
+    obligationPath: path.join(stateDir, 'pending-edit.json'),
     markerHeadPath: path.join(stateDir, 'dirty.head'),
     baselinePath: path.join(stateDir, 'baseline.json'),
     everGreenPath: path.join(stateDir, 'ever-green'),
@@ -247,6 +248,10 @@ export function markEdit(projectRoot, filePath) {
     marked = true
     const head = headRevision(projectRoot)
     if (head) {
+      // The working tree can be clean after a commit without ever having been tested.
+      let since = head
+      try { since = JSON.parse(fs.readFileSync(st.obligationPath, 'utf8')).since || head } catch {}
+      atomicWriteJson(st.obligationPath, { since, edit: crypto.randomUUID() })
       try { fs.writeFileSync(st.markerHeadPath, head + '\n', { mode: 0o600 }) } catch {}
     }
   }
@@ -928,6 +933,7 @@ export function runGate(projectRoot, options = {}) {
         referenceOnly: Boolean(context.runnerChangedBypass), messages: context.runnerChangedBypass ? [context.runnerChangedMessage, ...(result.messages || [])] : result.messages, reviewFiles:result.reviewFiles, nextAction:result.nextAction, hazards:result.hazards, nsWarnings:result.nsWarnings, taskId: options.taskId, passed: result.passed, methodEvidence: result.methodEvidence,
         durationMs: Date.now() - started, trigger: options.taskId ? 'task' : options.parentRunId ? 'background' : options.prepare ? 'prepare'
           : options.ci ? 'ci' : options.force ? 'manual' : 'stop' }
+      if (context.reviewSnapshot) runData.reviewSnapshot = context.reviewSnapshot
       if (result.tail) runData.tail = redactDiagnostic(result.tail).slice(-3000)
       if (!options.ci && !options.prepare && !options.feedbackOnly && !options.plan && attempts.length) {
         try { Object.assign(runData,captureQaFacts(projectRoot,context.changedFiles || [])) }
@@ -941,6 +947,8 @@ export function runGate(projectRoot, options = {}) {
       try { afterGate(workspace,run) }
       catch { result.messages = [...(result.messages || []),'辅助分析不可用，门禁判定已保存。'] }
       if (context.clearMarker) context.clearMarker()
+      if (decision === 'pass' && scope === 'full' && !context.feedbackOnly && !context.gitError &&
+          !context.runnerChangedBypass && !options.plan) context.finishEdit?.()
     } catch (error) {
       result.messages = [...(result.messages || []), '运行历史保存失败：' + error.message]
     }
@@ -1001,7 +1009,29 @@ function evaluateGate(projectRoot, context) {
   }
 
   if (skipDirtyCheck && !strict && !context.prepare) return R('pass', 'skip-dirty-check')
+  let obligation
+  try { obligation = fs.readFileSync(st.obligationPath, 'utf8') } catch {}
   const dirtyFiles = dirtyPaths(projectRoot, st, context)
+  if (obligation && !ci && !context.prepare && !context.taskId) {
+    const { since } = JSON.parse(obligation)
+    const head = context.commit || headRevision(projectRoot)
+    if (head && head !== since) {
+      const delta = spawnSync('git', ['diff', '--name-only', '--relative', '-z', since, head, '--', '.'],
+        {cwd:projectRoot, encoding:'utf8', windowsHide:true, timeout:5000})
+      if (delta.status !== 0) context.gitError = true
+      else {
+        const committed = delta.stdout.split('\0').filter(f => f && !isNonTriggerDoc(f))
+        if (committed.length) {
+          for (const file of committed) if (!dirtyFiles.includes(file)) dirtyFiles.push(file)
+          context.committedEdit = true
+        }
+      }
+    }
+    context.finishEdit = () => {
+      try { if (fs.readFileSync(st.obligationPath, 'utf8') === obligation) fs.unlinkSync(st.obligationPath) } catch {}
+    }
+    if (!dirtyFiles.length && !context.gitError) context.finishEdit()
+  }
   context.changedFiles = dirtyFiles
   if (context.gitError && !dirtyFiles.length && !force && !ci) {
     return R('unevaluated', 'git-status-failed', { messages: ['无法读取 Git 改动状态，本次未验证。'] })
@@ -1011,7 +1041,7 @@ function evaluateGate(projectRoot, context) {
   const plan = injectedPlan || detect(projectRoot, { allowEmpty: !!context.bootstrap })
   const risk = riskReason(dirtyFiles)
   context.schedule = { risk: risk ? 'high' : 'normal', reason: context.prepare ? 'prepare' : strict ? 'strict'
-    : full || policy.values.testScope === 'full' ? 'full-requested' : risk || 'unmapped' }
+    : full || context.committedEdit || policy.values.testScope === 'full' ? 'full-requested' : risk || 'unmapped' }
   try { context.protection = protectionFor(projectRoot) }
   catch (error) { return R('unevaluated', 'invalid-protection', { messages: [error.message] }) }
   const protection = context.protection
@@ -1072,6 +1102,9 @@ function evaluateGate(projectRoot, context) {
     if (hazards.length) return R('block','unsafe-test-asset',{runner:plan.runner,testResult:'not-run',
       messages:['发现依赖 Git 内部文件或临时取证的测试，未执行。请移出测试入口，用 gate-cli diagnose 在隔离副本诊断。'],
       nextAction:{action:'isolate-diagnostic',files:hazards.map(h=>h.file)},hazards})
+  }
+  if (!ci && !context.prepare && !injectedPlan && !context.feedbackOnly) {
+    context.reviewSnapshot = captureReviewSnapshot(context.workspace, projectRoot, dirtyFiles)
   }
   for (const b of plan.build || []) {
     const r = executeStep(b)
@@ -1137,6 +1170,7 @@ function evaluateGate(projectRoot, context) {
   // 首跑、补全和重跑使用相同的执行证据与异常检查。
   function attempt(step) {
     const execute = env => executeStep(step, (context.prepare || context.taskId) && plan.runner === 'pytest' ? { PYTHONDONTWRITEBYTECODE: '1', ...env } : env)
+    const progressId = process.env.E2E_RUN_OWNER || crypto.randomUUID()
     const runProgressBase = {
       active: true,
       startedAt: new Date(context.startedAt || Date.now()).toISOString(),
@@ -1150,17 +1184,17 @@ function evaluateGate(projectRoot, context) {
       try {
         result = observeMethods(plan.runner, context.check?.targets || context.methods, env =>
           observeNode(extra => execute({ ...env, ...extra }), !!context.replayFile, {
-            onTrace: casesFile => writeRunningProgress(projectRoot, { ...runProgressBase, casesFile }),
+            onTrace: casesFile => writeRunningProgress(projectRoot, { ...runProgressBase, casesFile },progressId),
           }), context.check?.testFiles)
       } finally {
-        clearRunningProgress(projectRoot)
+        clearRunningProgress(projectRoot,progressId)
       }
     } else {
-      writeRunningProgress(projectRoot, runProgressBase)
+      writeRunningProgress(projectRoot, runProgressBase,progressId)
       try {
         result = observeMethods(plan.runner, context.check?.targets || context.methods, env => execute(env), context.check?.testFiles)
       } finally {
-        clearRunningProgress(projectRoot)
+        clearRunningProgress(projectRoot,progressId)
       }
     }
     const out = (result.stdout || '') + '\n' + (result.stderr || '')
@@ -1343,9 +1377,12 @@ function evaluateGate(projectRoot, context) {
     }
     const missingCases = required.filter(name => !seen.has(name))
     if (unmappedSelection || missingCases.length || evidence.total == null || (protection && !selection && evidence.total - evidence.skipped < protection.total - protection.skipped)) {
-      return R('unevaluated', 'coverage-reduced', { runner: plan.runner, missingCases, failing: attempted.names,
+      const fresh = attempted.names.filter(n => !protection?.failing?.includes(n) && !passed.has(n))
+      const regression = attempted.result.status !== 0 && !attempted.parseIncomplete && fresh.length > 0
+      return R(regression ? 'block' : 'unevaluated', 'coverage-reduced', { runner: plan.runner, missingCases, failing: attempted.names,
+        ...(regression ? { testResult:'failed', fresh } : {}),
         ...(attempted.out ? { tail: redactDiagnostic(attempted.out).slice(-3000) } : {}),
-        messages: ['受保护用例缺失或跳过，无法完成验证：' + (missingCases.slice(0, 6).join(', ') || '选测范围无法核对基线用例')] })
+        messages: [...(regression ? ['同时出现新增失败：' + fresh.join(', ')] : []), '受保护用例缺失或跳过，无法完成验证：' + (missingCases.slice(0, 6).join(', ') || '选测范围无法核对基线用例')] })
     }
     if (attempted.names.some(n => passed.has(n)) || seen.size !== evidence.total - evidence.skipped) {
       return unknown(attempted, 'ambiguous-test-identity')
@@ -1579,7 +1616,7 @@ export function reset(projectRoot) {
     fs.writeFileSync(epochFile, String(Date.now()) + '-' + crypto.randomUUID().slice(0, 8), { mode: 0o600 })
   } catch {}
   if (resetProtection(projectRoot)) removed.push('protection')
-  for (const [f, name] of [[st.baselinePath, 'baseline'], [st.everGreenPath, 'ever-green'], [st.markerPath, 'marker'], [st.markerHeadPath, 'marker-head'], [st.quarantinePath, 'quarantine'], [st.lastRunPath, 'last-run'], [path.join(projectDir(projectRoot), 'auto-baseline.json'), 'auto-baseline']]) {
+  for (const [f, name] of [[st.baselinePath, 'baseline'], [st.everGreenPath, 'ever-green'], [st.markerPath, 'marker'], [st.markerHeadPath, 'marker-head'], [st.obligationPath, 'pending-edit'], [st.quarantinePath, 'quarantine'], [st.lastRunPath, 'last-run'], [path.join(projectDir(projectRoot), 'auto-baseline.json'), 'auto-baseline']]) {
     try { fs.unlinkSync(f); removed.push(name) } catch {}
   }
   log(st, 'RESET — 基线/绿史/脏标记/隔离区已清')

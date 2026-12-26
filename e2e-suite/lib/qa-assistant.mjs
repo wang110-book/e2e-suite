@@ -17,7 +17,7 @@ import { modulesConfig, updateModulesConfig } from './modules-store.mjs'
 import { gateModelConfig, invokeStructuredModel } from './gate-model.mjs'
 import { l5Summary, proposeAndVerifyCandidate, proposeCandidate } from './l5-assets.mjs'
 import { discoverFamily, buildPlan, applyContractBlock, parseContract, KNOWN_PHASES } from './family.mjs'
-import { inventory } from './task-assets.mjs'
+import { inventory, git, localFile, hash as digest } from './task-assets.mjs'
 
 const hash = v => createHash('sha256').update(String(v)).digest('hex').slice(0, 16)
 const nowIso = () => new Date().toISOString()
@@ -824,81 +824,68 @@ const TRIGGER_LABELS = {
   'auto-baseline': '自动建立基线',
 }
 
-const REVIEW_SKIP_FILE_RE = /(?:^|\/)(?:update-manifest\.json|package-lock\.json|yarn\.lock|pnpm-lock\.yaml)$|\.(?:png|jpe?g|webp|gif|pdf|zip|woff2?|ico)$/i
-
-function extractReviewCodeDiff(root, run, maxChars = 5500) {
-  const changed = Array.isArray(run?.changedFiles) ? run.changedFiles : []
-  const targetFiles = changed
-    .map(f => String(f || '').replace(/\\/g, '/').trim())
-    .filter(f => f && !f.startsWith('..') && !path.isAbsolute(f) && !REVIEW_SKIP_FILE_RE.test(f))
-    .slice(0, 10)
-  if (!targetFiles.length) return ''
-  let diff = safeGit(root, ['diff', '--unified=3', '--', ...targetFiles], maxChars)
-  if (!diff.trim()) diff = safeGit(root, ['diff', '--cached', '--unified=3', '--', ...targetFiles], maxChars)
-  if (!diff.trim() && /^[0-9a-f]{7,40}$/i.test(String(run?.commit || ''))) {
-    diff = safeGit(root, ['show', '--format=', '--unified=3', String(run.commit), '--', ...targetFiles], maxChars)
+// No patch or snippet is persisted. Only reproduce evidence for this exact module and input.
+function reviewInputs(root, files, allowDiff, allowTests) {
+  const head = git(root, 'rev-parse','--verify','HEAD').trim()
+  const targets = [...new Set(files.map(f=>String(f).replaceAll('\\','/')))]
+    .filter(f=>/\.(?:[cm]?[jt]sx?|py|go|rs|cs|cpp|c|h|java|php|rb|vue|svelte)$/i.test(f) &&
+      !path.isAbsolute(f) && !f.split('/').some(p=>!p || p.startsWith('.') || p === 'node_modules'))
+  const args = ['--literal-pathspecs','diff','--relative','--no-ext-diff','--no-textconv','--no-color','--no-renames']
+  // git diff silently omits untracked files. Do not present a partial delta as a full review.
+  const untracked = allowDiff && targets.length && git(root,'--literal-pathspecs','ls-files','--others','--exclude-standard','-z','--',...targets)
+  const diff = allowDiff && targets.length && !untracked ? git(root,...args,head,'--',...targets) : ''
+  const staged = allowDiff && targets.length ? git(root,...args,'--cached',head,'--',...targets) : ''
+  const tests = allowTests ? inventory(root) : null
+  const snapshot = {
+    root:digest(fs.realpathSync.native(root)), head,
+    ...(allowDiff ? {diff:digest(JSON.stringify([targets,diff,staged]))} : {}),
+    ...(allowTests ? {tests:digest(JSON.stringify(tests.hashes))} : {}),
   }
-  return diff.trim() ? redactDiagnostic(diff).slice(0, maxChars).trim() : ''
+  return {snapshot,diff,tests}
 }
 
-function extractFailingTestSnippets(root, failing, maxSnippets = 2) {
-  if (!Array.isArray(failing) || !failing.length) return []
-  let tests = []
-  try { tests = inventory(root).tests || [] } catch { tests = [] }
-  const out = []
-  const normRoot = path.resolve(root)
-  for (const rawName of failing) {
-    if (out.length >= maxSnippets) break
-    const name = String(rawName || '').trim()
-    if (!name) continue
-    let relFile = ''
-    let text = ''
-    // 1. Direct file path match (e.g. file-level failure entry)
-    const candidateAbs = path.isAbsolute(name) ? path.resolve(name) : path.resolve(normRoot, name)
-    const normCheck = process.platform === 'win32'
-      ? candidateAbs.toLowerCase().startsWith(normRoot.toLowerCase() + path.sep)
-      : candidateAbs.startsWith(normRoot + path.sep)
-    if (normCheck && fs.existsSync(candidateAbs) && fs.statSync(candidateAbs).isFile()) {
-      relFile = path.relative(normRoot, candidateAbs).replace(/\\/g, '/')
-      try { text = fs.readFileSync(candidateAbs, 'utf8') } catch { continue }
-    } else {
-      // 2. Static case name match in inventory
-      const hit = tests.find(t => (t.names || []).includes(name))
-      if (hit?.file) {
-        relFile = hit.file
-        try { text = fs.readFileSync(path.join(normRoot, hit.file), 'utf8') } catch { continue }
-      } else {
-        // 3. Dynamic template-literal / prefix-concat match
-        for (const t of tests) {
-          if (!t?.file || /\.py$/i.test(t.file)) continue
-          let content
-          try { content = fs.readFileSync(path.join(normRoot, t.file), 'utf8') } catch { continue }
-          let matched = false
-          for (const m of content.matchAll(/\b(?:test|it)\s*\(\s*`([^`]+)`/g)) {
-            const tpl = m[1]
-            if (tpl.replace(/\$\{[^}]*\}/g, '').trim().length < 4) continue
-            const reStr = '^' + tpl.split(/\$\{[^}]*\}/).map(seg => seg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*?') + '$'
-            try { if (new RegExp(reStr).test(name)) { matched = true; break } } catch {}
-          }
-          if (!matched) {
-            for (const m of content.matchAll(/\b(?:test|it)\s*\(\s*(['"])([^'"]{6,})\1\s*\+/g)) {
-              if (name.startsWith(m[2])) { matched = true; break }
-            }
-          }
-          if (matched) { relFile = t.file; text = content; break }
-        }
+export function captureReviewSnapshot(workspace, root, files) {
+  try {
+    const cfg = gateModelConfig(workspace)
+    if (cfg.dataScope !== 'diff-and-errors' || !(cfg.allowReviewDiff || cfg.allowReviewTests)) return
+    return reviewInputs(root, files, cfg.allowReviewDiff, cfg.allowReviewTests).snapshot
+  } catch { return undefined }
+}
+
+function verifiedReviewInputs(workspace, run, cfg) {
+  const recorded = run.reviewSnapshot
+  if (!recorded || cfg.dataScope !== 'diff-and-errors') return {}
+  try {
+    const base = fs.realpathSync.native(workspace)
+    const root = fs.realpathSync.native(path.resolve(base,run.module || '.'))
+    const rel = path.relative(base,root)
+    if (rel.startsWith('..') || path.isAbsolute(rel) || digest(root) !== recorded.root) return {}
+    const wantDiff = cfg.allowReviewDiff && !!recorded.diff
+    const wantTests = run.testResult !== 'passed' && cfg.allowReviewTests && !!recorded.tests && !!run.failing?.length
+    if (!wantDiff && !wantTests) return {}
+    const {snapshot,diff,tests} = reviewInputs(root,run.changedFiles || [],wantDiff,wantTests)
+    if (snapshot.head !== recorded.head || (run.commit && run.commit !== recorded.head)) return {}
+    const codeDiff = wantDiff && snapshot.diff === recorded.diff && /^@@ /m.test(diff)
+      ? redactDiagnostic(diff).trim() : ''
+    const snippets = []
+    if (wantTests && snapshot.tests === recorded.tests) {
+      for (const raw of run.failing) {
+        const name = String(raw)
+        const matches = tests.tests.filter(t => t.names.includes(name) || t.file === name.replaceAll('\\','/'))
+        if (matches.length !== 1) continue
+        const {file,names} = matches[0]
+        if (names.filter(n=>n===name).length > 1) continue
+        const content = fs.readFileSync(localFile(root,file))
+        if (digest(content) !== tests.hashes[file]) continue
+        const lines = content.toString('utf8').split(/\r?\n/)
+        const index = lines.findIndex(l => l.includes(name.split('::').at(-1)))
+        const start = Math.max(0,index - 2)
+        snippets.push({file,name,startLine:start+1,snippet:redactDiagnostic(lines.slice(start,start+28).join('\n')).slice(0,1100)})
+        if (snippets.length === 2) break
       }
     }
-    if (!relFile || !text) continue
-    const lines = text.split(/\r?\n/)
-    let lineIdx = lines.findIndex(l => l.includes(`'${name}'`) || l.includes(`"${name}"`) || l.includes('def ' + name.split('::').pop() + '('))
-    if (lineIdx < 0) lineIdx = 0
-    const start = Math.max(0, lineIdx - 2)
-    const end = Math.min(lines.length, start + 28)
-    const snippet = redactDiagnostic(lines.slice(start, end).join('\n')).slice(0, 1100)
-    out.push({ name, file: relFile, startLine: start + 1, snippet })
-  }
-  return out
+    return {codeDiff,snippets}
+  } catch { return {} }
 }
 
 function buildDeterministicReview(run) {
@@ -928,7 +915,7 @@ function buildDeterministicReview(run) {
     return `失败用例（${failingCount} 项）均在基线已知失败范围内，未发现新增回归。`
   }
   if (run.reason === 'clean-revision-required') {
-    return '建立保护基线要求工作区处于干净提交状态，本次未执行测试；提交或暂存改动后重试。'
+    return '本次未执行测试。请确保工作树与暂存区均干净，或选择从 HEAD 快照准备基线，排除当前未提交的改动。'
   }
   if (run.reason === 'assertion-review') {
     return '检测到旧测试断言或输入范围变更，请人工核对原预期后再确认放行。'
@@ -941,7 +928,7 @@ function buildDeterministicReview(run) {
 }
 
 // Human-verifiable prefill: model suggests a verdict only when real code evidence exists, never writes automatically.
-export async function suggestRunReview(root, runId, { fetchImpl, preferModel = true } = {}) {
+export async function suggestRunReview(root, runId, { fetchImpl, preferModel = true, automatic = false } = {}) {
   const run = runDetail(root, runId)
   const isBlock = run.decision === 'block'
   const isCleanPass = run.decision === 'pass' && run.testResult === 'passed'
@@ -958,52 +945,40 @@ export async function suggestRunReview(root, runId, { fetchImpl, preferModel = t
   }
 
   const gm = gateModelConfig(root)
-  if (!preferModel || !gm.enabled || gm.autoTriggers?.failureDiagnosis === false) {
+  if (!preferModel || !gm.enabled) {
     return { ...deterministic, reason: gm.enabled ? 'disabled-trigger' : 'disabled' }
   }
 
   const changedFiles = Array.isArray(run.changedFiles) ? run.changedFiles : []
   const failing = Array.isArray(run.failing) ? run.failing : []
-  const canInspectCode = gm.dataScope === 'diff-and-errors'
+  const verified = verifiedReviewInputs(root,run,gm)
+  const codeDiff = verified.codeDiff || ''
+  const snippets = isCleanPass || isLargeChange ? [] : verified.snippets || []
+  const tail = !isCleanPass && !isLargeChange && gm.dataScope === 'diff-and-errors'
+    ? redactDiagnostic(String(run.tail || run.attempts?.at(-1)?.tail || '')).trim().slice(-1800) : ''
+  if ((isCleanPass || isLargeChange) && !codeDiff) {
+    if (isLargeChange) return {...deterministic,reason:'rule-determined'}
+    return {...deterministic, reason:'insufficient-evidence',
+      note:'没有获准且能对应当次运行的代码差异。请核对原始运行，不能仅凭摘要判断漏测或假绿。'}
+  }
   const evidenceUsed = []
-
-  let codeDiff = ''
-  let tail = ''
-  let snippets = []
-
-  if (isCleanPass || isLargeChange) {
-    codeDiff = canInspectCode ? extractReviewCodeDiff(root, run, 5500) : ''
-    if (!codeDiff) {
-      if (isLargeChange) return { ...deterministic, reason: 'rule-determined' }
-      return {
-        ...deterministic,
-        note: canInspectCode
-          ? '本次全绿运行未捕获到代码改动 Diff（仅凭通过摘要无法判断是否漏测或假绿）；若确认无遗漏可按正常通过归档。'
-          : '当前分析模型数据范围仅为摘要（summary-only），未提供代码 Diff 无法判断漏测或假绿；如需审核请改为 diff-and-errors。',
-        reason: 'insufficient-evidence',
-      }
-    }
-    evidenceUsed.push('git-diff')
-  } else if (isCoverageReduced) {
-    if (canInspectCode) {
-      tail = String(run.tail || run.attempts?.at(-1)?.tail || '').trim()
-      if (tail) evidenceUsed.push('error-tail')
-      snippets = extractFailingTestSnippets(root, failing, 2)
-      if (snippets.length) evidenceUsed.push('test-snippet')
-      codeDiff = extractReviewCodeDiff(root, run, 4000)
-      if (codeDiff) evidenceUsed.push('git-diff')
-    }
-    if (!evidenceUsed.length) return { ...deterministic, reason: 'rule-determined' }
-  } else {
-    // block run: gather all real evidence available
-    if (canInspectCode) {
-      tail = String(run.tail || run.attempts?.at(-1)?.tail || '').trim()
-      if (tail) evidenceUsed.push('error-tail')
-      snippets = extractFailingTestSnippets(root, failing, 2)
-      if (snippets.length) evidenceUsed.push('test-snippet')
-      codeDiff = extractReviewCodeDiff(root, run, 4000)
-      if (codeDiff) evidenceUsed.push('git-diff')
-    }
+  const evidence = []
+  const intro = '请建议复核结论，只输出一行 JSON：{"verdict":"结论key","note":"50字以内的中文判断理由，直接引用证据"}\n'
+    + '判定：' + run.decision + '，原因：' + run.reason + '，测试状态：' + run.testResult + '\n'
+  let remaining = gm.maxInputChars - intro.length
+  let omittedEvidence = false
+  function include(kind,body) {
+    if (!body || body.length + 1 > remaining) { omittedEvidence = true; return }
+    evidence.push(body)
+    evidenceUsed.push(kind)
+    remaining -= body.length + 1
+  }
+  if (tail) include('error-tail','错误尾部节选：\n'+tail)
+  if (codeDiff) include('git-diff','代码改动 Diff：\n'+codeDiff)
+  if (snippets.length) include('test-snippet','失败用例源码片段：\n'+snippets.map(s =>
+    '--- '+s.file+':'+s.startLine+' ('+s.name+') ---\n'+s.snippet).join('\n'))
+  if ((isCleanPass || isLargeChange || isCoverageReduced || automatic) && !evidence.length) {
+    return {...deterministic,reason:'insufficient-evidence',note:'可用证据不足或超出输入预算，未调用模型。'}
   }
 
   const allowed = isBlock
@@ -1026,10 +1001,6 @@ export async function suggestRunReview(root, runId, { fetchImpl, preferModel = t
     Array.isArray(run.messages) && run.messages.length ? `门禁说明：${run.messages.map(m => String(m).trim()).filter(Boolean).join('；').slice(0, 800)}` : '',
     `失败用例（共 ${failing.length} 项）：${failing.slice(0, 8).join('、') || '无'}`,
     Array.isArray(run.attempts) && run.attempts.length ? `执行步骤：${run.attempts.map(a => `${a.stage || 'test'}(status=${a.status ?? '?'}, elapsed=${Math.round((a.timing?.elapsedMs || 0) / 1000)}s${a.problem ? ', problem=' + a.problem : ''})`).join('；')}` : '',
-    codeDiff ? `代码改动 Diff：\n${codeDiff}` : '',
-    snippets.length ? `失败用例源码片段：\n${snippets.map(s => `--- ${s.file}:${s.startLine} (${s.name}) ---\n${s.snippet}`).join('\n')}` : '',
-    tail ? `错误尾部节选：\n${redactDiagnostic(tail).slice(-1800)}` : '',
-    `本次可用代码证据：${evidenceUsed.length ? evidenceUsed.join(', ') : '无（仅元数据摘要）'}`,
     `可选结论：${optionHint}`,
   ].filter(Boolean).join('\n')
 
@@ -1042,7 +1013,7 @@ export async function suggestRunReview(root, runId, { fetchImpl, preferModel = t
         : '你是测试代码审计助手。本次运行虽然全绿通过，请严格检查给定的代码改动 Diff：1) 若改动了测试断言并明显弱化/删除校验/写死恒真，建议 false-green；2) 若新增了重要业务分支/错误处理/边界条件却没有相应测试改动，建议 missed；3) 若改动与测试覆盖匹配且断言合理，建议 confirmed。只输出一行严格 JSON。'
 
   const res = await invokeStructuredModel(root, {
-    prompt: '请为这次门禁运行建议复核结论，只输出一行 JSON：{"verdict":"结论key","note":"50字以内的中文判断理由，直接引用证据"}\n\n' + contextLines,
+    prompt: intro + evidence.map(part => part+'\n').join('') + contextLines.slice(0,Math.max(0,remaining)),
     purpose: 'review-suggestion',
     systemText,
     schemaSpec: {
@@ -1051,12 +1022,12 @@ export async function suggestRunReview(root, runId, { fetchImpl, preferModel = t
         note: { type: 'string', required: true },
       },
     },
-    inputs: { ...run, tail: '' }, // tail already included and redacted once above
+    inputs: { evidenceUsed },
     fetchImpl,
   })
   const value = res.ok ? res.value : res.partial
   if (value?.verdict && allowed.includes(value.verdict) && typeof value.note === 'string' && value.note.trim()) {
-    return { ok: true, source: 'model', verdict: value.verdict, note: value.note.trim().slice(0, 480), evidenceUsed }
+    return { ok: true, source: 'model', verdict: value.verdict, note: value.note.trim().slice(0, 480), evidenceUsed, truncated: omittedEvidence || contextLines.length > remaining }
   }
   return { ...deterministic, reason: res.reason || 'schema-mismatch' }
 }
@@ -1067,12 +1038,11 @@ export async function maybeAutoReviewRun(root, runId, { fetchImpl, force = false
   const run = runDetail(root, runId)
   if (run.review) return { applied: false, reason: 'already-reviewed' }
   const gm = gateModelConfig(root)
-  if (!gm.enabled || gm.autoTriggers?.autoReview !== true) {
-    if (!force) return { applied: false, reason: 'disabled' }
-  } else if (!force && gm.autoTriggers?.autoReview !== true) {
-    return { applied: false, reason: 'disabled' }
+  if (!gm.enabled || (!force && !gm.autoTriggers?.autoReview)) return {applied:false,reason:'disabled'}
+  if (run.decision !== 'block' || run.testResult !== 'failed' || !run.failing?.length) {
+    return {applied:false,reason:'insufficient-evidence'}
   }
-  const suggestion = await suggestRunReview(root, runId, { fetchImpl, preferModel: true })
+  const suggestion = await suggestRunReview(root, runId, { fetchImpl, automatic:true })
   if (suggestion.source !== 'model' || !suggestion.ok) {
     return { applied: false, reason: suggestion.reason || 'model-suggestion-unavailable' }
   }
@@ -1121,6 +1091,7 @@ export async function bulkReviewUnreviewed(root, { fetchImpl } = {}) {
       skipped++
       const reason = res.reason || 'not-applied'
       items.push({ runId: run.id, applied: false, reason })
+      if (['insufficient-evidence','already-reviewed'].includes(reason)) continue
       if (fatalReasons.includes(reason)) { stopReason = reason; break }
       consecutiveFailures++
       if (consecutiveFailures >= 3) { stopReason = 'model-unavailable'; break }

@@ -186,7 +186,8 @@ test('分析模型复核建议预填 + 仅模型来源复核允许人工二次�
   const modelAutoTrigger = configureGateModel(root, { autoTriggers: { autoReview: true } })
   assert.equal(modelAutoTrigger.autoTriggers.autoReview, true)
 
-  const autoRun2 = appendRun(root, 's1', { decision: 'block', reason: 'strict-failures', testResult: 'failed', scope: 'full', module: '.', failing: ['c'], runner: 'node-test' })
+  configureGateModel(root,{dataScope:'diff-and-errors'})
+  const autoRun2 = appendRun(root, 's1', { tail:'AssertionError: c', decision: 'block', reason: 'strict-failures', testResult: 'failed', scope: 'full', module: '.', failing: ['c'], runner: 'node-test' })
   const dangerousAuto = await QA.maybeAutoReviewRun(root, autoRun2.id, {
     force: true, // 在测试中直接调用执行函数
     fetchImpl: async () => jsonResponse({ choices: [{ message: { content: '{"verdict":"false-green","note":"模型猜测漏测"}' } }] }),
@@ -249,7 +250,7 @@ test('分析模型默认值、推理截断诊断与 Route A 真实证据分流',
   configureGateModel(root, {
     scope: 'project', enabled: true, provider: 'openai-compatible', authMode: 'api-key',
     baseUrl: 'https://api.example.com/v1', model: 'm-reason', apiKey: 'sk-test-1234567890',
-    dataScope: 'diff-and-errors', reasoningEffort: 'medium',
+    dataScope: 'diff-and-errors', allowReviewDiff:true, allowReviewTests:true, reasoningEffort: 'medium',
   })
 
   // Route 1a: unevaluated + passed (large-change) 无 diff 时 0ms 本地返回，拒绝 false-green
@@ -297,6 +298,7 @@ test('分析模型默认值、推理截断诊断与 Route A 真实证据分流',
     "import test from 'node:test'\nimport assert from 'node:assert/strict'\ntest('discount check', () => { assert.ok(true) })\n")
   const captured = []
   const diffGreen = appendRun(root, 's1', {
+    reviewSnapshot: QA.captureReviewSnapshot(root,root,['tests/a.test.mjs']),
     decision: 'pass', reason: 'green', testResult: 'passed',
     scope: 'full', trigger: 'manual', durationMs: 1000, module: '.', runner: 'node-test',
     changedFiles: ['tests/a.test.mjs'],
@@ -315,6 +317,7 @@ test('分析模型默认值、推理截断诊断与 Route A 真实证据分流',
 
   // Route 2c: unevaluated + large-change WITH real git diff -> 调用模型审计 diff，提示词强调 unevaluated/large-change
   const largeWithDiff = appendRun(root, 's1', {
+    reviewSnapshot: QA.captureReviewSnapshot(root,root,['tests/a.test.mjs']),
     decision: 'unevaluated', reason: 'large-change', testResult: 'passed',
     scope: 'full', trigger: 'stop', durationMs: 12000, module: '.', runner: 'node-test',
     changedFiles: ['tests/a.test.mjs'],
@@ -333,6 +336,7 @@ test('分析模型默认值、推理截断诊断与 Route A 真实证据分流',
 
   // Route 2d: unevaluated + coverage-reduced WITH real error-tail & failing test snippet -> 调用模型定位缺失原因
   const covRun = appendRun(root, 's1', {
+    reviewSnapshot: QA.captureReviewSnapshot(root,root,[]),
     decision: 'unevaluated', reason: 'coverage-reduced', testResult: 'unknown',
     scope: 'full', trigger: 'manual', durationMs: 5000, module: '.', runner: 'node-test',
     failing: ['discount check'],
@@ -353,6 +357,7 @@ test('分析模型默认值、推理截断诊断与 Route A 真实证据分流',
 
   // Route 3: block run carries error-tail + failing test snippet + git-diff + reasoning-token-exhausted check
   const blockRun = appendRun(root, 's1', {
+    reviewSnapshot: QA.captureReviewSnapshot(root,root,['tests/a.test.mjs']),
     decision: 'block',
     reason: 'strict-failures',
     testResult: 'failed',

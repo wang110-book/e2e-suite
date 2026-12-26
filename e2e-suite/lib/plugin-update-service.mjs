@@ -164,7 +164,7 @@ export async function preparePluginUpdate({ channel = 'stable', pluginRoot, fetc
   }
 
   const token = check.hasUpdate
-    ? issueToken({ channel: ch, devSourceDir, mode, pluginRoot: effectiveRoot, tag: check.latestTag, expectedBuildHash: check.buildHash, fetchImpl })
+    ? issueToken({ channel: ch, devSourceDir, mode, pluginRoot: effectiveRoot, tag: check.latestTag, expectedBuildHash: check.buildHash, expectedPlanHash: check.planHash, fetchImpl })
     : null
   const counts = check.diff
     ? { added: check.diff.added.length, updated: check.diff.updated.length, deleted: check.diff.deleted.length }
@@ -199,6 +199,7 @@ export async function applyPreparedUpdate({ token, hostInfo } = {}) {
     devSourceDir: rec.devSourceDir,
     tag: rec.tag,
     expectedBuildHash: rec.expectedBuildHash,
+    expectedPlanHash: rec.expectedPlanHash,
     fetchImpl: rec.fetchImpl,
   })
   if (!result.ok) return { ...result, message: result.error || result.reason || '更新失败' }

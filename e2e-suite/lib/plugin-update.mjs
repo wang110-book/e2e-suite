@@ -328,20 +328,75 @@ export async function checkForPluginUpdate({ pluginRoot = DEFAULT_PLUGIN_ROOT, f
   const diff = planUpdate(pluginRoot, layout, manifest)
   return {
     ok: true, updatable: true, layout, currentVersion, latestVersion, latestTag, hasUpdate: true,
-    notes: manifest.notes, generatedAt: manifest.generatedAt, diff,
+    notes: manifest.notes, generatedAt: manifest.generatedAt, diff, planHash: planHash(pluginRoot, layout, diff, manifest.files),
   }
 }
 
 function atomicWrite(abs, data) {
   fs.mkdirSync(path.dirname(abs), { recursive: true })
   const tmp = abs + '.tmp-' + process.pid + '-' + crypto.randomBytes(4).toString('hex')
-  fs.writeFileSync(tmp, data)
-  try { fs.renameSync(tmp, abs) } catch (e) {
-    try { fs.rmSync(abs, { force: true }); fs.renameSync(tmp, abs) } catch { fs.rmSync(tmp, { force: true }); throw e }
+  try { fs.writeFileSync(tmp, data); fs.renameSync(tmp, abs) }
+  finally { try { fs.rmSync(tmp, { force:true }) } catch {} }
+}
+
+function fileDigest(file) {
+  return fs.existsSync(file) ? sha256(fs.readFileSync(file)) : null
+}
+
+// Bind both sides of the preview, including edits to files already scheduled for replacement.
+function planHash(root, layout, diff, source) {
+  const actions = ['added','updated','deleted','keptLocal'].map(kind =>
+    diff[kind].map(item => [item, fileDigest(safeJoin(root,item.path))]))
+  return sha256(JSON.stringify([layout, source, actions,
+    fileDigest(path.join(root, INSTALLED_MANIFEST)), fileDigest(path.join(root, CHANNEL_MARKER))]))
+}
+const stalePlan = () => ({ok:false, reason:'plan-stale', error:'安装目录或源码在预览后变化，请重新检查更新'})
+
+// All bytes are staged before the first mutation. Verify each restoration and keep incomplete backups.
+function installFiles(root, diff, writes, manifest) {
+  const backupDir = fs.mkdtempSync(path.join(os.tmpdir(),'e2e-suite-update-'))
+  const saved = new Map()
+  let keep = false
+  function replace(rel, data) {
+    const abs = safeJoin(root, rel)
+    const before = fileDigest(abs)
+    const dst = path.join(backupDir, rel)
+    if (before !== null) {
+      fs.mkdirSync(path.dirname(dst), {recursive:true})
+      fs.copyFileSync(abs,dst)
+      if (fileDigest(dst) !== before) throw Error('备份不一致 ' + rel)
+    }
+    const after = data === null ? null : sha256(data)
+    if (data === null) fs.unlinkSync(abs)
+    else atomicWrite(abs, data)
+    saved.set(rel, {abs, dst, before, after})
+    if (fileDigest(abs) !== after) throw Error('写入校验失败 ' + rel)
+  }
+  try {
+    for (const item of diff.deleted) replace(item.path,null)
+    for (const {item,data} of writes) replace(item.path,data)
+    replace(INSTALLED_MANIFEST,JSON.stringify(manifest,null,2)+'\n')
+    return {ok:true, applied:true, added:diff.added.length, updated:diff.updated.length, deleted:diff.deleted.length,
+      keptLocal:diff.keptLocal.length, restartRequired:true}
+  } catch (error) {
+    const rollbackErrors = []
+    for (const [rel,{abs,dst,before,after}] of [...saved].reverse()) {
+      try {
+        if (fileDigest(abs) !== after) throw Error('目标已另行修改')
+        if (before === null) fs.unlinkSync(abs)
+        else atomicWrite(abs,fs.readFileSync(dst))
+        if (fileDigest(abs) !== before) throw Error('还原校验失败')
+      } catch (e) { rollbackErrors.push({path:rel,error:e.message}) }
+    }
+    keep = rollbackErrors.length > 0
+    return {ok:false, reason:'apply-failed', rolledBack:!keep, error: error.message +
+      (keep ? '。部分文件未还原，备份位于 ' + backupDir : ''), ...(keep ? {backupDir,rollbackErrors} : {})}
+  } finally {
+    if (!keep) try { fs.rmSync(backupDir,{recursive:true,force:true}) } catch {}
   }
 }
 
-export async function applyPluginUpdate({ pluginRoot = DEFAULT_PLUGIN_ROOT, tag, fetchImpl = globalThis.fetch, repo = DEFAULT_REPO } = {}) {
+export async function applyPluginUpdate({ pluginRoot = DEFAULT_PLUGIN_ROOT, tag, expectedPlanHash, fetchImpl = globalThis.fetch, repo = DEFAULT_REPO } = {}) {
   const layout = detectPluginLayout(pluginRoot)
   const currentVersion = readInstalledVersion(pluginRoot, layout)
   if (layout === 'source' || layout === 'unknown') return { ok: false, reason: 'source-repo', layout, currentVersion }
@@ -358,26 +413,13 @@ export async function applyPluginUpdate({ pluginRoot = DEFAULT_PLUGIN_ROOT, tag,
       return { ok: false, reason: 'not-newer', layout, currentVersion, latestVersion: manifest.version }
     }
     const diff = planUpdate(pluginRoot, layout, manifest)
+    const preview = planHash(pluginRoot,layout,diff,manifest.files)
+    if (expectedPlanHash && preview !== expectedPlanHash) return stalePlan()
     const changes = diff.added.length + diff.updated.length + diff.deleted.length
     if (!changes) {
       return { ok: true, applied: false, reason: 'up-to-date', layout, currentVersion, latestVersion: manifest.version, added: 0, updated: 0, deleted: 0, keptLocal: diff.keptLocal.length }
     }
-    const backupDir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-suite-update-'))
-    const oldManifestRaw = fs.existsSync(path.join(pluginRoot, INSTALLED_MANIFEST)) ? fs.readFileSync(path.join(pluginRoot, INSTALLED_MANIFEST), 'utf8') : null
-    const existed = new Set()
-    const created = []
-    const backup = rel => {
-      const abs = safeJoin(pluginRoot, rel)
-      if (!fs.existsSync(abs)) return
-      existed.add(rel)
-      const dst = path.join(backupDir, ...rel.split('/'))
-      fs.mkdirSync(path.dirname(dst), { recursive: true })
-      fs.copyFileSync(abs, dst)
-    }
     try {
-      for (const item of diff.updated) backup(item.path)
-      for (const item of diff.deleted) backup(item.path)
-      // 先下载并校验所有新增/更新内容到内存（防止网络失败时已删旧文件）
       const pendingWrites = []
       for (const item of [...diff.added, ...diff.updated]) {
         const rawUrl = `https://raw.githubusercontent.com/${repo}/${tag}/${manifest.root}/${item.source.split('/').map(encodeURIComponent).join('/')}`
@@ -385,47 +427,14 @@ export async function applyPluginUpdate({ pluginRoot = DEFAULT_PLUGIN_ROOT, tag,
         if (sha256(buf) !== item.sha256) throw Error('checksum-mismatch: ' + item.path)
         pendingWrites.push({ item, data: mergePreservedManifestName(pluginRoot, item.path, buf) })
       }
-      // 先删后写：保证大小写重命名（lib/Foo.mjs → lib/foo.mjs）和文件↔目录替换安全
-      for (const item of diff.deleted) {
-        const abs = safeJoin(pluginRoot, item.path)
-        if (fs.existsSync(abs) && (item.caseRename || sha256(normalizedContent(fs.readFileSync(abs), item.path)) === item.sha256)) {
-          fs.unlinkSync(abs)
-        }
-      }
-      for (const { item, data } of pendingWrites) {
-        if (!existed.has(item.path)) created.push(item.path)
-        atomicWrite(safeJoin(pluginRoot, item.path), data)
-      }
+      if (planHash(pluginRoot,layout,planUpdate(pluginRoot,layout,manifest),manifest.files) !== preview) return stalePlan()
       const files = {}
       for (const [source, { target, meta }] of buildTargets(layout, manifest)) {
-        files[target] = { source, sha256: meta.sha256, size: meta.size }
+        files[target] = { source, sha256:meta.sha256, size:meta.size }
       }
-      atomicWrite(path.join(pluginRoot, INSTALLED_MANIFEST), JSON.stringify({
-        schemaVersion: 1, version: manifest.version, tag, layout, updatedAt: new Date().toISOString(), files,
-      }, null, 2) + '\n')
-      return {
-        ok: true, applied: true, layout, version: manifest.version, tag,
-        added: diff.added.length, updated: diff.updated.length, deleted: diff.deleted.length,
-        keptLocal: diff.keptLocal.length, restartRequired: true,
-      }
-    } catch (e) {
-      // 回滚：恢复备份文件、删除本次新增文件、恢复旧清单
-      for (const rel of created) {
-        if (existed.has(rel)) continue
-        try { fs.rmSync(safeJoin(pluginRoot, rel), { force: true }) } catch {}
-      }
-      for (const rel of existed) {
-        const src = path.join(backupDir, ...rel.split('/'))
-        try { atomicWrite(safeJoin(pluginRoot, rel), fs.readFileSync(src)) } catch {}
-      }
-      try {
-        if (oldManifestRaw === null) fs.rmSync(path.join(pluginRoot, INSTALLED_MANIFEST), { force: true })
-        else atomicWrite(path.join(pluginRoot, INSTALLED_MANIFEST), oldManifestRaw)
-      } catch {}
-      return { ok: false, reason: 'apply-failed', error: String(e.message || e), rolledBack: true, layout, currentVersion }
-    } finally {
-      fs.rmSync(backupDir, { recursive: true, force: true })
-    }
+      return { layout,currentVersion,latestVersion:manifest.version,version:manifest.version,tag,
+        ...installFiles(pluginRoot,diff,pendingWrites,{schemaVersion:1, version:manifest.version,tag,layout,updatedAt:new Date().toISOString(),files}) }
+    } catch (e) { return {ok:false,reason:'apply-failed',error:e.message,rolledBack:true,layout,currentVersion} }
   } finally {
     applying = false
   }
@@ -433,7 +442,7 @@ export async function applyPluginUpdate({ pluginRoot = DEFAULT_PLUGIN_ROOT, tag,
 
 // 开发版通道：从本机仓库源码目录同步托管文件（只同步托管代码与官方技能，不触碰数据目录、用户自定义文件和 channel 标记）
 const DEV_EXCLUDE_DIRS = new Set(['node_modules', '.git'])
-function collectDevFiles(devSourceDir) {
+function collectDevFiles(devSourceDir,layout) {
   const files = {}
   function walk(dir, base) {
     for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -452,7 +461,11 @@ function collectDevFiles(devSourceDir) {
   const srcRoot = fs.existsSync(path.join(devSourceDir, 'e2e-suite', 'mcp', 'project.html'))
     ? path.join(devSourceDir, 'e2e-suite') : devSourceDir
   // 只收集托管目录与托管清单文件（不收集用户自定义插件配置目录下非官方文件，但收集 skills/ 顶层入口与 catalog/skills 官方目录）
+  const descriptor = '.' + layout + '-plugin/plugin.json'
+  const identity = readJson(path.join(srcRoot, descriptor))
+  if (identity?.name !== 'e2e-suite' || !/^\d+\.\d+\.\d+$/.test(identity.version)) return null
   walk(srcRoot, srcRoot)
+  if (![descriptor,'mcp/server.mjs','mcp/project.html','lib/gate-core.mjs'].every(rel => files[rel]?.size > 0)) return null
   const allowedTop = new Set(['lib', 'mcp', 'hooks', 'assets', 'skills', 'catalog', '.zcode-plugin', '.antigravity-plugin', '.codex-plugin'])
   const filtered = {}
   for (const [rel, meta] of Object.entries(files)) {
@@ -536,7 +549,9 @@ export async function checkChannelUpdate({ pluginRoot = DEFAULT_PLUGIN_ROOT, cha
     if (!source || !fs.existsSync(source)) return { ok: false, reason: 'dev-source-missing', channel: 'dev', currentVersion }
     const layout = detectPluginLayout(pluginRoot)
     if (layout === 'source' || layout === 'unknown') return { ok: true, updatable: false, reason: 'source-repo', channel: 'dev', layout, currentVersion, hasUpdate: false }
-    const { srcRoot, files } = collectDevFiles(source)
+    const src = collectDevFiles(source,layout)
+    if (!src) return { ok:false, reason:'invalid-dev-source', error:'开发源缺少有效插件清单、面板、MCP 入口或门禁核心，已停止同步' }
+    const { srcRoot, files } = src
     const sourceVersion = readInstalledVersion(srcRoot, 'source')
     const targetVersion = sourceVersion && sourceVersion !== '0.0.0' ? sourceVersion : currentVersion
     const diff = planDevUpdate(pluginRoot, layout, srcRoot, files)
@@ -545,7 +560,7 @@ export async function checkChannelUpdate({ pluginRoot = DEFAULT_PLUGIN_ROOT, cha
     return {
       ok: true, updatable: true, channel: 'dev', layout, currentVersion,
       latestVersion: targetVersion, latestTag: 'dev-' + buildHash, buildHash,
-      hasUpdate, notes: `本机开发版同步（源码：${srcRoot}）`,
+      planHash: planHash(pluginRoot,layout,diff,buildHash), hasUpdate, notes: `本机开发版同步（源码：${srcRoot}）`,
       diff: { added: diff.added, updated: diff.updated, deleted: diff.deleted, keptLocal: diff.keptLocal },
     }
   }
@@ -553,11 +568,11 @@ export async function checkChannelUpdate({ pluginRoot = DEFAULT_PLUGIN_ROOT, cha
   return { ...res, channel: 'stable' }
 }
 
-export async function applyChannelUpdate({ pluginRoot = DEFAULT_PLUGIN_ROOT, channel, devSourceDir, tag, expectedBuildHash, fetchImpl = globalThis.fetch, repo = DEFAULT_REPO } = {}) {
+export async function applyChannelUpdate({ pluginRoot = DEFAULT_PLUGIN_ROOT, channel, devSourceDir, tag, expectedBuildHash, expectedPlanHash, fetchImpl = globalThis.fetch, repo = DEFAULT_REPO } = {}) {
   const marker = readChannelMarker(pluginRoot)
   const resolvedChannel = channel || marker.channel || 'stable'
   if (resolvedChannel === 'stable') {
-    const res = await applyPluginUpdate({ pluginRoot, tag, fetchImpl, repo })
+    const res = await applyPluginUpdate({ pluginRoot, tag, expectedPlanHash, fetchImpl, repo })
     return { ...res, channel: 'stable' }
   }
   const layout = detectPluginLayout(pluginRoot)
@@ -570,30 +585,21 @@ export async function applyChannelUpdate({ pluginRoot = DEFAULT_PLUGIN_ROOT, cha
   if (applying) return { ok: false, reason: 'busy', channel: 'dev', layout, currentVersion }
   applying = true
   try {
-    const { srcRoot, files } = collectDevFiles(source)
+    const src = collectDevFiles(source,layout)
+    if (!src) return { ok:false, reason:'invalid-dev-source', error:'开发源缺少有效插件清单、面板、MCP 入口或门禁核心，已停止同步' }
+    const { srcRoot, files } = src
     const sourceVersion = readInstalledVersion(srcRoot, 'source')
     const targetVersion = sourceVersion && sourceVersion !== '0.0.0' ? sourceVersion : currentVersion
     const diff = planDevUpdate(pluginRoot, layout, srcRoot, files)
     const { mappedFiles, buildHash } = computeDevBuildHash(diff.sourceTargets)
+    if (expectedPlanHash && planHash(pluginRoot,layout,diff,buildHash) !== expectedPlanHash) return stalePlan()
     if (expectedBuildHash && expectedBuildHash !== buildHash) {
       return { ok: false, reason: 'plan-stale', error: '源码在预览后已变化，请重新检查更新', channel: 'dev', layout, currentVersion }
     }
     if (!diff.added.length && !diff.updated.length && !diff.deleted.length) {
       return { ok: true, applied: false, reason: 'up-to-date', channel: 'dev', layout, currentVersion, added: 0, updated: 0, deleted: 0, keptLocal: diff.keptLocal.length, restartRequired: false }
     }
-    const backupDir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-dev-update-'))
-    const oldManifestRaw = fs.existsSync(path.join(pluginRoot, INSTALLED_MANIFEST)) ? fs.readFileSync(path.join(pluginRoot, INSTALLED_MANIFEST), 'utf8') : null
-    const existed = new Set(), created = []
-    const backup = rel => {
-      const abs = safeJoin(pluginRoot, rel)
-      if (!fs.existsSync(abs)) return
-      existed.add(rel)
-      const dst = path.join(backupDir, ...rel.split('/'))
-      fs.mkdirSync(path.dirname(dst), { recursive: true })
-      fs.copyFileSync(abs, dst)
-    }
     try {
-      for (const item of [...diff.updated, ...diff.deleted]) backup(item.path)
       const pendingWrites = []
       for (const item of [...diff.added, ...diff.updated]) {
         const { target, source: s } = diff.sourceTargets.find(x => x.target === item.path)
@@ -601,35 +607,9 @@ export async function applyChannelUpdate({ pluginRoot = DEFAULT_PLUGIN_ROOT, cha
         if (sha256(data) !== item.sha256 || data.length !== item.size) throw Error('checksum-mismatch: ' + target)
         pendingWrites.push({ item, data })
       }
-      // 先删后写：防止 Windows/macOS 大小写重命名时把刚写入的新文件删除
-      for (const item of diff.deleted) {
-        const abs = safeJoin(pluginRoot, item.path)
-        if (fs.existsSync(abs) && (item.caseRename || sha256(normalizedContent(fs.readFileSync(abs), item.path)) === item.sha256)) {
-          fs.unlinkSync(abs)
-        }
-      }
-      for (const { item, data } of pendingWrites) {
-        if (!existed.has(item.path)) created.push(item.path)
-        atomicWrite(safeJoin(pluginRoot, item.path), data)
-      }
-      atomicWrite(path.join(pluginRoot, INSTALLED_MANIFEST), JSON.stringify({
-        schemaVersion: 1, version: targetVersion, tag: 'dev-' + buildHash, channel: 'dev', layout, updatedAt: new Date().toISOString(), files: mappedFiles,
-      }, null, 2) + '\n')
-      return { ok: true, applied: true, channel: 'dev', layout, version: targetVersion, buildHash, added: diff.added.length, updated: diff.updated.length, deleted: diff.deleted.length, keptLocal: diff.keptLocal.length, restartRequired: true }
-    } catch (e) {
-      for (const rel of created) if (!existed.has(rel)) { try { fs.rmSync(safeJoin(pluginRoot, rel), { force: true }) } catch {} }
-      for (const rel of existed) {
-        const src = path.join(backupDir, ...rel.split('/'))
-        try { atomicWrite(safeJoin(pluginRoot, rel), fs.readFileSync(src)) } catch {}
-      }
-      try {
-        if (oldManifestRaw === null) fs.rmSync(path.join(pluginRoot, INSTALLED_MANIFEST), { force: true })
-        else atomicWrite(path.join(pluginRoot, INSTALLED_MANIFEST), oldManifestRaw)
-      } catch {}
-      return { ok: false, reason: 'apply-failed', error: String(e.message || e), rolledBack: true, channel: 'dev', currentVersion }
-    } finally {
-      fs.rmSync(backupDir, { recursive: true, force: true })
-    }
+      return { channel:'dev',layout,currentVersion,version:targetVersion,buildHash,
+        ...installFiles(pluginRoot,diff,pendingWrites,{schemaVersion:1,version:targetVersion,tag:'dev-'+buildHash,channel:'dev',layout,updatedAt:new Date().toISOString(),files:mappedFiles}) }
+    } catch (e) { return {ok:false,reason:'apply-failed',error:e.message,rolledBack:true,channel:'dev',layout,currentVersion} }
   } finally {
     applying = false
   }

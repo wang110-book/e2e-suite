@@ -204,7 +204,8 @@ function runIsolatedGate(srcRoot, commit, candidateFile, candidateContent, tmpHo
     if (candidateFile) {
       const target = assertSafeTarget(cloneModule, candidateFile)
       fs.mkdirSync(path.dirname(target.abs), { recursive: true })
-      fs.writeFileSync(target.abs, candidateContent, 'utf8')
+      if (!method && fs.existsSync(target.abs)) return {status:null, parsed:null, reason:'existing-regression-target'}
+      fs.writeFileSync(target.abs, candidateContent, {encoding:'utf8',flag:method ? 'w' : 'wx'})
     }
     const res = spawnSync(process.execPath, [GATE_CLI, 'run', cloneModule, '--ci', ...(method ? ['--replay-method',method] : ['--replay-file',candidateFile])], {
       cwd: cloneModule,
@@ -324,6 +325,7 @@ export function proposeCandidate(root, input = {}) {
   if (kind === 'regression-test') {
     const file = cleanRelPath(input.file, 'file')
     if (!TEST_FILE_RE.test(file)) throw Error('回归测试文件需符合常规发现命名规则：' + file)
+    if (fs.existsSync(assertSafeTarget(root,file).abs)) throw Error('回归测试必须使用独立新文件，不能替换已有测试')
     const testName = String(input.testName || '').trim()
     if (!testName || testName.length > 200) throw Error('regression-test 需要有效的 testName')
     const content = typeof input.content === 'string' ? input.content : ''
@@ -452,7 +454,10 @@ export function verifyCandidate(root, candidateId) {
     const { file, testName, content, bugCommit, fixedCommit } = candidate.spec
     const bugSha = resolveCommit(root, bugCommit)
     const fixSha = resolveCommit(root, fixedCommit)
-    if (!bugSha || !fixSha || bugSha === fixSha) {
+    if (snapshot.files[0][1] !== null) {
+      verification = {ok:false, reason:'existing-regression-target',detail:'回归测试必须使用独立新文件',at:nowIso()}
+      candidate.status = 'rejected'
+    } else if (!bugSha || !fixSha || bugSha === fixSha) {
       verification = {
         ok: false,
         reason: 'missing-samples',
@@ -479,10 +484,10 @@ export function verifyCandidate(root, candidateId) {
         const fixedPassed = fixRun.status === 0 && fixRun.parsed?.decision === 'pass'
         const regularDiscovered = fixedPassed && replayCase(fixRun.parsed, 'passed', file, testName)
         const ok = bugFailed && fixedPassed && regularDiscovered
-        const reason = ok ? 'verified'
+        const reason = bugRun.reason || fixRun.reason || (ok ? 'verified'
           : !bugFailed ? 'bug-not-reproduced'
           : !fixedPassed ? 'fix-did-not-pass'
-          : 'not-discovered-by-regular-entry'
+          : 'not-discovered-by-regular-entry')
         verification = {
           ok,
           reason,
@@ -608,6 +613,7 @@ export function applyCandidate(root, _session, candidateId, { capLevel = 0 } = {
   } else {
     const { clean, abs } = assertSafeTarget(root, candidate.spec.file)
     const beforeContent = fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : null
+    if (candidate.kind === 'regression-test' && beforeContent !== null) throw Error('回归测试必须使用独立新文件')
     if (beforeContent === null) {
       fs.mkdirSync(path.dirname(abs), {recursive:true})
       fs.writeFileSync(abs, candidate.spec.content, {flag:'wx',mode:0o644})

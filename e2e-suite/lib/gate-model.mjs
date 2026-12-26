@@ -28,6 +28,8 @@ const DEFAULTS = {
   apiKeyEnv: '',
   dataScope: 'summary-only',
   allowSkillContent: false,
+  allowReviewDiff: false,
+  allowReviewTests: false,
   maxCallsPerDay: 20,
   timeoutMs: 25000,
   maxOutputTokens: 2048,
@@ -102,7 +104,7 @@ function validatePatch(patch) {
   const out = {}
   const allowed = new Set([
     'scope', 'inherit', 'enabled', 'provider', 'authMode', 'baseUrl', 'model',
-    'apiKey', 'apiKeyEnv', 'clearApiKey', 'copySecretFrom', 'dataScope', 'allowSkillContent',
+    'apiKey', 'apiKeyEnv', 'clearApiKey', 'copySecretFrom', 'dataScope', 'allowSkillContent', 'allowReviewDiff', 'allowReviewTests',
     'maxCallsPerDay', 'timeoutMs', 'maxOutputTokens', 'maxInputChars', 'reasoningEffort', 'autoTriggers',
   ])
   for (const key of Object.keys(patch)) {
@@ -110,6 +112,11 @@ function validatePatch(patch) {
   }
   if (patch.copySecretFrom !== undefined && !['project', 'global'].includes(patch.copySecretFrom)) {
     throw Error('copySecretFrom 可选 project 或 global')
+  }
+  for (const key of ['allowReviewDiff','allowReviewTests']) {
+    if (patch[key] === undefined) continue
+    if (typeof patch[key] !== 'boolean') throw Error(key + ' 必须是布尔值')
+    out[key] = patch[key]
   }
   if (patch.allowSkillContent !== undefined) {
     if (typeof patch.allowSkillContent !== 'boolean') throw Error('allowSkillContent 必须是布尔值')
@@ -596,6 +603,12 @@ function buildRequest(cfg, apiKey, prompt, systemText) {
 async function sendModelRequest(root, cfg, apiKey, prompt, systemText, fetchImpl, purpose, inputs = {}) {
   // All optional content is added here, never interpolated into an assistant template.
   if (purpose === 'skill' && cfg.allowSkillContent !== true) throw Error('skill-content-disabled')
+  if (purpose === 'review-suggestion') {
+    const used = inputs.evidenceUsed || []
+    if (prompt.length > cfg.maxInputChars || (used.length && cfg.dataScope !== 'diff-and-errors') ||
+        (used.includes('git-diff') && !cfg.allowReviewDiff) ||
+        (used.includes('test-snippet') && !cfg.allowReviewTests)) throw Error('review-scope-changed')
+  }
   const parts = [prompt]
   if (purpose === 'skill') parts.push('技能内容：'+String(inputs.skill || '').slice(0,14000))
   if (cfg.dataScope === 'diff-and-errors') {

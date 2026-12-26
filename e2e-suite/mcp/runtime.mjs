@@ -3,13 +3,14 @@
  * 保持零外部依赖；ChatGPT Skybridge 所需的 _meta 字段仅在 wire 序列化时浅克隆追加，不修改 projectTools 导出。
  */
 import fs from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { fork, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { createProjectService, projectTools, projectAppTools, resourceUri, mimeType, fromRoots } from './project.mjs'
 import { clearDeliveryCache } from '../lib/delivery.mjs'
 import { clearAssetCache } from '../lib/task-assets.mjs'
-import { hostSession, clearRunningProgress } from '../lib/project-store.mjs'
+import { hostSession, clearRunningProgress, readRunningProgress } from '../lib/project-store.mjs'
 import { batchFeedback } from '../lib/feedback.mjs'
 import { findRoot, status, reset } from '../lib/gate-core.mjs'
 import { discoverFamily, buildPlan, readSkillContent } from '../lib/family.mjs'
@@ -215,17 +216,22 @@ export function createMcpRuntime(options = {}) {
     if (process.platform === 'win32') {
       try { spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 4000 }) } catch {}
     }
+    if (process.platform !== 'win32') {
+      try { process.kill(-child.pid,'SIGKILL'); return } catch {}
+    }
     try { child.kill('SIGKILL') } catch {}
   }
   function runInToolWorker(payload, root, name) {
     const key = String(root || '')
     const runOne = () => new Promise((resolve, reject) => {
+      const owner = randomUUID()
       const child = fork(fileURLToPath(new URL('./tool-worker.mjs', import.meta.url)), [], {
         stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
         windowsHide: true,
-        env: { ...process.env, E2E_RUN_CANCELLABLE: '1' },
+        detached: process.platform !== 'win32',
+        env: { ...process.env, E2E_RUN_CANCELLABLE: '1', E2E_RUN_OWNER:owner },
       })
-      const entry = { child, cancelled: false, root: key }
+      const entry = { child, owner, requestId:payload.args?.requestId, name, startedAt:new Date().toISOString(), cancelled: false, root: key }
       activeWorkers.add(child)
       activeChildByRoot.set(key, entry)
       let settled = false
@@ -234,7 +240,7 @@ export function createMcpRuntime(options = {}) {
         settled = true
         activeWorkers.delete(child)
         if (activeChildByRoot.get(key) === entry) activeChildByRoot.delete(key)
-        clearRunningProgress(root)
+        clearRunningProgress(root,owner)
         killProcessTree(child)
         fn(arg)
       }
@@ -279,7 +285,10 @@ export function createMcpRuntime(options = {}) {
   }
 
   function cleanup() {
-    for (const entry of activeChildByRoot.values()) entry.cancelled = true
+    for (const entry of activeChildByRoot.values()) {
+      entry.cancelled = true
+      clearRunningProgress(entry.root,entry.owner)
+    }
     for (const w of activeWorkers) killProcessTree(w)
     activeWorkers.clear()
     activeChildByRoot.clear()
@@ -374,18 +383,25 @@ export function createMcpRuntime(options = {}) {
     if (name === 'project_pick_folder') return chooseProject(args)
     if (name === 'project_overview' && args?.view === 'projects' &&
       Object.keys(args).every(k => k === 'view' || k === 'refresh')) return listProjects(args.refresh === true)
-    if (name === 'modules_manage' && args?.action === 'cancel_run') {
+    if (name === 'modules_manage' && ['run_progress','cancel_run'].includes(args?.action)) {
       const project = projects.resolveProject(args)
-      const rootKey = project ? String(project.root) : activeRootForPacks() ? String(activeRootForPacks()) : ''
-      const entry = rootKey ? activeChildByRoot.get(rootKey) : null
-      if (entry && !entry.cancelled) {
-        entry.cancelled = true
-        clearRunningProgress(rootKey)
-        killProcessTree(entry.child)
-        return { ok: true, cancelled: true, message: '已发送停止指令，正在终止测试进程' }
+      if (!project || !args.binding) throw Error('工作区绑定已失效，请重新选择项目')
+      const root = project.root
+      const entry = activeChildByRoot.get(root)
+      const stoppable = entry && !entry.cancelled && ['project_run','baseline_prepare','test_gate_run'].includes(entry.name)
+      if (args.action === 'run_progress') {
+        const progress = readRunningProgress(root,entry?.owner)
+        if (!stoppable) return { progress:progress && {...progress,cancellable:false}, background:projects.getBackground(root) }
+        return { progress:{active:true, startedAt:entry.startedAt, ...progress, progressId:entry.owner,
+          requestId:entry.requestId, cancellable:true}, background:projects.getBackground(root) }
       }
-      if (rootKey) clearRunningProgress(rootKey)
-      return { ok: true, cancelled: false, message: '当前没有正在运行的测试' }
+      if (!stoppable || args.id !== entry.owner) {
+        return {ok:true,cancelled:false,message:'原运行已结束或已切换，未停止其他运行'}
+      }
+      entry.cancelled = true
+      killProcessTree(entry.child)
+      clearRunningProgress(root,entry.owner)
+      return {ok:true,cancelled:true,message:'已发送停止指令，正在终止测试进程'}
     }
     if ([...projectTools, ...projectAppTools].some(tool => tool.name === name)) {
       if (shouldUseWorker(name, args)) {

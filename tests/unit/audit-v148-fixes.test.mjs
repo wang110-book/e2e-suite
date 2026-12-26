@@ -1,3 +1,4 @@
+import { completeDevSource } from '../harness/dev-source.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -126,6 +127,7 @@ test('P0-02: applyChannelUpdate(dev) refuses unknown/source layouts without dele
     schemaVersion: 1, version: '1.4.8', layout: 'zcode',
     files: { 'lib/old.mjs': { sha256: sha256(Buffer.from('// original\n')), size: 12 } },
   }))
+  completeDevSource(devSrc)
   const chk = await checkChannelUpdate({ pluginRoot: devInst, channel: 'dev', devSourceDir: devSrc })
   assert.equal(chk.diff.deleted.length, 0)
   assert.equal(chk.diff.keptLocal.length, 1)
@@ -282,6 +284,7 @@ test('P1-06/07/08: track affinity, stable name preservation, marker resolution, 
     schemaVersion: 1, version: '1.4.8', layout: 'antigravity',
     files: { 'lib/Foo.mjs': { sha256: sha256(oldBuf), size: oldBuf.length } },
   }))
+  completeDevSource(srcDir)
   const apCase = await applyChannelUpdate({ pluginRoot: caseInst, channel: 'dev', devSourceDir: srcDir })
   assert.equal(apCase.ok, true)
   assert.equal(fs.existsSync(path.join(caseInst, 'lib/foo.mjs')), true)
@@ -531,6 +534,7 @@ test('dev-channel reports source version, __global__ update works without projec
     },
   }))
 
+  completeDevSource(srcDir)
   const chk = await checkChannelUpdate({ pluginRoot: instDir, channel: 'dev', devSourceDir: srcDir })
   assert.equal(chk.ok, true)
   assert.equal(chk.currentVersion, '1.9.0')
@@ -622,7 +626,12 @@ test('live progress, one-click cancel_run, dynamic testCaseDetail, and green-run
     const binding = ov.result.structuredContent.projects[0].binding
     const runPromise = rt.handleMessage({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'project_run', arguments: { binding, once: {} } } })
     await new Promise(r => setTimeout(r, 600))
-    const cancelRes = await rt.handleMessage({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'modules_manage', arguments: { binding, action: 'cancel_run' } } })
+    const control = (action,id)=>rt.handleMessage({jsonrpc:'2.0',id:4,method:'tools/call',params:{name:'modules_manage',arguments:{binding,action,id}}})
+    const { progress } = (await control('run_progress')).result.structuredContent
+    assert.ok(progress.progressId)
+    assert.equal((await control('cancel_run','stale')).result.structuredContent.cancelled,false)
+    assert.equal((await control('cancel_run')).result.structuredContent.cancelled,false)
+    const cancelRes = await control('cancel_run',progress.progressId)
     assert.equal(cancelRes.result.isError, false)
     assert.equal(cancelRes.result.structuredContent.cancelled, true)
     const runRes = await runPromise

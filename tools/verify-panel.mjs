@@ -75,10 +75,15 @@ async function check(ag) {
     send({method:'notifications/initialized'})
     const html=(await rpc('resources/read',{uri:'ui://e2e-suite/project.html'})).contents[0].text
     let showFailureHistory=false, delayRunMs=0, mockBg=null, slowPollMs=0
+    let delayedRun, runReady
     await page.exposeFunction('callTool',async params=>{
       if (delayRunMs && params.name==='project_run') await new Promise(r=>setTimeout(r,delayRunMs))
       if (slowPollMs && params.name==='project_overview') await new Promise(r=>setTimeout(r,slowPollMs))
       const response=await rpc('tools/call',params)
+      if (delayedRun && params.name==='project_run') {
+        runReady(response)
+        await delayedRun
+      }
       // The standard price fixture is green. Exercise the nonempty timeline too.
       if (showFailureHistory && params.name==='project_overview' && response.structuredContent?.timeline) {
         response.structuredContent.recentFailures=[
@@ -125,6 +130,7 @@ async function check(ag) {
     await click('#openGlobalSettings')
     await loc('#globalSettings').waitFor({ state: 'visible' })
     const chooserGm = loc('#globalSettings [data-section="model"]')
+    await chooserGm.locator('label').filter({hasText:'自动复核'}).locator('input').check()
     await chooserGm.locator('input[placeholder="模型名"]').fill('chooser-global-model')
     await chooserGm.getByRole('button', { name: '保存到个人全局默认' }).click()
     await ui.getByText(/已保存「个人全局默认」分析模型配置/).waitFor()
@@ -134,14 +140,16 @@ async function check(ag) {
     await ui.getByText(/已关闭「回归资产」/).waitFor()
     await chooserPacks.locator('input[data-pack="l5Assets"]').click()
     await ui.getByText(/已开启「回归资产」/).waitFor()
-    // Clean up model saved from chooser before opening real project so later sections see defaults
+    // Check the inherited trigger on the first project, then restore the fixture defaults.
     const projLayersCleanup = path.join(tmp, 'data', 'global')
-    for (const f of ['gate-model.json', 'gate-model.secret.json']) fs.rmSync(path.join(projLayersCleanup, f), { force: true })
     await click('#closeGlobalSettings')
     await loc('#chooser').waitFor({ state: 'visible' })
 
     await click('.directory:first-of-type button')
     await loc('#overview').waitFor()
+    assert.equal(await page.frames()[1].evaluate(()=>current.gateModel.autoTriggers.autoReview),true)
+    assert.equal(await loc('#gateModelPanel label').filter({hasText:'自动复核'}).locator('input').isChecked(),true)
+    for (const f of ['gate-model.json', 'gate-model.secret.json']) fs.rmSync(path.join(projLayersCleanup, f), { force: true })
     assert.equal(await loc('#run').isDisabled(),true)
     await click('#lookInside')
     await ui.getByText('工具',{exact:true}).waitFor()
@@ -272,11 +280,28 @@ async function check(ag) {
     await loc('#dirtyBadge').waitFor({ state: 'hidden', timeout: 15000 })
     assert.equal(await page.frames()[1].evaluate(() => settingsDirty), false)
     assert.equal(await loc('#dirtyBadge').isVisible(),false)
+    await click('#tab-overview')
+    let releaseRun
+    delayedRun=new Promise(resolve=>{ releaseRun=resolve })
+    const readyRun=new Promise(resolve=>{ runReady=resolve })
+    await click('#run')
+    await loc('#runProgress').waitFor({state:'visible'})
+    const previousRpc=await page.frames()[1].evaluate(()=>activeRun.id)
+    const previousResult=await Promise.race([readyRun, page.waitForTimeout(90000).then(()=>{throw Error('等待原项目运行结果超时')})])
+    assert.equal(previousResult.structuredContent.page.project.name,'转换器')
     await click('#switch')
     await loc('#projects').getByText('转换器',{exact:true}).waitFor()
     await loc('#search').fill('订单')
     await click('.directory button')
     await loc('#overview').waitFor()
+    const chosen=await page.frames()[1].evaluate(()=>current.project.binding)
+    releaseRun()
+    delayedRun=null
+    await page.frames()[1].waitForFunction(id=>!requests.has(id),previousRpc)
+    assert.equal(await loc('#title').textContent(),'订单服务')
+    assert.equal(await page.frames()[1].evaluate(()=>current.project.binding),chosen)
+    assert.equal(await loc('#run').isEnabled(),true)
+    console.log(name+' inherited settings and delayed response OK')
     assert.equal(await loc('#profile').inputValue(),'')
     if (ag) {
       await click('#configure')
@@ -616,8 +641,8 @@ async function check(ag) {
     await click('#refresh')
     await loc('#refresh:enabled').waitFor()
     await loc('#levelUnlockBox').waitFor()
-    let ub = loc('#levelUnlockBox').getByRole('button', { name: /一键.*启用 L5/ })
-    assert.equal(await ub.isEnabled(), true, '一键启用/补齐按钮不得灰色禁用')
+    let ub = loc('#levelUnlockBox').getByRole('button', { name: /启用 L5/ })
+    assert.equal(await ub.isEnabled(), true, '启用 L5 按钮不得灰色禁用')
     await ub.click()
     await loc('#confirmDialog[open]').waitFor()
     if (await loc('#confirmDialog').getByText('需要先建立保护基线', { exact: true }).count()) {
@@ -629,7 +654,7 @@ async function check(ag) {
       }
       assert.equal(await page.frames()[1].evaluate(() => Boolean(current?.protection)), true, 'fromHead 保护基线应建立成功')
       await loc('#refresh:enabled').waitFor()
-      ub = loc('#levelUnlockBox').getByRole('button', { name: /一键.*启用 L5/ })
+      ub = loc('#levelUnlockBox').getByRole('button', { name: /启用 L5/ })
       await ub.click()
       await loc('#confirmDialog[open]').waitFor()
     }
