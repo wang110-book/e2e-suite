@@ -33,9 +33,14 @@ export function validateSettings(values, allowReset = false) {
     if (!Object.hasOwn(fields, key)) throw Error('未知设置 ' + key)
     if (value === null && allowReset) continue
     const spec = fields[key]
+    if (key === 'foregroundBudgetMs') {
+      if (value !== UNLIMITED_BUDGET_MS && (!Number.isInteger(value) || value < 1 || value > 3600000)) {
+        throw Error('foregroundBudgetMs 必须是 1 至 3600000 的整数')
+      }
+      continue
+    }
     if (spec.enum && !spec.enum.includes(value)) throw Error(key + ' 可选 ' + spec.enum.join('、'))
     if (spec.type === 'boolean' && typeof value !== 'boolean') throw Error(key + ' 必须是布尔值')
-    if (key === 'foregroundBudgetMs' && value === UNLIMITED_BUDGET_MS) continue
     if (spec.type === 'integer' && (!Number.isInteger(value) || value < spec.minimum || value > spec.maximum)) {
       throw Error(key + ' 必须是 ' + spec.minimum + ' 至 ' + spec.maximum + ' 的整数')
     }
@@ -274,7 +279,9 @@ export function appendRun(root, session, run) {
         const hasReview = fs.existsSync(reviewFile)
         if (!hasReview || i >= maxRuns * 2) {
           try { fs.rmSync(path.join(runsDir, name), { force: true }) } catch {}
+          try { fs.rmSync(path.join(runsDir, name.replace('.json', '.evidence.json')), { force: true }) } catch {}
           if (hasReview && i >= maxRuns * 2) {
+            try { fs.rmSync(path.join(reviewsDir,name.replace('.json','.human.json')), {force:true}) } catch {}
             try { fs.rmSync(reviewFile, { force: true }) } catch {}
           }
         }
@@ -301,7 +308,10 @@ function archiveCurrentProtection(root, reason) {
   const cur = read(protectionPath(root), null)
   if (!cur || !cur.id) return
   const histDir = protectionHistoryDir(root)
-  const historyId = String(Date.now()).padStart(13, '0') + '-' + cur.id.slice(0, 8)
+  const existing = list(histDir, /^\d{13}-[a-f0-9]+\.json$/)
+  const latestTs = existing[0] ? Number(existing[0].slice(0, 13)) : 0
+  const ts = Math.max(Date.now(), latestTs + 1)
+  const historyId = String(ts).padStart(13, '0') + '-' + cur.id.slice(0, 8)
   const entry = { ...cur, archivedAt: new Date().toISOString(), reason, historyId }
   publish(histDir, entry.historyId + '.json', entry)
   const names = list(histDir, /^\d{13}-[a-f0-9]+\.json$/)
@@ -365,13 +375,54 @@ export function protectionDetail(root, historyId = null) {
   }
 }
 
+const runRecordCache = new Map()
+const MAX_RUN_CACHE = 256
+const casesTailCache = new Map()
+const MAX_TAIL_CACHE = 32
+
+function readCachedRunFile(file) {
+  const st = fs.statSync(file)
+  const cached = runRecordCache.get(file)
+  if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+    return cached.record
+  }
+  const record = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''))
+  if (runRecordCache.size >= MAX_RUN_CACHE) {
+    const oldest = runRecordCache.keys().next().value
+    if (oldest !== undefined) runRecordCache.delete(oldest)
+  }
+  runRecordCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, record })
+  return record
+}
+
 export function runDetail(root, id) {
   if (typeof id !== 'string' || !/^\d{13}-[0-9a-f-]{36}$/.test(id)) throw Error('运行 ID 无效')
-  const record = read(path.join(projectDir(root), 'runs', id + '.json'))
+  const file = path.join(projectDir(root), 'runs', id + '.json')
+  let record
+  try { record = readCachedRunFile(file) }
+  catch (e) {
+    if (e.code === 'ENOENT') { runRecordCache.delete(file); record = null }
+    else throw Error('无法读取 ' + path.basename(file) + '，请检查格式或文件权限')
+  }
   if (!record || record.id !== id) throw Error('当前项目中找不到这次运行')
-  if (record.tail) record.tail = redactDiagnostic(record.tail)
-  const review = read(path.join(projectDir(root), 'reviews', id + '.json'), null)
-  return review ? { ...record, review } : record
+  const reviews = path.join(projectDir(root),'reviews')
+  const review = read(path.join(reviews,id+'.human.json'),null) || read(path.join(reviews,id+'.json'),null)
+  return {
+    ...record,
+    ...(record.tail ? { tail: redactDiagnostic(record.tail) } : {}),
+    ...(review ? { review } : {}),
+  }
+}
+
+export function saveRunEvidence(root, id, bundle) {
+  if (typeof id !== 'string' || !/^\d{13}-[0-9a-f-]{36}$/.test(id)) throw Error('运行 ID 无效')
+  const runsDir = path.join(projectDir(root), 'runs')
+  publish(runsDir, id + '.evidence.json', bundle)
+}
+
+export function readRunEvidence(root, id) {
+  if (typeof id !== 'string' || !/^\d{13}-[0-9a-f-]{36}$/.test(id)) throw Error('运行 ID 无效')
+  return read(path.join(projectDir(root), 'runs', id + '.evidence.json'), null)
 }
 
 export function listRuns(root, { session, offset = 0, limit = 10, decision, module, from, until, unreviewed = false, reason: reasonFilter } = {}, observe) {
@@ -385,14 +436,31 @@ export function listRuns(root, { session, offset = 0, limit = 10, decision, modu
     if (boundary !== undefined && !Number.isSafeInteger(boundary)) throw Error('时间范围应为毫秒时间戳')
   }
   if (from >= until) throw Error('结束时间必须晚于开始时间')
-  const files = list(path.join(projectDir(root), 'runs'), /^\d{13}-[0-9a-f-]{36}\.json$/)
+  const pDir = projectDir(root)
+  const runsDir = path.join(pDir, 'runs')
+  const reviewsDir = path.join(pDir, 'reviews')
+  let reviewFiles
+  try { reviewFiles = new Set(fs.readdirSync(reviewsDir)) }
+  catch { reviewFiles = new Set() }
+  const files = list(runsDir, /^\d{13}-[0-9a-f-]{36}\.json$/)
   const items = []
   let unreadable = 0
   let index = offset
   while (index < files.length && items.length < limit) {
-    let record
-    try { record = runDetail(root, files[index++].slice(0, -5)) }
-    catch { unreadable++; continue }
+    const fname = files[index++]
+    const runId = fname.slice(0, -5)
+    let baseRecord
+    try {
+      baseRecord = readCachedRunFile(path.join(runsDir, fname))
+      if (!baseRecord || baseRecord.id !== runId) throw Error('invalid')
+    } catch { unreadable++; continue }
+    let review = null
+    if (reviewFiles.has(runId + '.human.json')) {
+      try { review = read(path.join(reviewsDir, runId + '.human.json'), null) } catch {}
+    } else if (reviewFiles.has(runId + '.json')) {
+      try { review = read(path.join(reviewsDir, runId + '.json'), null) } catch {}
+    }
+    const record = review ? { ...baseRecord, review } : baseRecord
     if (session && record.session !== sessionKey(session)) continue
     if (unreviewed && (record.decision !== 'block' || record.review)) continue
     if (decision && record.decision !== decision) continue
@@ -410,16 +478,121 @@ export function listRuns(root, { session, offset = 0, limit = 10, decision, modu
   return { items, next: index < files.length ? index : null, unreadable }
 }
 
+const localOwner = randomUUID()
+const progressDir = root => path.join(projectDir(root),'gate-state','progress')
+export function runningProgressPath(root, owner=localOwner) {
+  if (!/^[a-f0-9-]{36}$/.test(owner)) throw Error('运行标识无效')
+  return path.join(progressDir(root),owner+'.json')
+}
+export function writeRunningProgress(root, data, owner=localOwner) {
+  try {
+    atomicWriteJson(runningProgressPath(root,owner), { ...data, owner, pid:process.pid,
+      updatedAt:new Date().toISOString(), expiresAt:Date.now()+86400000 })
+  } catch {}
+}
+export function clearRunningProgress(root, owner=localOwner) {
+  if (!root) return
+  try {
+    const file = runningProgressPath(root, owner)
+    try {
+      const item = JSON.parse(fs.readFileSync(file, 'utf8'))
+      if (item?.casesFile) casesTailCache.delete(item.casesFile)
+    } catch {}
+    fs.unlinkSync(file)
+  } catch {}
+}
+export function readRunningProgress(root, owner) {
+  if (!root) return null
+  let files
+  try { files = owner ? [runningProgressPath(root,owner)] :
+    fs.readdirSync(progressDir(root)).filter(f=>/^[a-f0-9-]{36}\.json$/.test(f)).map(f=>path.join(progressDir(root),f)) }
+  catch { return null }
+  let data
+  for (const file of files) {
+    try {
+      const item=JSON.parse(fs.readFileSync(file,'utf8'))
+      if (!item.active || item.expiresAt <= Date.now() || path.basename(file)!==item.owner+'.json') continue
+      try { process.kill(item.pid,0) } catch (e) { if(e.code==='ESRCH') continue }
+      if (!data || item.updatedAt>data.updatedAt) data=item
+    } catch {}
+  }
+  if (!data) return null
+  let completed = 0, passed = 0, failed = 0, currentFile = null
+  if (data.casesFile) {
+    try {
+      const st = fs.statSync(data.casesFile)
+      let state = casesTailCache.get(data.casesFile)
+      if (!state || st.size < state.offset) {
+        state = { offset: 0, partial: '', completed: 0, passed: 0, failed: 0, currentFile: null }
+      }
+      if (st.size > state.offset) {
+        const len = st.size - state.offset
+        const buf = Buffer.allocUnsafe(len)
+        const fd = fs.openSync(data.casesFile, 'r')
+        try {
+          fs.readSync(fd, buf, 0, len, state.offset)
+        } finally {
+          fs.closeSync(fd)
+        }
+        const chunkText = state.partial + buf.toString('utf8')
+        const lines = chunkText.split('\n')
+        // Keep trailing incomplete line until the next newline arrives.
+        state.partial = lines.pop() ?? ''
+        for (const line of lines) {
+          if (!line.trim()) continue
+          try {
+            const ev = JSON.parse(line)
+            if (!ev) continue
+            state.completed++
+            if (ev.outcome === 'passed') state.passed++
+            else if (ev.outcome === 'failing') state.failed++
+            if (ev.file) state.currentFile = path.basename(String(ev.file))
+          } catch {}
+        }
+        state.offset = st.size
+      }
+      if (casesTailCache.size >= MAX_TAIL_CACHE && !casesTailCache.has(data.casesFile)) {
+        const oldest = casesTailCache.keys().next().value
+        if (oldest !== undefined) casesTailCache.delete(oldest)
+      }
+      casesTailCache.set(data.casesFile, state)
+      completed = state.completed
+      passed = state.passed
+      failed = state.failed
+      currentFile = state.currentFile
+    } catch {}
+  }
+  const total = Number.isFinite(data.expectedTotal) && data.expectedTotal > 0 ? data.expectedTotal : null
+  const percent = total ? (completed > 0 ? Math.min(99, Math.round((completed / total) * 100)) : 0) : null
+  return {
+    active: true,
+    startedAt: data.startedAt || null,
+    runner: data.runner || null,
+    scope: data.scope || 'full',
+    label: data.label || null,
+    completed,
+    passed,
+    failed,
+    total,
+    percent,
+    currentFile,
+    cancellable: Boolean(owner && owner === data.owner && data.cancellable),
+    progressId:data.owner,
+  }
+}
+
 export function reviewRun(root, id, verdict, note = '', options = {}) {
   const run = runDetail(root, id)
-  const allowed = run.decision === 'block' ? ['confirmed', 'false-block']
-    : run.testResult === 'passed' ? ['missed', 'false-green'] : ['missed']
+  const allowed = run.decision === 'block'
+    ? ['confirmed', 'false-block']
+    : run.decision === 'pass' && run.testResult === 'passed'
+      ? ['confirmed', 'missed', 'false-green']
+      : ['confirmed', 'missed']
   if (!allowed.includes(verdict) || typeof note !== 'string' || note.length > 500) throw Error('复核结论或备注无效')
   const fromModel = options?.source === 'gate-model'
-  const reviewFile = path.join(projectDir(root), 'reviews', id + '.json')
   const prior = run.review
   if (prior) {
-    if (prior.verdict === verdict && prior.note === note) return prior
+    if (prior.verdict === verdict && prior.note === note && (prior.source === 'gate-model') === fromModel) return prior
     // Only model-written reviews can be corrected by a human. Human verdicts remain immutable.
     if (prior.source !== 'gate-model' || fromModel) {
       throw Error('该次运行已有复核结论')
@@ -428,7 +601,8 @@ export function reviewRun(root, id, verdict, note = '', options = {}) {
       verdict, note, at: new Date().toISOString(),
       overridden: { verdict: prior.verdict, note: prior.note, at: prior.at, source: prior.source },
     }
-    atomicWriteJson(reviewFile, next)
+    // Immutable acceptance also covers an unchanged model suggestion. Competing humans cannot both win.
+    publish(path.join(projectDir(root),'reviews'),id+'.human.json',next)
     return next
   }
   const review = { verdict, note, at: new Date().toISOString(), ...(fromModel ? { source: 'gate-model' } : {}) }
@@ -442,11 +616,14 @@ export function qualitySummary(page) {
   const waits = runs.filter(r => r.trigger === 'stop' && Number.isFinite(r.durationMs))
     .map(r => r.durationMs).sort((a, b) => a - b)
   const blocks = runs.filter(r => r.decision === 'block')
-  const reviewed = blocks.filter(r => r.review)
+  const reviewed = blocks.filter(r => r.review && r.review.source !== 'gate-model')
+  const model = blocks.filter(r => r.review?.source === 'gate-model')
+  const falseBlocks = reviewed.filter(r=>r.review.verdict === 'false-block').length
   const count = verdict => runs.filter(r => r.review?.verdict === verdict).length
   return { samples: runs.length, unreadable: page.unreadable, stopSamples: waits.length,
     p95Ms: waits[Math.ceil(waits.length * 0.95) - 1] ?? null,
-    reviewed: reviewed.length, unreviewed: blocks.length - reviewed.length,
-    falseBlocks: count('false-block'), falseBlockRate: reviewed.length ? count('false-block') / reviewed.length : null,
+    reviewed: reviewed.length, modelReviewed:model.length, unreviewed: blocks.length - reviewed.length - model.length,
+    modelFalseBlocks:model.filter(r=>r.review.verdict==='false-block').length,
+    falseBlocks, falseBlockRate: reviewed.length ? falseBlocks / reviewed.length : null,
     missed: count('missed'), falseGreen: count('false-green') }
 }

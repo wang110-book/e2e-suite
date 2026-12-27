@@ -37,6 +37,11 @@ const GATE_SKILLS = ['gate-guide', 'gate-preflight', 'tdd-loop'];
 const PKG_DST = path.join(REPO, 'e2e-suite');
 
 // 已安装插件的实际路径：从 installed_plugins.json 解析，版本升级后不用改这个文件
+function compareSemver(a, b) {
+  const pa = a.split('.').map(Number), pb = b.split('.').map(Number);
+  for (let i = 0; i < 3; i++) if (pa[i] !== pb[i]) return pa[i] - pb[i];
+  return 0;
+}
 function installedPluginRoot(idWanted) {
   try {
     const j = JSON.parse(fs.readFileSync(path.join(ZCODE, 'cli/plugins/installed_plugins.json'), 'utf8'));
@@ -46,14 +51,14 @@ function installedPluginRoot(idWanted) {
   // 退回：扫缓存目录取最高 semver
   const root = path.join(ZCODE, 'cli/plugins/cache/e2e-suite/e2e-suite');
   if (!fs.existsSync(root)) return null;
-  const vers = fs.readdirSync(root).filter(d => /^\d+\.\d+\.\d+$/.test(d)).sort();
+  const vers = fs.readdirSync(root).filter(d => /^\d+\.\d+\.\d+$/.test(d)).sort(compareSemver);
   return vers.length ? path.join(root, vers[vers.length - 1]) : null;
 }
 const PLUGIN_SRC = installedPluginRoot('e2e-suite@e2e-suite');
 
 function copyTree(src, dst) {
   let n = 0;
-  fs.mkdirSync(dst, { recursive: true });
+  if (!DRY && FORCE) fs.mkdirSync(dst, { recursive: true });
   for (const e of fs.readdirSync(src, { withFileTypes: true })) {
     const s = path.join(src, e.name), d = path.join(dst, e.name);
     if (e.isDirectory()) n += copyTree(s, d);
@@ -62,7 +67,7 @@ function copyTree(src, dst) {
         fs.readFileSync(s).compare(fs.readFileSync(d)) !== 0;
       if (need) {
         if (DRY || !FORCE) { console.log(`  DIFF  ${path.relative(REPO, d)}（运行时与仓库不同${FORCE ? '' : '，未写入；确认要回灌请加 --force'}）`); n++; }
-        else { fs.copyFileSync(s, d); n++; }
+        else { fs.mkdirSync(path.dirname(d), { recursive: true }); fs.copyFileSync(s, d); n++; }
       }
     }
   }

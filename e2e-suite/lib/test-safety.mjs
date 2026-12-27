@@ -364,7 +364,12 @@ function extractReceiver(tokens, dotIdx) {
   return { start: start + 1, tokens: tokens.slice(start + 1, dotIdx) }
 }
 
+const UNSAFE_IO_RE = new RegExp('\\b(?:' + [...UNSAFE_IO].join('|') + ')\\b')
+const inspectCache = new Map()
+const MAX_INSPECT_CACHE = 512
+
 function hasGitInternalIo(text, isPy) {
+  if (!UNSAFE_IO_RE.test(text)) return false
   const tokens = tokenize(text, isPy)
   if (!tokens.some(t => t.type === 'str' && isGitPathStr(t.value))) return false
   if (!isPy) {
@@ -432,10 +437,22 @@ export function inspectTests(root) {
       if (e.isDirectory()) { walk(file); continue }
       const rel=path.relative(root,file).replaceAll('\\','/')
       if (!e.isFile() || !/\.(?:[cm]?[jt]sx?|py)$/i.test(rel) || !isTest.test(rel)) continue
-      if (fs.statSync(file).size > 2*1024*1024) continue
-      const text=fs.readFileSync(file,'utf8')
-      const isPy=/\.py$/i.test(rel)
-      const gitInternal=hasGitInternalIo(text,isPy)
+      const st = fs.statSync(file)
+      if (st.size > 2*1024*1024) continue
+      const cached = inspectCache.get(file)
+      let gitInternal
+      if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+        gitInternal = cached.gitInternal
+      } else {
+        const text = fs.readFileSync(file, 'utf8')
+        const isPy = /\.py$/i.test(rel)
+        gitInternal = hasGitInternalIo(text, isPy)
+        if (inspectCache.size >= MAX_INSPECT_CACHE) {
+          const oldest = inspectCache.keys().next().value
+          if (oldest !== undefined) inspectCache.delete(oldest)
+        }
+        inspectCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, gitInternal })
+      }
       const temporary=probe.test(e.name) && /(?:\.test\.|\.spec\.|^test_|_test\.py)/i.test(e.name)
       if (gitInternal || temporary) findings.push({file:rel,kind:gitInternal?'git-internal':'temporary-probe'})
       if (findings.length >= 8) return
@@ -459,7 +476,7 @@ export function guardEnvironment(root,runner,env) {
 // Diagnostics run against a private copy. No original .git, package scripts or local configuration.
 export function diagnose(root, source) {
   if (!source.trim() || Buffer.byteLength(source)>32768) throw Error('请从标准输入提供不超过 32 KiB 的 Node 诊断代码')
-  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'e2e-diagnostic-'))
+  const dir=fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'e2e-diagnostic-')))
   try {
     let bytes=0
     function copy(folder) {

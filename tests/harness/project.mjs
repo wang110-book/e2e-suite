@@ -6,7 +6,7 @@ import { after } from 'node:test'
 import { execFileSync } from 'node:child_process'
 
 // 各测试文件使用独立数据目录，子进程继承，避免读写真实用户设置。
-const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'suite-data-'))
+const dataDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'suite-data-')))
 process.env.E2E_SUITE_HOME = dataDir
 if (process.env.E2E_SUITE_AUTO_BASELINE === undefined) process.env.E2E_SUITE_AUTO_BASELINE = '0'
 delete process.env.E2E_SUITE_SESSION_ID
@@ -16,7 +16,7 @@ after(() => {
 })
 
 export function tmpProject(files = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-test-'))
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'gate-test-')))
   for (const [name, content] of Object.entries(files)) {
     const p = path.join(dir, name)
     fs.mkdirSync(path.dirname(p), { recursive: true })

@@ -1,3 +1,4 @@
+import { completeDevSource } from '../harness/dev-source.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -41,6 +42,9 @@ test('dev 开发版同步：只同步托管文件并保护用户数据与自定�
   t.after(() => { fs.rmSync(repoPlugin, { recursive: true, force: true }); fs.rmSync(installed, { recursive: true, force: true }) })
 
   fs.mkdirSync(path.join(repoPlugin, 'lib'), { recursive: true })
+  completeDevSource(repoPlugin)
+  fs.mkdirSync(path.join(repoPlugin,'.zcode-plugin'))
+  fs.writeFileSync(path.join(repoPlugin,'.zcode-plugin/plugin.json'),JSON.stringify({name:'e2e-suite',version:'1.4.9'}))
   fs.writeFileSync(path.join(repoPlugin, 'lib/a.mjs'), 'export const v = 2\n')
   fs.writeFileSync(path.join(repoPlugin, 'lib/.e2e-suite-placeholder'), '')
 

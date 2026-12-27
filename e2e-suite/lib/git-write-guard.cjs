@@ -164,33 +164,46 @@ if (root) {
     } catch {}
     return false
   }
-  function targetsProtectedRepo(argv, cwd) {
+  const origExec = cp.exec
+  function targetsProtectedRepo(argv, cwd, env) {
     let dir = cwd && typeof cwd === 'string' ? path.resolve(cwd) : process.cwd()
-    if (!Array.isArray(argv)) return inProtectedRoots(dir)
-    for (let i = 0; i < argv.length; i++) {
-      const a = String(argv[i] || '')
-      if (a === '--') break
-      if (a === '-C') {
-        const next = String(argv[i + 1] || '')
-        dir = path.resolve(dir, next)
-        i++
-        continue
+    const effEnv = env && typeof env === 'object' ? env : process.env
+    const explicitPaths = []
+    if (effEnv.GIT_DIR) explicitPaths.push(path.resolve(dir, String(effEnv.GIT_DIR)))
+    if (effEnv.GIT_WORK_TREE) explicitPaths.push(path.resolve(dir, String(effEnv.GIT_WORK_TREE)))
+    if (Array.isArray(argv)) {
+      for (let i = 0; i < argv.length; i++) {
+        const a = String(argv[i] || '')
+        if (a === '--') break
+        if (a === '-C') {
+          dir = path.resolve(dir, String(argv[i + 1] || ''))
+          i++
+          continue
+        }
+        if (a.startsWith('-C') && a.length > 2) { dir = path.resolve(dir, a.slice(2)); continue }
+        if (a === '--git-dir' && argv[i + 1] !== undefined) { explicitPaths.push(path.resolve(dir, String(argv[++i]))); continue }
+        if (a.startsWith('--git-dir=')) { explicitPaths.push(path.resolve(dir, a.slice(10))); continue }
+        if (a === '--work-tree' && argv[i + 1] !== undefined) { explicitPaths.push(path.resolve(dir, String(argv[++i]))); continue }
+        if (a.startsWith('--work-tree=')) { explicitPaths.push(path.resolve(dir, a.slice(12))); continue }
+        if (a === '-c') { i++; continue }
+        if (a.startsWith('-')) continue
+        break
       }
-      if (a.startsWith('-C') && a.length > 2) { dir = path.resolve(dir, a.slice(2)); continue }
-      if (a === '-c') { i++; continue }
-      if (a.startsWith('-')) continue
-      break
     }
+    for (const p of explicitPaths) {
+      if (inProtectedRoots(p) || isGuarded(p)) return true
+    }
+    if (!Array.isArray(argv)) return inProtectedRoots(dir)
     // git clone / init <dir> 指定外部目标目录时，若显式给出了非 - 开头的位置参数目标目录，则按目标目录判断
     const posArgs = []
     for (let i = 0; i < argv.length; i++) {
       const a = String(argv[i] || '')
       if (a === '--') { posArgs.push(...argv.slice(i + 1).map(String)); break }
-      if (a === '-C' || a === '-c') { i++; continue }
+      if (a === '-C' || a === '-c' || a === '--git-dir' || a === '--work-tree') { i++; continue }
       if (a.startsWith('-')) continue
       posArgs.push(a)
     }
-    if (posArgs[0] && ['clone', 'init'].includes(String(posArgs[0]).toLowerCase())) {
+    if (posArgs[0] && ['clone', 'init'].includes(String(posArgs[0]).toLowerCase()) && !explicitPaths.length) {
       const targetArg = posArgs.slice(1).filter(x => !x.startsWith('-')).slice(-1)[0]
       // 若 clone 仅有一个源地址参数，则不改变本地目标目录为远端
       if (targetArg && !(posArgs[0].toLowerCase() === 'clone' && posArgs.filter(x => !x.startsWith('-')).length < 3)) {
@@ -202,27 +215,42 @@ if (root) {
   }
 
   cp.spawnSync = function(file, args, opts) {
-    if (isGitBin(file) && gitArgsBlocked(args) && targetsProtectedRepo(args, opts?.cwd)) throw deny('e2e-suite: 测试禁止执行修改 Git 仓库的命令')
+    if (isGitBin(file) && gitArgsBlocked(args) && targetsProtectedRepo(args, opts?.cwd, opts?.env)) throw deny('e2e-suite: 测试禁止执行修改 Git 仓库的命令')
     return origSpawnSync.apply(this, arguments)
   }
   cp.execFileSync = function(file, args, opts) {
-    if (isGitBin(file) && gitArgsBlocked(args) && targetsProtectedRepo(args, opts?.cwd)) throw deny('e2e-suite: 测试禁止执行修改 Git 仓库的命令')
+    if (isGitBin(file) && gitArgsBlocked(args) && targetsProtectedRepo(args, opts?.cwd, opts?.env)) throw deny('e2e-suite: 测试禁止执行修改 Git 仓库的命令')
     return origExecFileSync.apply(this, arguments)
   }
   cp.execSync = function(cmd, opts) {
     const s = String(cmd || '').trim()
     if (/^git(?:\.exe)?\s+/i.test(s)) {
       const tokens = s.split(/\s+/).slice(1)
-      if (gitArgsBlocked(tokens) && targetsProtectedRepo(tokens, opts?.cwd)) throw deny('e2e-suite: 测试禁止执行修改 Git 仓库的命令')
+      if (gitArgsBlocked(tokens) && targetsProtectedRepo(tokens, opts?.cwd, opts?.env)) throw deny('e2e-suite: 测试禁止执行修改 Git 仓库的命令')
     }
     return origExecSync.apply(this, arguments)
   }
+  cp.exec = function(cmd, opts, cb) {
+    const s = String(cmd || '').trim()
+    const optionsObj = typeof opts === 'object' ? opts : undefined
+    const callback = typeof opts === 'function' ? opts : cb
+    if (/^git(?:\.exe)?\s+/i.test(s)) {
+      const tokens = s.split(/\s+/).slice(1)
+      if (gitArgsBlocked(tokens) && targetsProtectedRepo(tokens, optionsObj?.cwd, optionsObj?.env)) {
+        const err = deny('e2e-suite: 测试禁止执行修改 Git 仓库的命令')
+        if (callback) process.nextTick(() => callback(err))
+        return null
+      }
+    }
+    return origExec.apply(this, arguments)
+  }
   cp.spawn = function(file, args, opts) {
-    if (isGitBin(file) && gitArgsBlocked(args) && targetsProtectedRepo(args, opts?.cwd)) throw deny('e2e-suite: 测试禁止执行修改 Git 仓库的命令')
+    if (isGitBin(file) && gitArgsBlocked(args) && targetsProtectedRepo(args, opts?.cwd, opts?.env)) throw deny('e2e-suite: 测试禁止执行修改 Git 仓库的命令')
     return origSpawn.apply(this, arguments)
   }
   cp.execFile = function(file, args, opts, cb) {
-    if (isGitBin(file) && gitArgsBlocked(args) && targetsProtectedRepo(args, typeof opts === 'object' ? opts?.cwd : undefined)) {
+    const optionsObj = typeof opts === 'object' ? opts : undefined
+    if (isGitBin(file) && gitArgsBlocked(args) && targetsProtectedRepo(args, optionsObj?.cwd, optionsObj?.env)) {
       const err = deny('e2e-suite: 测试禁止执行修改 Git 仓库的命令')
       const callback = typeof opts === 'function' ? opts : cb
       if (callback) process.nextTick(() => callback(err))

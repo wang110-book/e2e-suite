@@ -5,12 +5,13 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
-import { hostSession, settingsFor } from '../lib/project-store.mjs'
-import { findRoot, markEdit, runGate, log, stateFor, shouldBlockFakeGreen } from '../lib/gate-core.mjs'
-import { ensureAutoBaseline } from '../lib/auto-baseline.mjs'
-import { finishManaged } from '../lib/managed.mjs'
 
 const MAX_STDIN_BYTES = 4 * 1024 * 1024
+const HUMAN_DECISION_REASONS = new Set(['frozen-test', 'assertion-review', 'runner-changed', 'expectation-conflict'])
+const HUMAN_DECISION_HINT = '[test-gate] 该拦截涉及受保护测试或基线/入口变更，需用户确认：无需调用专用弹窗工具，请结合上下文（可参考 run_detail 中的 nextAction.askPrompt 模板灵活改写）用大白话说明差异，优先调用宿主原生提问弹窗（ask_question / AskUserQuestion）给出选项让用户点选；无弹窗工具时退回文字选项，不要自行覆盖保护基线。\n'
+const HUMAN_DECISION_REPEAT_HINT = '[test-gate] 仍需用户确认：请通过 ask_question / AskUserQuestion（或简洁文字选项）请用户拍板，勿自行覆盖保护基线。\n'
+const isCleanHumanDecision = r =>
+  Boolean(r && HUMAN_DECISION_REASONS.has(r.reason) && r.testResult !== 'failed' && !(Array.isArray(r.failing) && r.failing.length > 0))
 try {
   let raw = ''
   process.stdin.setEncoding('utf8')
@@ -24,39 +25,53 @@ try {
   let input = {}
   try { input = JSON.parse(raw || '{}') } catch {}
   const event = input.hook_event_name || input.hookEventName || ''
-  const projectRoot = findRoot(input.cwd || process.env.ZCODE_PROJECT_DIR || process.env.CLAUDE_PROJECT_DIR || process.cwd())
-  const st = stateFor(projectRoot)
-  const workspace = process.env.ZCODE_PROJECT_DIR || process.env.CLAUDE_PROJECT_DIR || projectRoot
-  const session = hostSession() || input.session_id || input.sessionId
-
+  if (event !== 'PostToolUse' && event !== 'Stop') process.exit(0)
   if (event === 'PostToolUse') {
+    if (input.error || input.tool_response?.is_error) process.exit(0)
     const fp = input?.tool_input?.file_path || input?.tool_input?.notebook_path || ''
-    if (fp) {
-      try {
-        const { values } = settingsFor(workspace, session)
-        if (values.level === 0) process.exit(0)
-        const r = markEdit(projectRoot, path.resolve(input.cwd || projectRoot, fp))
-        // 写时提醒：测试文件放错位置/命名不符发现规则时立刻反馈（不拦截，STDERR 供 agent 看到）
-        if (values.namespaceWarnings && r?.nsWarning) {
-          process.stderr.write(`[test-gate][namespace] ${r.nsWarning.msg}\n  → ${r.nsWarning.fix}\n`)
-        }
-        if (values.autoBaseline !== false) {
-          try { ensureAutoBaseline(projectRoot, { session }) } catch {}
-        }
-      } catch (e) {
-        // 写时记脏失败不能影响工具调用本身
-        process.stderr.write(`[test-gate] 写时检查失败：${e?.message || e}\n`)
+    if (!fp) process.exit(0)
+    try {
+      const [{ hostSession, settingsFor }, { findRoot, markEdit }, { ensureAutoBaseline }] = await Promise.all([
+        import('../lib/project-store.mjs'),
+        import('../lib/gate-core.mjs'),
+        import('../lib/auto-baseline.mjs'),
+      ])
+      const projectRoot = findRoot(input.cwd || process.env.ZCODE_PROJECT_DIR || process.env.CLAUDE_PROJECT_DIR || process.cwd())
+      const workspace = process.env.ZCODE_PROJECT_DIR || process.env.CLAUDE_PROJECT_DIR || projectRoot
+      const session = hostSession() || input.session_id || input.sessionId
+      const { values } = settingsFor(workspace, session)
+      if (values.level === 0) process.exit(0)
+      const r = markEdit(projectRoot, path.resolve(input.cwd || projectRoot, fp))
+      // 写时提醒：测试文件放错位置/命名不符发现规则时立刻反馈（不拦截，STDERR 供 agent 看到）
+      if (values.namespaceWarnings && r?.nsWarning) {
+        process.stderr.write(`[test-gate][namespace] ${r.nsWarning.msg}\n  → ${r.nsWarning.fix}\n`)
       }
+      if (values.autoBaseline !== false) {
+        try { ensureAutoBaseline(projectRoot, { session }) } catch {}
+      }
+    } catch (e) {
+      // 写时记脏失败不能影响工具调用本身
+      process.stderr.write(`[test-gate] 写时检查失败：${e?.message || e}\n`)
     }
     process.exit(0)
   }
 
   if (event === 'Stop') {
+    const { findRoot, runGate, log, stateFor, shouldBlockFakeGreen } = await import('../lib/gate-core.mjs')
+    const projectRoot = findRoot(input.cwd || process.env.ZCODE_PROJECT_DIR || process.env.CLAUDE_PROJECT_DIR || process.cwd())
+    const st = stateFor(projectRoot)
     if (process.env.TEST_GATE_SKIP === '1') {
       try { fs.unlinkSync(st.markerPath) } catch {}
       log(st, 'SKIP env — 跳过一次')
       process.exit(0)
     }
+    const [{ hostSession, settingsFor }, { ensureAutoBaseline }, { finishManaged }] = await Promise.all([
+      import('../lib/project-store.mjs'),
+      import('../lib/auto-baseline.mjs'),
+      import('../lib/managed.mjs'),
+    ])
+    const workspace = process.env.ZCODE_PROJECT_DIR || process.env.CLAUDE_PROJECT_DIR || projectRoot
+    const session = hostSession() || input.session_id || input.sessionId
     // 门禁自身崩溃绝不能变成会话阻塞（"门禁坏了不卡人"）：未捕获异常按 unevaluated 处理。
     let r
     try {
@@ -81,6 +96,7 @@ try {
       const hardBlock = r.decision === 'block' || fakeGreenBlock
       process.stderr.write(`[test-gate] 重复问题（${r.reason}）· ${hardBlock ? '仍拦截' : r.pending ? '未通过验证' : '仍有已知失败'}，详见运行记录 ${r.runId}\n`)
       if (fakeGreenBlock) process.stderr.write('[test-gate] 严格/L5自主模式禁止未执行测试或缺少有效汇总的假绿放行，请修复测试命令或补齐测试后再试。\n')
+      if (hardBlock && isCleanHumanDecision(r)) process.stderr.write(HUMAN_DECISION_REPEAT_HINT)
       process.exit(hardBlock ? 2 : 0)
     }
     for (const m of r.messages || []) process.stderr.write(`[test-gate] ${m}\n`)
@@ -88,10 +104,15 @@ try {
       process.stderr.write(`[test-gate][namespace] ${w.msg}\n  → ${w.fix}\n`)
     }
     if (r.tail) process.stderr.write(r.tail + '\n')
-    if (r.decision === 'block') { log(st, `打回 reason=${r.reason}`); process.exit(2) }
+    if (r.decision === 'block') {
+      if (isCleanHumanDecision(r)) process.stderr.write(HUMAN_DECISION_HINT)
+      log(st, `打回 reason=${r.reason}`)
+      process.exit(2)
+    }
     if (fakeGreenBlock) {
       log(st, `打回假绿 reason=${r.reason}`)
       process.stderr.write(`[test-gate] 严格/L5自主模式拦截假绿（${r.reason}）：请确认测试命令真实执行了测试用例并产生可解析汇总。\n`)
+      if (isCleanHumanDecision(r)) process.stderr.write(HUMAN_DECISION_HINT)
       process.exit(2)
     }
     // unevaluated：无法评估（超时/工具缺失/输出不可解析）——默认不卡会话，但必须显式告警，

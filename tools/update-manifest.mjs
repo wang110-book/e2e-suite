@@ -10,36 +10,63 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
+import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const PLUGIN = path.join(REPO, 'e2e-suite')
 const OUT = path.join(REPO, 'update-manifest.json')
 const CHECK = process.argv.includes('--check')
+const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true })
+const EXCLUDED_BASENAMES = new Set(['.DS_Store', '.e2e-suite-channel.json', '.e2e-suite-installed-manifest.json'])
 
 function sha256(buf) {
   return crypto.createHash('sha256').update(buf).digest('hex')
 }
 
-const BINARY_EXT = /\.(?:png|jpe?g|gif|ico|dll|exe|zip|gz|woff2?|ttf|eot|pdf|docx|xlsx|pptx)$/i
+const BINARY_EXT = /\.(?:png|jpe?g|gif|ico|dll|exe|zip|gz|woff2?|ttf|eot|pdf|docx|xlsx|pptx|webp|avif|bmp|wasm|node|sqlite|db|mp4|mp3|tar|7z|pyc)$/i
 // 与 .gitattributes (`* text=auto eol=lf`) 对齐：文本文件统一按 LF 计算哈希/大小，
-// 避免 Windows 工作区 CRLF 与 CI 检出 LF 产生清单漂移。
+// 避免 Windows 工作区 CRLF 与 CI 检出 LF 产生清单漂移；二进制文件保持原字节。
 function normalizedContent(buf, rel) {
-  if (BINARY_EXT.test(rel)) return buf
-  return Buffer.from(buf.toString('utf8').replace(/\r\n/g, '\n'), 'utf8')
+  if (BINARY_EXT.test(rel) || buf.includes(0)) return buf
+  try {
+    return Buffer.from(UTF8_DECODER.decode(buf).replace(/\r\n/g, '\n'), 'utf8')
+  } catch {
+    return buf
+  }
 }
 
-function walk(dir, base, acc) {
-  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (e.name === 'node_modules' || e.name === '.git') continue
-    const full = path.join(dir, e.name)
-    if (e.isDirectory()) walk(full, base, acc)
-    else if (e.isFile()) {
-      const rel = path.relative(base, full).replaceAll('\\', '/')
-      const data = normalizedContent(fs.readFileSync(full), rel)
-      acc[rel] = { sha256: sha256(data), size: data.length }
+function collectFiles() {
+  const acc = {}
+  try {
+    const tracked = execFileSync('git', ['ls-files', 'e2e-suite'], { cwd: REPO, encoding: 'utf8', windowsHide: true })
+      .split(/\r?\n/).filter(Boolean)
+    if (tracked.length) {
+      for (const repoRel of tracked) {
+        const base = path.basename(repoRel)
+        if (EXCLUDED_BASENAMES.has(base)) continue
+        const full = path.join(REPO, ...repoRel.split('/'))
+        if (!fs.existsSync(full) || !fs.statSync(full).isFile()) continue
+        const rel = path.relative(PLUGIN, full).replaceAll('\\', '/')
+        const data = normalizedContent(fs.readFileSync(full), rel)
+        acc[rel] = { sha256: sha256(data), size: data.length }
+      }
+      return acc
+    }
+  } catch {}
+  function walk(dir, base) {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (e.name === 'node_modules' || e.name === '.git' || EXCLUDED_BASENAMES.has(e.name)) continue
+      const full = path.join(dir, e.name)
+      if (e.isDirectory()) walk(full, base)
+      else if (e.isFile()) {
+        const rel = path.relative(base, full).replaceAll('\\', '/')
+        const data = normalizedContent(fs.readFileSync(full), rel)
+        acc[rel] = { sha256: sha256(data), size: data.length }
+      }
     }
   }
+  walk(PLUGIN, PLUGIN)
   return acc
 }
 
@@ -61,7 +88,7 @@ function releaseNotes(version) {
 
 function buildManifest() {
   const version = JSON.parse(fs.readFileSync(path.join(PLUGIN, '.zcode-plugin/plugin.json'), 'utf8')).version
-  const files = walk(PLUGIN, PLUGIN, {})
+  const files = collectFiles()
   const sorted = Object.fromEntries(Object.entries(files).sort(([a], [b]) => a.localeCompare(b)))
   return {
     schemaVersion: 1,
@@ -84,6 +111,9 @@ if (CHECK) {
   let ok = true
   if (existing.schemaVersion !== 1) { console.log('✖ 清单 schemaVersion 非 1'); ok = false }
   if (existing.version !== current.version) { console.log(`✖ 清单版本 ${existing.version} ≠ 当前版本 ${current.version}`); ok = false }
+  if (existing.root !== current.root) { console.log(`✖ 清单 root ${existing.root} ≠ ${current.root}`); ok = false }
+  if (existing.tag !== current.tag) { console.log(`✖ 清单 tag ${existing.tag} ≠ ${current.tag}`); ok = false }
+  if ((existing.notes || '') !== (current.notes || '')) { console.log('✖ 清单 notes 与 CHANGELOG.md 不一致，请重新生成'); ok = false }
   const oldFiles = existing.files || {}
   const newKeys = Object.keys(current.files).sort()
   const added = newKeys.filter(k => !oldFiles[k])

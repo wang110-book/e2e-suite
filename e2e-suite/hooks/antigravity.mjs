@@ -2,13 +2,12 @@
 // Native Antigravity hooks run in the plugin directory, not the workspace.
 import fs from 'node:fs'
 import path from 'node:path'
-import { log, markEdit, runGate, stateFor, shouldBlockFakeGreen } from '../lib/gate-core.mjs'
-import { ensureAutoBaseline } from '../lib/auto-baseline.mjs'
-import { finishManaged } from '../lib/managed.mjs'
-import { hostSession, settingsFor } from '../lib/project-store.mjs'
 
 const writes = new Set(['write_file','edit_file','write_to_file','replace_file_content','multi_replace_file_content'])
 const completed = new Set(['NO_TOOL_CALL','TERMINAL_STEP_TYPE'])
+const HUMAN_DECISION_REASONS = new Set(['frozen-test', 'assertion-review', 'runner-changed', 'expectation-conflict'])
+const isCleanHumanDecision = f =>
+  Boolean(f && HUMAN_DECISION_REASONS.has(f.reason) && f.testResult !== 'failed' && !(Array.isArray(f.failing) && f.failing.length > 0))
 const warn = message => process.stderr.write('[test-gate] '+message+'\n')
 
 function localPath(value) {
@@ -25,7 +24,7 @@ function inside(root, target) {
   return !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..'+path.sep)
 }
 
-function onEdit(input, roots, session) {
+async function onEdit(input, roots, session) {
   const call = input.toolCall
   if (!writes.has(call?.name)) return
   const file = call.args?.Path ?? call.args?.TargetFile
@@ -36,6 +35,11 @@ function onEdit(input, roots, session) {
   if (!target || !statSafe(target)?.isFile()) return
   const root = roots.find(dir=>inside(dir,target))
   if (!root) return
+  const [{ settingsFor }, { markEdit }, { ensureAutoBaseline }] = await Promise.all([
+    import('../lib/project-store.mjs'),
+    import('../lib/gate-core.mjs'),
+    import('../lib/auto-baseline.mjs'),
+  ])
   const {values} = settingsFor(root,session)
   if (!values.level) return
   const {nsWarning} = markEdit(root,target)
@@ -45,13 +49,19 @@ function onEdit(input, roots, session) {
   }
 }
 
-function check(root, session) {
+async function check(root, session) {
+  const { log, runGate, stateFor, shouldBlockFakeGreen } = await import('../lib/gate-core.mjs')
   const st = stateFor(root)
   if (process.env.TEST_GATE_SKIP === '1') {
     fs.rmSync(st.markerPath,{force:true})
     log(st,'SKIP env — 跳过一次')
     return
   }
+  const [{ finishManaged }, { settingsFor }, { ensureAutoBaseline }] = await Promise.all([
+    import('../lib/managed.mjs'),
+    import('../lib/project-store.mjs'),
+    import('../lib/auto-baseline.mjs'),
+  ])
   const result = finishManaged(root,root,session) || runGate(root,{workspace:root,session})
   const {values} = settingsFor(root,session)
   if (values.level > 0 && values.autoBaseline !== false) {
@@ -61,7 +71,7 @@ function check(root, session) {
     log(st,'Antigravity 收工检查拦截假绿 '+result.reason)
     return result
   }
-  if (result.decision === 'unevaluated') {
+  if (result.decision === 'unevaluated' && !result.duplicate) {
     warn('本次收工检查未完成（'+result.reason+'），请在测试门禁面板核对。')
   }
   if (result.decision === 'block') {
@@ -70,19 +80,22 @@ function check(root, session) {
   }
 }
 
-function handle(input) {
+async function handle(input) {
   const stop = input.hookEventName === 'Stop'
   const reply = stop ? {decision:'stop'} : {}
   if ((!stop && input.hookEventName !== 'PostToolUse') || input.error) return reply
+  if (!stop && !writes.has(input.toolCall?.name)) return reply
   if (stop && (input.fullyIdle !== true || !completed.has(input.terminationReason) ||
       (input.rootConversationId && input.rootConversationId !== input.conversationId))) return reply
   if (!Array.isArray(input.workspacePaths)) return reply
   const roots = [...new Set(input.workspacePaths.map(localPath).filter(root=>
     root && root !== path.parse(root).root && statSafe(root)?.isDirectory()))].sort((a,b)=>b.length-a.length)
+  if (!roots.length) return reply
+  const { hostSession } = await import('../lib/project-store.mjs')
   const conversation = input.rootConversationId || input.conversationId
   const session = hostSession() || (typeof conversation === 'string' && conversation ? conversation : undefined)
   if (!stop) {
-    onEdit(input,roots,session)
+    await onEdit(input,roots,session)
     return reply
   }
   // Each mounted root keeps its own settings, baseline and history. The gate
@@ -90,7 +103,7 @@ function handle(input) {
   const failures = []
   for (const root of roots) {
     try {
-      const failure = check(root,session)
+      const failure = await check(root,session)
       if (failure) failures.push(failure)
     } catch (e) {
       warn('收工检查异常，本次未验证。'+e.message)
@@ -104,8 +117,20 @@ function handle(input) {
   // The reason is injected into the model as a system message. Do not
   // interpolate untrusted test output, file names, or user-provided text.
   const ids = failures.map(f=>f.runId).filter(id=>/^\d{13}-[a-f0-9-]{36}$/.test(id)).slice(0,5)
-  return {decision:'continue',reason:'e2e-suite 收工检查未通过。请核对失败记录，在原任务范围内处理并复验。无法解决时向用户说明，不能宣称通过。'+
-    (ids.length ? '运行记录 '+ids.join('、') : '')}
+  const humanFailures = failures.filter(isCleanHumanDecision)
+  const codeFailures = failures.filter(f => !isCleanHumanDecision(f))
+  const suffix = ids.length ? '运行记录 '+ids.join('、') : ''
+  let reason
+  if (humanFailures.length && !codeFailures.length) {
+    const reasonTags = [...new Set(humanFailures.map(f => f.reason))]
+    reason = 'e2e-suite 收工检查未通过（'+reasonTags.join('/')+'，需用户确认）。无需调用专用弹窗工具：若上下文已明确或用 run_detail 读取了 nextAction.askPrompt，请用大白话灵活组织问题与选项，优先通过宿主原生提问弹窗（如 ask_question / AskUserQuestion）让用户点选（无弹窗工具时改用简洁文字选项），不要自行覆盖保护基线。'+suffix
+  } else if (humanFailures.length && codeFailures.length) {
+    const reasonTags = [...new Set(humanFailures.map(f => f.reason))]
+    reason = 'e2e-suite 收工检查未通过。请先核对并修复代码或测试失败记录并复验；另涉及需用户确认项（'+reasonTags.join('/')+'），待失败排除后再向用户确认，不要自行覆盖保护基线。'+suffix
+  } else {
+    reason = 'e2e-suite 收工检查未通过。请核对失败记录，在原任务范围内处理并复验。无法解决时向用户说明，不能宣称通过。'+suffix
+  }
+  return {decision:'continue',reason}
 }
 
 const MAX_STDIN_BYTES = 4 * 1024 * 1024
@@ -117,7 +142,7 @@ try {
     raw += chunk
     if (Buffer.byteLength(raw, 'utf8') > MAX_STDIN_BYTES) throw Error('事件输入超出上限')
   }
-  response = handle(JSON.parse(raw))
+  response = await handle(JSON.parse(raw))
 } catch (e) {
   warn('无法处理收工事件，本次未验证。'+e.message)
 }

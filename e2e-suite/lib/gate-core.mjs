@@ -20,7 +20,7 @@
  */
 import { reviewedAssertions, unresolved } from './expectations.mjs'
 import { inspectTests, guardEnvironment } from './test-safety.mjs'
-import { captureQaFacts, afterGate } from './qa-assistant.mjs'
+import { captureQaFacts, afterGate, captureReviewSnapshot, persistRunEvidence } from './qa-assistant.mjs'
 import { observeNode, nodeFailures, nodeFailCount, checkEvidence, passedNames, observedPassedNames, observedFailureNames } from './evidence.mjs'
 import { observeMethods } from './method-evidence.mjs'
 import { nodeTargets } from './feedback.mjs'
@@ -31,8 +31,23 @@ import {redactDiagnostic} from './diagnostics.mjs'
 import { inheritedCoverage } from './continuity.mjs'
 import { activeSelectionRules } from './l5-assets.mjs'
 import { testNames } from './task-assets.mjs'
+import { getGitStatusSync, invalidateGitStatusCache, readGitHeadFast } from './git-status-cache.mjs'
+import {
+  FULL_PASSED_DELIVERY_ESCALATIONS,
+  slowSuiteThresholdMs,
+  typicalFullDurationMs,
+  workspaceFileHashes,
+  workspaceEnvKey,
+  workspaceContentKey,
+  matchesFullVerifiedSnapshot,
+  computeIncrementalDelta,
+  isSafeNodeSubsetEntry,
+  isNewTestsOnly,
+  collectSmartNodeTargets,
+} from './smart-schedule.mjs'
 import { appendRun, hostSession, projectIdentity, projectDir, settingsFor, protectionFor, publishProtection, capabilities as available,
-  recordRecoveries, resetProtection, listRuns, runDetail, atomicWriteFile, atomicWriteJson } from './project-store.mjs'
+  recordRecoveries, resetProtection, listRuns, runDetail, listProtectionHistory, atomicWriteFile, atomicWriteJson,
+  writeRunningProgress, clearRunningProgress } from './project-store.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
@@ -72,6 +87,7 @@ export function stateFor(projectRoot) {
   return {
     key, stateDir,
     markerPath: path.join(stateDir, 'dirty'),
+    obligationPath: path.join(stateDir, 'pending-edit.json'),
     markerHeadPath: path.join(stateDir, 'dirty.head'),
     baselinePath: path.join(stateDir, 'baseline.json'),
     everGreenPath: path.join(stateDir, 'ever-green'),
@@ -244,8 +260,13 @@ export function markEdit(projectRoot, filePath) {
       if (lines.length < 5000) fs.appendFileSync(st.markerPath, rel + '\n', { mode: 0o600 })
     }
     marked = true
+    invalidateGitStatusCache(projectRoot)
     const head = headRevision(projectRoot)
     if (head) {
+      // The working tree can be clean after a commit without ever having been tested.
+      let since = head
+      try { since = JSON.parse(fs.readFileSync(st.obligationPath, 'utf8')).since || head } catch {}
+      atomicWriteJson(st.obligationPath, { since, edit: crypto.randomUUID() })
       try { fs.writeFileSync(st.markerHeadPath, head + '\n', { mode: 0o600 }) } catch {}
     }
   }
@@ -406,7 +427,7 @@ export function detect(projectRoot, { allowEmpty = false } = {}) {
       else if (has('jest.config.js') || has('jest.config.ts') || has('jest.config.cjs') || pkg.jest) runner = 'jest'
       else if (has('vitest.config.js') || has('vitest.config.ts') || has('vitest.config.mjs')) runner = 'vitest'
       else if (has('.mocharc.json') || has('.mocharc.js') || has('.mocharc.yml')) runner = 'mocha'
-      const parser = { 'node-test': nodeFailures, jest: parseJest, vitest: parseVitest, mocha: parseMocha, generic: parseGeneric }[runner]
+      const parser = { 'node-test': nodeFailures, jest: parseJest, vitest: parseVitest, mocha: parseMocha, pytest: parsePytest, generic: parseGeneric }[runner]
       // 仅宿主显式启用。存在生命周期脚本或自定义入口时始终使用包管理器。
       const native = process.env.E2E_SUITE_NODE_ENTRY === 'native' && pm === 'npm' &&
         script.trim() === 'node --test' && !pkg.scripts.pretest && !pkg.scripts.posttest &&
@@ -418,7 +439,7 @@ export function detect(projectRoot, { allowEmpty = false } = {}) {
           { cmd: pm, args: pm === 'npm' ? ['test', '--silent'] : ['run', 'test'] },
         ...(runner === 'node-test' ? { select: selectNode(projectRoot) } : {}),
         parse: (o) => parser(stripAnsi(o)),
-        failCount: runner === 'node-test' ? nodeFailCount : runner === 'vitest' ? vitestFailCount : runner === 'jest' ? jestFailCount : testCount,
+        failCount: runner === 'node-test' ? nodeFailCount : runner === 'vitest' ? vitestFailCount : runner === 'jest' ? jestFailCount : runner === 'pytest' ? pytestFailCount : testCount,
       }
     }
   }
@@ -535,13 +556,10 @@ function countNodeTestFiles(projectRoot, stopAt) {
   return count
 }
 function selectNode(projectRoot) {
-  return (_root, dirtyFiles) => {
+  return (_root, dirtyFiles, gitSnap = null) => {
     if (!dirtyFiles || !dirtyFiles.length) return null
-    try {
-      const { scripts } = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf8'))
-      if (scripts?.test?.trim() !== 'node --test' || scripts.pretest || scripts.posttest) return null
-    } catch { return null }
-    const mapped = nodeTargets(projectRoot, dirtyFiles)
+    if (!isSafeNodeSubsetEntry(projectRoot)) return null
+    const mapped = nodeTargets(projectRoot, dirtyFiles, gitSnap)
     if (mapped?.length) {
       return {
         cmd: process.execPath,
@@ -550,6 +568,8 @@ function selectNode(projectRoot) {
         note: `${mapped.length} 个映射目标`,
       }
     }
+    const transitive = collectSmartNodeTargets(projectRoot, dirtyFiles, { mode: 'transitive', maxRatio: 0.6, gitSnap })
+    if (transitive?.targets?.length) return transitive
     if (dirtyFiles.every(f => {
       const base = f.split('/').pop() || ''
       return NS_TEST_JS.test(base) && isSafeTargetRel(projectRoot, f)
@@ -606,10 +626,7 @@ function applyL5SelectionRules(projectRoot, dirtyFiles, plan, selected) {
     return { args: ['-m', 'pytest', '-vv', '--no-header', '-rf', '--', ...allTargets], targets: allTargets, note: `${allTargets.length} 个目标（含 L5 规则）` }
   }
   if (plan.runner === 'node-test') {
-    try {
-      const { scripts } = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf8'))
-      if (scripts?.test?.trim() !== 'node --test' || scripts.pretest || scripts.posttest) return null
-    } catch { return null }
+    if (!isSafeNodeSubsetEntry(projectRoot)) return null
     const baseTargets = selected?.targets || null
     if (!baseTargets?.length) return null
     const allTargets = [...new Set([...(baseTargets || []), ...dirtyFiles.filter(f => NS_TEST_JS.test(f.split('/').pop() || '') && isSafeTargetRel(projectRoot, f)), ...extraTargets])].sort()
@@ -696,82 +713,37 @@ function spawnFailure(r) {
 }
 
 // -z 保留中文、空格等路径，限制到当前项目。与写时标记合并，覆盖外部新增文件。
-function gitChanges(projectRoot, context) {
+function gitChanges(projectRoot, context, gitSnap = null) {
   if (process.env.TEST_GATE_GIT_CHECK === '0') return []
-  const r = spawnSync('git', ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames', '--', '.'],
-    { cwd: projectRoot, encoding: 'utf8', timeout: 10_000, windowsHide: true, maxBuffer: 8 * 1024 * 1024 })
-  if (r.error || (r.status !== 0 && r.status !== 128)) {
-    if (r.error?.code !== 'ENOENT' && fs.existsSync(path.join(projectRoot, '.git'))) context.gitError = true
+  const snap = gitSnap || getGitStatusSync(projectRoot, { needPrefix: true })
+  if (snap.error || (snap.status !== 0 && snap.status !== 128)) {
+    if (snap.error?.code !== 'ENOENT' && fs.existsSync(path.join(projectRoot, '.git'))) context.gitError = true
     return []
   }
-  if (r.status !== 0) return []
-  const rows = r.stdout.split('\0').filter(Boolean)
-  if (!rows.length) return []
-  // 有修改时一次解析模块前缀和提交。只识别最后一行的完整对象名，保留目录名里的空白。
-  const options = { cwd: projectRoot, encoding: 'utf8', timeout: 10_000, windowsHide: true }
-  const meta = spawnSync('git', ['rev-parse', '--show-prefix', '--verify', 'HEAD'], options)
-  const match = meta.status === 0 && /\r?\n([a-f0-9]{40}|[a-f0-9]{64})\r?\n$/.exec(meta.stdout)
-  let prefix
-  if (match) {
-    prefix = meta.stdout.slice(0, match.index)
-    context.commit = match[1]
-  } else {
-    const pRes = spawnSync('git', ['rev-parse', '--show-prefix'], options)
-    if (pRes.error || pRes.status !== 0) {
-      context.gitError = true
-      return []
-    }
-    prefix = pRes.stdout?.replace(/\r?\n$/, '') || ''
-  }
-  return rows.map(row => row.slice(3)).filter(f => f.startsWith(prefix)).map(f => f.slice(prefix.length)).filter(isCodePath)
+  if (snap.status !== 0) return []
+  if (!snap.entries.length) return []
+  if (snap.head) context.commit = snap.head
+  return snap.entries.filter(e => e.exactPrefixMatch).map(e => e.relPath).filter(isCodePath)
 }
 
 export function headRevision(root) {
   if (process.env.TEST_GATE_GIT_CHECK === '0') return null
+  const fast = readGitHeadFast(root)
+  if (fast !== undefined) return fast
   const git = spawnSync('git', ['rev-parse', '--verify', 'HEAD'], {
     cwd: root, encoding: 'utf8', timeout: 2000, windowsHide: true,
   })
   return git.status === 0 ? git.stdout.trim() : null
 }
 
-function pruneStaleMarker(root, st) {
+function pruneStaleMarker(root, st, gitSnap = null) {
   if (!fs.existsSync(st.markerPath) || process.env.TEST_GATE_GIT_CHECK === '0') return
-  const head = headRevision(root)
-  if (!head) return
-  // Fast path: worktree is completely clean (e.g. user ran git checkout / git restore), so any marker is stale.
-  try {
-    const cleanChk = spawnSync('git', ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--', '.'], {
-      cwd: root, encoding: 'utf8', windowsHide: true, timeout: 5000,
-    })
-    if (cleanChk.status === 0 && cleanChk.stdout === '') {
-      try { fs.unlinkSync(st.markerPath) } catch {}
-      try { fs.unlinkSync(st.markerHeadPath) } catch {}
-      log(st, '工作区已恢复干净，清理脏标记')
-      return
-    }
-  } catch {}
-  let stale = false
-  try {
-    if (fs.existsSync(st.markerHeadPath)) {
-      const saved = fs.readFileSync(st.markerHeadPath, 'utf8').trim()
-      stale = Boolean(saved && saved !== head)
-    } else {
-      const logRes = spawnSync('git', ['log', '-1', '--format=%ct'], {
-        cwd: root, encoding: 'utf8', windowsHide: true, timeout: 2000,
-      })
-      const tsMs = logRes.status === 0 ? Number(logRes.stdout.trim()) * 1000 : NaN
-      const mtime = fs.statSync(st.markerPath).mtimeMs
-      stale = Number.isFinite(tsMs) && tsMs > mtime + 1000
-    }
-  } catch { stale = false }
-  if (!stale) return
-  const g = spawnSync('git', ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--', '.'], {
-    cwd: root, encoding: 'utf8', windowsHide: true, timeout: 5000,
-  })
-  if (g.status === 0 && g.stdout === '') {
+  const snap = gitSnap || getGitStatusSync(root)
+  if (!snap.isRepo || !snap.head) return
+  if (snap.ok && snap.clean) {
     try { fs.unlinkSync(st.markerPath) } catch {}
     try { fs.unlinkSync(st.markerHeadPath) } catch {}
-    log(st, '已清理提交后的过期脏标记')
+    log(st, '工作区已恢复干净，清理脏标记')
   }
 }
 
@@ -780,25 +752,17 @@ function isNonTriggerDoc(file) {
 }
 
 function dirtyPaths(root, st, context) {
-  pruneStaleMarker(root, st)
+  const snap = context.gitSnap ?? (context.gitSnap = getGitStatusSync(root, { fresh: true, needPrefix: true }))
+  pruneStaleMarker(root, st, snap)
   let marked = []
   try { marked = fs.readFileSync(st.markerPath, 'utf8').split('\n').filter(Boolean) } catch {}
-  const merged = [...new Set([...marked, ...gitChanges(root, context)])]
+  const merged = [...new Set([...marked, ...gitChanges(root, context, snap)])]
   // Also catch non-CODE_EXT config edits (tsconfig.json, root *.yaml, .env etc.) that are not pure docs.
-  if (process.env.TEST_GATE_GIT_CHECK !== '0' && fs.existsSync(path.join(root, '.git'))) {
-    try {
-      const r = spawnSync('git', ['status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all', '--', '.'],
-        { cwd: root, encoding: 'utf8', timeout: 5000, windowsHide: true })
-      if (r.status === 0 && r.stdout) {
-        const prefRes = spawnSync('git', ['rev-parse', '--show-prefix'], { cwd: root, encoding: 'utf8', timeout: 3000, windowsHide: true })
-        const prefix = prefRes.status === 0 ? (prefRes.stdout || '').replace(/\r?\n$/, '') : ''
-        for (const row of r.stdout.split('\0').filter(Boolean)) {
-          const f = row.slice(3)
-          const rel = (prefix && f.toLowerCase().startsWith(prefix.toLowerCase())) ? f.slice(prefix.length) : f
-          if (rel && !isNonTriggerDoc(rel)) merged.push(rel)
-        }
-      }
-    } catch {}
+  if (process.env.TEST_GATE_GIT_CHECK !== '0' && fs.existsSync(path.join(root, '.git')) && snap.ok && snap.entries.length) {
+    for (const entry of snap.entries) {
+      const rel = entry.exactPrefixMatch ? entry.relPath : entry.repoPath
+      if (rel && !isNonTriggerDoc(rel)) merged.push(rel)
+    }
   }
   return [...new Set(merged)]
 }
@@ -816,13 +780,10 @@ function expectedTests(root, files, runner) {
 
 // 只承认有 HEAD、工作树与暂存区均干净的显式准备。获取失败不能解释成干净。
 function cleanRevision(root, st) {
-  pruneStaleMarker(root, st)
+  const snap = getGitStatusSync(root, { fresh: true })
+  pruneStaleMarker(root, st, snap)
   if (fs.existsSync(st.markerPath)) return null
-  const head = headRevision(root)
-  if (!head) return null
-  const g = spawnSync('git', ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--', '.'],
-    { cwd: root, encoding: 'utf8', windowsHide: true, timeout: 5000 })
-  return g.status === 0 && g.stdout === '' ? head : null
+  return snap.ok && snap.isRepo && snap.clean && snap.head ? snap.head : null
 }
 
 export function hasAncestor(root, before, current) {
@@ -889,7 +850,7 @@ export function runGate(projectRoot, options = {}) {
   const started = Date.now()
   const attempts = []
   const deadline = started + (policy.budgetMs == null ? (options.ci ? Infinity : 86400000) : policy.budgetMs)
-  const context = { ...options, workspace, explicitDelivery: options.delivery === true, commit: undefined, delivery, strict, policy, attempts, deadline, layers: config.layers }
+  const context = { ...options, workspace, explicitDelivery: options.delivery === true, commit: undefined, delivery, strict, policy, attempts, deadline, startedAt: started, layers: config.layers }
   if (options.prepare) {
     context.full = context.force = true
     if (options.ci || typeof (options.requirement ?? '') !== 'string' || (options.requirement || '').length > 500) {
@@ -909,7 +870,7 @@ export function runGate(projectRoot, options = {}) {
     const { id, commit, at, requirement, total, failing } = protectedBy
     result.protection = { id, commit, at, requirement, total, failing }
   }
-  if (!['skip-dirty-check', 'clean-turn'].includes(result.reason)) {
+  if (!['skip-dirty-check', 'clean-turn', 'verified-unchanged'].includes(result.reason)) {
     const { decision, reason, runner, scope, testResult, evidence, failing, fresh } = result
     const module = path.relative(workspace, projectRoot) || '.'
     try {
@@ -924,27 +885,125 @@ export function runGate(projectRoot, options = {}) {
         failing, fresh, policy, attempts, changedFiles: context.changedFiles, commit: context.commit,
         module, timeoutKey: context.timeoutKey, protection: result.protection, schedule: result.schedule, pending: result.pending,
         issue: result.issue, repeatOf: result.repeatOf, missingCases: result.missingCases, changedAssertions:result.changedAssertions, assetChanges:result.assetChanges, parentRunId: options.parentRunId,
-        referenceOnly: Boolean(context.runnerChangedBypass), messages: context.runnerChangedBypass ? [context.runnerChangedMessage, ...(result.messages || [])] : result.messages, reviewFiles:result.reviewFiles, nextAction:result.nextAction, hazards:result.hazards, nsWarnings:result.nsWarnings, taskId: options.taskId, passed: result.passed, methodEvidence: result.methodEvidence,
+        referenceOnly: Boolean(context.runnerChangedBypass), messages: context.runnerChangedBypass ? [context.runnerChangedMessage, ...(result.messages || [])] : result.messages, protectedFile: result.protectedFile, reviewFiles:result.reviewFiles, nextAction:result.nextAction, hazards:result.hazards, nsWarnings:result.nsWarnings, taskId: options.taskId, passed: result.passed, methodEvidence: result.methodEvidence,
         durationMs: Date.now() - started, trigger: options.taskId ? 'task' : options.parentRunId ? 'background' : options.prepare ? 'prepare'
           : options.ci ? 'ci' : options.force ? 'manual' : 'stop' }
+      const canPersistVerified = testResult === 'passed' && !context.gitError && !context.runnerChangedBypass &&
+        !context.feedbackOnly && context.verifiedKey &&
+        (decision === 'pass' || (decision === 'unevaluated' && scope === 'full' && FULL_PASSED_DELIVERY_ESCALATIONS.has(reason)))
+      if (canPersistVerified) {
+        runData.verifiedKey = context.verifiedKey
+        if (scope === 'full' && context.verifiedEnvKey) runData.verifiedEnvKey = context.verifiedEnvKey
+        if (scope === 'full' && context.verifiedFiles) runData.verifiedFiles = context.verifiedFiles
+        if (result.verifiedTargets?.length) runData.verifiedTargets = result.verifiedTargets
+      }
+      if (context.reviewSnapshot) runData.reviewSnapshot = context.reviewSnapshot
       if (result.tail) runData.tail = redactDiagnostic(result.tail).slice(-3000)
       if (!options.ci && !options.prepare && !options.feedbackOnly && !options.plan && attempts.length) {
         try { Object.assign(runData,captureQaFacts(projectRoot,context.changedFiles || [])) }
         catch { runData.qaUnavailable = true }
       }
       const run = measure('recordMs', () => appendRun(workspace, session, runData))
+      if (!options.ci && !options.prepare && !options.feedbackOnly && !options.plan) {
+        try { persistRunEvidence(workspace, projectRoot, run) } catch {}
+      }
       result.runId = run.id
       if (context.runnerChangedBypass) { result.referenceOnly = true; result.messages = [context.runnerChangedMessage, ...(result.messages || [])] }
       result.changedFiles = run.changedFiles
       result.trigger = run.trigger
       try { afterGate(workspace,run) }
       catch { result.messages = [...(result.messages || []),'辅助分析不可用，门禁判定已保存。'] }
-      if (context.clearMarker) context.clearMarker()
+      if (context.clearMarker) {
+        context.clearMarker()
+        invalidateGitStatusCache(projectRoot)
+      }
+      const fullPassed = scope === 'full' && testResult === 'passed' &&
+        (decision === 'pass' || (decision === 'unevaluated' && FULL_PASSED_DELIVERY_ESCALATIONS.has(reason)))
+      if (fullPassed && !context.feedbackOnly && !context.gitError &&
+          !context.runnerChangedBypass && !options.plan) context.finishEdit?.()
     } catch (error) {
       result.messages = [...(result.messages || []), '运行历史保存失败：' + error.message]
     }
   }
   return result
+}
+
+function buildHumanDecisionPrompt(reason, ctx = {}) {
+  const hasFailures = (ctx.failingCount || 0) > 0 || ctx.testResult === 'failed'
+  const guidance = '参考模板，请结合当前代码改动背景用大白话灵活调整问题与选项，优先填入宿主原生提问弹窗（ask_question / AskUserQuestion）；无弹窗工具时退回简明文字选项。'
+  if (reason === 'frozen-test') {
+    if (hasFailures) {
+      return {
+        flexible: true,
+        reason,
+        needsFixFirst: true,
+        suggestedQuestion: ctx.file ? `受保护测试 ${ctx.file} 有改动且当前仍有失败用例，请先修复或恢复原测试：` : '受保护测试文件有改动且当前存在失败用例，请先修复或恢复原测试：',
+        suggestedOptions: ['先恢复原受保护测试并修复失败用例', '暂不改动，先查看失败详情与具体 diff'],
+        guidance: '当前仍有失败用例，请优先修复代码或恢复原受保护测试，切勿在红盘状态下建议覆盖保护基线。',
+      }
+    }
+    return {
+      flexible: true,
+      reason,
+      suggestedQuestion: ctx.file ? `受保护测试 ${ctx.file} 有改动，你希望如何处理？` : '受保护测试文件有改动，你希望如何处理？',
+      suggestedOptions: ['认可本次测试改动：提交后重建保护基线', '恢复原受保护测试文件，将新增用例拆到独立文件', '先暂不处理，让我核对具体 diff'],
+      guidance,
+    }
+  }
+  if (reason === 'assertion-review') {
+    if (hasFailures) {
+      return {
+        flexible: true,
+        reason,
+        needsFixFirst: true,
+        suggestedQuestion: `既有测试断言发生变化${ctx.files?.length ? '（' + ctx.files.slice(0, 3).join('、') + '）' : ''}且当前存在失败用例，请先修复或恢复原断言：`,
+        suggestedOptions: ['恢复原有测试断言并修复代码回归', '暂不改动，先核对失败日志与断言 diff'],
+        guidance: '当前仍有失败用例，请优先修复回归或恢复原断言，切勿在红盘状态下建议更新基线。',
+      }
+    }
+    return {
+      flexible: true,
+      reason,
+      suggestedQuestion: `既有测试断言发生变化${ctx.files?.length ? '（' + ctx.files.slice(0, 3).join('、') + '）' : ''}，是否符合预期？`,
+      suggestedOptions: ['符合新需求预期：保留改动并在确认后更新基线', '非预期变更：恢复原有测试断言', '先让我核对具体断言 diff'],
+      guidance,
+    }
+  }
+  if (reason === 'expectation-conflict') {
+    return {
+      flexible: true,
+      reason,
+      suggestedQuestion: '当前测试结果与历史已登记的业务样例预期存在冲突，如何处理？',
+      suggestedOptions: ['业务需求已更新：确认采用新预期并更新保护基线', '预期冲突属回归：修复代码以符合原业务样例', '先让我核对冲突样例详情'],
+      guidance,
+    }
+  }
+  if (reason === 'coverage-reduced') {
+    if (hasFailures) {
+      return {
+        flexible: true,
+        reason,
+        needsFixFirst: true,
+        suggestedQuestion: `受保护用例出现缺失或跳过${ctx.missingCases?.length ? '（共 ' + ctx.missingCases.length + ' 项）' : ''}，且当前仍有失败用例，请先处理失败与缺失：`,
+        suggestedOptions: ['先恢复缺失用例并修复失败回归', '暂不改动，先核对失败详情与缺失清单'],
+        guidance: '当前仍有失败用例，请优先修复回归或恢复被删/跳过用例，切勿在红盘状态下建议重建基线。',
+      }
+    }
+    return {
+      flexible: true,
+      reason,
+      suggestedQuestion: `受保护用例数量减少或未发现${ctx.missingCases?.length ? '（' + ctx.missingCases.slice(0, 3).join('、') + '）' : ''}，是否属于合法改名/重构？`,
+      suggestedOptions: ['合法改名或重构：确认后重置并重建保护基线', '误删或误跳过：恢复缺失的受保护用例', '先让我核对具体 diff 与缺失清单'],
+      guidance,
+    }
+  }
+  return {
+    flexible: true,
+    reason,
+    suggestedQuestion: `项目测试入口已从 ${ctx.from || '原入口'} 变为 ${ctx.to || '新入口'}，如何处理保护基线？`,
+    suggestedOptions: ['合法切换：按当前测试入口重建保护基线', '误改动：恢复原测试入口配置'],
+    guidance,
+  }
 }
 
 function evaluateGate(projectRoot, context) {
@@ -967,6 +1026,7 @@ function evaluateGate(projectRoot, context) {
   let nsWarnings = [], selection = null, evidence = null
   const R = (decision, reason, extra = {}) => {
     const testResult = ['no-test-stack', 'skip-dirty-check', 'clean-turn', 'build-failed-first', 'build-failed'].includes(reason) ? 'not-run'
+      : reason === 'verified-unchanged' ? 'passed'
       : reason === 'baseline-unknown' ? 'failed' : decision === 'unevaluated' ? 'unknown'
       : reason === 'green' || reason === 'subset-green' ? 'passed'
       : reason === 'flaky-rerun-clear' ? 'flaky' : 'failed'
@@ -1000,7 +1060,29 @@ function evaluateGate(projectRoot, context) {
   }
 
   if (skipDirtyCheck && !strict && !context.prepare) return R('pass', 'skip-dirty-check')
+  let obligation
+  try { obligation = fs.readFileSync(st.obligationPath, 'utf8') } catch {}
   const dirtyFiles = dirtyPaths(projectRoot, st, context)
+  if (obligation && !ci && !context.prepare && !context.taskId) {
+    const { since } = JSON.parse(obligation)
+    const head = context.commit || headRevision(projectRoot)
+    if (head && head !== since) {
+      const delta = spawnSync('git', ['diff', '--name-only', '--relative', '-z', since, head, '--', '.'],
+        {cwd:projectRoot, encoding:'utf8', windowsHide:true, timeout:5000})
+      if (delta.status !== 0) context.gitError = true
+      else {
+        const committed = delta.stdout.split('\0').filter(f => f && !isNonTriggerDoc(f))
+        if (committed.length) {
+          for (const file of committed) if (!dirtyFiles.includes(file)) dirtyFiles.push(file)
+          context.committedEdit = true
+        }
+      }
+    }
+    context.finishEdit = () => {
+      try { if (fs.readFileSync(st.obligationPath, 'utf8') === obligation) fs.unlinkSync(st.obligationPath) } catch {}
+    }
+    if (!dirtyFiles.length && !context.gitError) context.finishEdit()
+  }
   context.changedFiles = dirtyFiles
   if (context.gitError && !dirtyFiles.length && !force && !ci) {
     return R('unevaluated', 'git-status-failed', { messages: ['无法读取 Git 改动状态，本次未验证。'] })
@@ -1010,12 +1092,12 @@ function evaluateGate(projectRoot, context) {
   const plan = injectedPlan || detect(projectRoot, { allowEmpty: !!context.bootstrap })
   const risk = riskReason(dirtyFiles)
   context.schedule = { risk: risk ? 'high' : 'normal', reason: context.prepare ? 'prepare' : strict ? 'strict'
-    : full || policy.values.testScope === 'full' ? 'full-requested' : risk || 'unmapped' }
+    : full || context.committedEdit || policy.values.testScope === 'full' ? 'full-requested' : risk || 'unmapped' }
   try { context.protection = protectionFor(projectRoot) }
   catch (error) { return R('unevaluated', 'invalid-protection', { messages: [error.message] }) }
   const protection = context.protection
   if (context.delivery) {
-    const check = inspectDelivery(projectRoot, protection, context.commit, risk)
+    const check = inspectDelivery(projectRoot, protection, context.commit, risk, context.gitSnap)
     if (!force && !dirtyFiles.length && ['no-current-delta','docs-only'].includes(check.issue)) return R('pass','clean-turn')
     context.check = check
     if (!context.explicitDelivery && check.issue === 'baseline-required') {
@@ -1048,7 +1130,11 @@ function evaluateGate(projectRoot, context) {
     { messages: ['无法确认保护基线属于当前提交的历史，请核对分支和 Git 历史。'] })
   if (protection && plan?.runner !== protection.runner) {
     const rcMsg = `测试入口与保护基线不一致（基线 ${protection.runner}，当前 ${plan?.runner || '未识别'}），本次结果仅作参考，不更新保护基线。`
-    const rcNext = { action: 'rebuild-baseline', hint: '若确认当前测试入口是合法变更，可点击「重建保护基线并运行」按当前入口重新记录基线；否则恢复 package.json 的原测试入口。' }
+    const rcNext = {
+      action: 'rebuild-baseline',
+      hint: '若确认当前测试入口是合法变更，可点击「重建保护基线并运行」按当前入口重新记录基线；否则恢复 package.json 的原测试入口。',
+      askPrompt: buildHumanDecisionPrompt('runner-changed', { from: protection.runner, to: plan?.runner || '未识别' }),
+    }
     if (!force && !ci && !context.taskId && !context.delivery) {
       return R('unevaluated', 'runner-changed', {
         runner: plan?.runner, testResult: 'not-run', pending: false, messages: [rcMsg, rcNext.hint], nextAction: rcNext,
@@ -1071,6 +1157,9 @@ function evaluateGate(projectRoot, context) {
     if (hazards.length) return R('block','unsafe-test-asset',{runner:plan.runner,testResult:'not-run',
       messages:['发现依赖 Git 内部文件或临时取证的测试，未执行。请移出测试入口，用 gate-cli diagnose 在隔离副本诊断。'],
       nextAction:{action:'isolate-diagnostic',files:hazards.map(h=>h.file)},hazards})
+  }
+  if (!ci && !context.prepare && !injectedPlan && !context.feedbackOnly) {
+    context.reviewSnapshot = captureReviewSnapshot(context.workspace, projectRoot, dirtyFiles)
   }
   for (const b of plan.build || []) {
     const r = executeStep(b)
@@ -1119,11 +1208,13 @@ function evaluateGate(projectRoot, context) {
 
   // TIA：pytest/go/node-test 能把脏文件映射到测试目标；叠加已验证的 L5 选测规则；映射不全 → 安全侧全量（只多跑不漏跑）
   let testStep = plan.test
+  const moduleRel = path.relative(context.workspace || projectRoot, projectRoot) || '.'
+  const isAutoStop = !force && !ci && !context.prepare && !context.taskId && !context.explicitDelivery && !context.committedEdit && !injectedPlan && !context.feedbackOnly
   const lastRunForSelect = plan.runner === 'node-test' ? listRuns(context.workspace || projectRoot, { limit: 1 }).items[0] : null
   const allowBaseSelect = plan.runner !== 'node-test' ||
     Boolean(protection || fs.existsSync(st.everGreenPath) || lastRunForSelect?.reason === 'test-timeout')
   const baseSelected = !context.feedbackOnly && context.schedule.reason === 'unmapped' && allowBaseSelect && plan.select
-    ? plan.select(projectRoot, dirtyFiles) : null
+    ? plan.select(projectRoot, dirtyFiles, context.gitSnap) : null
   const selected = !context.feedbackOnly && context.schedule.reason === 'unmapped'
     ? applyL5SelectionRules(projectRoot, dirtyFiles, plan, baseSelected) : baseSelected
   if (selected && selected.args) {
@@ -1133,11 +1224,199 @@ function evaluateGate(projectRoot, context) {
     log(st, `TIA 选择跑测：${selected.note}`)
   }
 
+  // 预计算精确内容哈希与防重复指纹（零冗余读盘），并支持复核全量已绿快照
+  const fileHashes = (!ci && !context.prepare && !context.feedbackOnly && !injectedPlan)
+    ? workspaceFileHashes(projectRoot, dirtyFiles)
+    : null
+  context.verifiedFiles = fileHashes
+  context.verifiedEnvKey = (!ci && !context.prepare && !context.feedbackOnly && !injectedPlan)
+    ? workspaceEnvKey(plan, policy, protection, context.commit)
+    : null
+  context.verifiedKey = (!ci && !context.prepare && !context.feedbackOnly && !injectedPlan)
+    ? workspaceContentKey(projectRoot, dirtyFiles, plan, policy, protection, context.commit, fileHashes)
+    : null
+
+  const canReuseVerified = Boolean(context.verifiedKey && !force && !ci && !context.prepare && !context.taskId &&
+    !context.explicitDelivery && !context.feedbackOnly && !injectedPlan &&
+    !fs.existsSync(st.markerPath))
+
+  const isReusablePrevSummary = s => Boolean(s && s.testResult === 'passed' &&
+    (s.decision === 'pass' || (s.decision === 'unevaluated' && s.scope === 'full' && FULL_PASSED_DELIVERY_ESCALATIONS.has(s.reason))))
+
+  const makeReuseResult = prev => {
+    if (prev.decision === 'pass') {
+      return R('pass', 'verified-unchanged', {
+        runner: plan.runner,
+        reuseRunId: prev.id,
+        messages: ['工作区内容与上次通过的验证完全一致（无新增改动），已跳过重复跑测。'],
+      })
+    }
+    return R('unevaluated', 'verified-unchanged', {
+      duplicate: true,
+      testResult: 'passed',
+      runner: plan.runner,
+      reuseRunId: prev.id,
+      priorReason: prev.reason,
+      messages: [`工作区内容与上次全量通过的检查完全一致（${prev.reason}，无新增改动），已跳过重复全量跑测。`],
+    })
+  }
+
+  // 快路径：若最近一条是全量已绿（含 adaptive 非阻塞 unevaluated）且整仓指纹一致，零成本跳过依赖图构建
+  if (canReuseVerified) {
+    const prevSummary = listRuns(context.workspace || projectRoot, { limit: 1 }).items[0]
+    if (isReusablePrevSummary(prevSummary) && prevSummary.scope === 'full') {
+      let prev = null
+      try { prev = runDetail(context.workspace || projectRoot, prevSummary.id) } catch {}
+      if (prev?.module === moduleRel && (
+        prev?.verifiedKey === context.verifiedKey ||
+        matchesFullVerifiedSnapshot(projectRoot, dirtyFiles, fileHashes, context.verifiedEnvKey, prev)
+      )) {
+        return makeReuseResult(prev)
+      }
+    }
+  }
+
+  // 若存在同 commit / 同基线 / 同模块的全量已绿快照，计算本次增量变动 deltaFiles，避免旧已验核心文件拖累新小改动
+  let prevFullRun = null
+  let deltaFiles = null
+  if (!ci && !context.prepare && !context.feedbackOnly && !injectedPlan && fileHashes) {
+    try {
+      const recent = listRuns(context.workspace || projectRoot, { limit: 10 }).items || []
+      const candidate = recent.find(r =>
+        (r.module || '.') === moduleRel &&
+        r.scope === 'full' &&
+        r.testResult === 'passed' &&
+        (r.decision === 'pass' || (r.decision === 'unevaluated' && FULL_PASSED_DELIVERY_ESCALATIONS.has(r.reason))))
+      if (candidate?.id) {
+        prevFullRun = runDetail(context.workspace || projectRoot, candidate.id)
+        deltaFiles = computeIncrementalDelta(dirtyFiles, fileHashes, prevFullRun, {
+          commit: context.commit, moduleRel, runner: plan.runner, protection,
+        })
+      }
+    } catch {}
+  }
+  const activeSeedFiles = deltaFiles || dirtyFiles
+  const effectiveRisk = deltaFiles ? riskReason(deltaFiles) : risk
+
+  // Pillar 2：仅新增独立测试文件（零生产代码、零已有测试改动）→ 自动快验新用例，不触发无关全量回归
+  if (!selection && isAutoStop && context.check?.issue !== 'frozen-test') {
+    const newTests = isNewTestsOnly(projectRoot, dirtyFiles, context.gitSnap, plan, protection,
+      deltaFiles && prevFullRun?.verifiedFiles
+        ? { baseVerifiedFiles: prevFullRun.verifiedFiles, currentHashes: fileHashes, deltaFiles }
+        : undefined)
+    if (newTests?.length) {
+      const ntSel = plan.runner === 'node-test'
+        ? { cmd: process.execPath, args: ['--test', ...newTests.map(f => './' + f)], targets: newTests, note: `${newTests.length} 个新增独立测试` }
+        : { args: ['-m', 'pytest', '-vv', '--no-header', '-rf', '--', ...newTests], targets: newTests, note: `${newTests.length} 个新增独立测试` }
+      selection = ntSel
+      testStep = { ...plan.test, ...(ntSel.cmd ? { cmd: ntSel.cmd } : {}), args: ntSel.args }
+      context.schedule.reason = 'new-tests-only'
+      context.adaptiveFallback = true
+      context.smartSubset = true
+      log(st, `智能调度（new-tests-only）：${ntSel.note}`)
+    }
+  }
+
+  // Pillar 4A：慢套件日常开发态 → 优先只验直接关联测试，完整全量回归留给提交/共享配置/手动或任务验收
+  const fullMs = (!ci && !context.prepare && !context.feedbackOnly && !injectedPlan)
+    ? typicalFullDurationMs(context.workspace || projectRoot, moduleRel)
+    : null
+  const isSlowSuite = fullMs !== null && fullMs >= slowSuiteThresholdMs()
+  if (!selection && isAutoStop && isSlowSuite &&
+      policy.values.profile !== 'strict' && policy.values.testScope !== 'full' && !effectiveRisk &&
+      Boolean(protection || fs.existsSync(st.everGreenPath)) &&
+      (!context.delivery || (context.check?.issue && context.check.issue !== 'frozen-test' && context.check.issue !== 'new-test-required'))) {
+    const baseDirect = plan.runner === 'node-test'
+      ? collectSmartNodeTargets(projectRoot, activeSeedFiles, { mode: 'direct', maxRatio: 0.45, requireAllCovered: true, gitSnap: context.gitSnap })
+      : plan.runner === 'pytest' ? plan.select?.(projectRoot, activeSeedFiles) : null
+    const smartDirect = applyL5SelectionRules(projectRoot, activeSeedFiles, plan, baseDirect)
+    if (smartDirect?.args) {
+      selection = smartDirect
+      testStep = { ...plan.test, ...(smartDirect.cmd ? { cmd: smartDirect.cmd } : {}), args: smartDirect.args }
+      context.schedule.reason = 'smart-slow-suite'
+      context.adaptiveFallback = true
+      context.smartSubset = true
+      log(st, `智能调度（smart-slow-suite）：${smartDirect.note}`)
+    }
+  }
+
+  // Pillar 1：子集防重复指纹（若本次选测与上次已通过的子集范围及全部内容哈希一致 → 跳过重复跑测）
+  if (canReuseVerified && selection?.targets) {
+    const prevSummary = listRuns(context.workspace || projectRoot, { limit: 1 }).items[0]
+    if (isReusablePrevSummary(prevSummary)) {
+      let prev = null
+      try { prev = runDetail(context.workspace || projectRoot, prevSummary.id) } catch {}
+      const selTargets = [...selection.targets].sort()
+      const prevTargets = Array.isArray(prev?.verifiedTargets) ? [...prev.verifiedTargets].sort() : null
+      const covered = prev?.scope === 'full' ||
+        (prev?.scope === 'subset' && prevTargets &&
+          selTargets.length === prevTargets.length && selTargets.every((t, i) => t === prevTargets[i]))
+      if (prev?.module === moduleRel && prev?.verifiedKey === context.verifiedKey && covered) {
+        return makeReuseResult(prev)
+      }
+    }
+  }
+
+function estimateExpectedTotal(projectRoot, workspace, protection, selection, expectedFiles) {
+  if (!selection) {
+    if (protection?.total > 0) return protection.total
+    try {
+      const archived = listProtectionHistory(workspace)?.[0]
+      if (archived?.total > 0) return archived.total
+    } catch {}
+    try {
+      const recent = listRuns(workspace, { limit: 10 }).items || []
+      const lastFull = recent.find(r => r.scope === 'full')
+      if (lastFull?.id) {
+        const total = runDetail(workspace, lastFull.id)?.evidence?.total
+        if (total > 0) return total
+      }
+    } catch {}
+  }
+  const files = selection?.targets?.length ? selection.targets : expectedFiles
+  if (Array.isArray(files) && files.length) {
+    let count = 0
+    for (const rel of files.slice(0, 200)) {
+      try {
+        const content = fs.readFileSync(path.join(projectRoot, rel), 'utf8')
+        count += testNames(rel, content).length
+      } catch {}
+    }
+    if (count > 0) return count
+  }
+  return null
+}
+
   // 首跑、补全和重跑使用相同的执行证据与异常检查。
   function attempt(step) {
     const execute = env => executeStep(step, (context.prepare || context.taskId) && plan.runner === 'pytest' ? { PYTHONDONTWRITEBYTECODE: '1', ...env } : env)
-    const result = observeMethods(plan.runner, context.check?.targets || context.methods, env => plan.runner === 'node-test'
-      ? observeNode(extra => execute({ ...env, ...extra }), !!context.replayFile) : execute(env), context.check?.testFiles)
+    const progressId = process.env.E2E_RUN_OWNER || crypto.randomUUID()
+    const runProgressBase = {
+      active: true,
+      startedAt: new Date(context.startedAt || Date.now()).toISOString(),
+      runner: plan.runner,
+      scope: selection ? 'subset' : 'full',
+      expectedTotal: estimateExpectedTotal(projectRoot, context.workspace || projectRoot, protection, selection, expected),
+      cancellable: process.env.E2E_RUN_CANCELLABLE === '1',
+    }
+    let result
+    if (plan.runner === 'node-test') {
+      try {
+        result = observeMethods(plan.runner, context.check?.targets || context.methods, env =>
+          observeNode(extra => execute({ ...env, ...extra }), !!context.replayFile, {
+            onTrace: casesFile => writeRunningProgress(projectRoot, { ...runProgressBase, casesFile },progressId),
+          }), context.check?.testFiles)
+      } finally {
+        clearRunningProgress(projectRoot,progressId)
+      }
+    } else {
+      writeRunningProgress(projectRoot, runProgressBase,progressId)
+      try {
+        result = observeMethods(plan.runner, context.check?.targets || context.methods, env => execute(env), context.check?.testFiles)
+      } finally {
+        clearRunningProgress(projectRoot,progressId)
+      }
+    }
     const out = (result.stdout || '') + '\n' + (result.stderr || '')
     const failure = spawnFailure(result)
     const targets = context.check?.files ? [...new Set([...expected,...context.check.files])] : expected
@@ -1165,7 +1444,7 @@ function evaluateGate(projectRoot, context) {
       problem, evidence: observed, failing: names,
       targets: selection && ['pytest', 'gotest', 'node-test'].includes(plan.runner)
         ? (selection.targets || selection.args.slice(plan.runner === 'gotest' ? 1 : plan.test.args.length)) : undefined })
-    return { result, out, names, passed: [...observedPassedNames(plan.runner, out, caseEvents)], failedCount, parseIncomplete, problem, message: failure?.message }
+    return { result, out, names, passed: [...observedPassedNames(plan.runner, out, caseEvents)], caseEvents, failedCount, parseIncomplete, problem, message: failure?.message }
   }
   const unknown = (run, reason = run.problem) => {
     const missing = evidence.missing || []
@@ -1194,7 +1473,7 @@ function evaluateGate(projectRoot, context) {
   const incomplete = !baseBefore || baseBefore.partial || !baseBefore.failing?.length
   if (context.feedbackOnly && context.schedule.reason === 'unmapped' && plan.runner === 'node-test' &&
       ['npm',process.execPath].includes(plan.test.cmd) && !context.taskId && !ci && !context.prepare && !injectedPlan) {
-    const targets = nodeTargets(projectRoot, dirtyFiles)
+    const targets = nodeTargets(projectRoot, dirtyFiles, context.gitSnap)
     if (targets?.length) {
       selection = { targets }
       const preview = attempt({cmd:process.execPath,args:['--test', ...targets.map(f=>'./'+f)]})
@@ -1228,20 +1507,49 @@ function evaluateGate(projectRoot, context) {
       }
     }
   }
-  let run = attempt(testStep)
+  // Pillar 4B：慢套件需要跑全量时，先跑直接关联测试快筛；若命中真实失败立即拦截，避免白等全量
+  let run = null
+  if (!selection && !context.prepare && !ci && !context.feedbackOnly && !injectedPlan && isSlowSuite && plan.runner === 'node-test') {
+    const ff = collectSmartNodeTargets(projectRoot, activeSeedFiles, { mode: 'direct', maxRatio: 0.35, maxTargets: 12, requireAllCovered: false, gitSnap: context.gitSnap })
+    if (ff?.targets?.length) {
+      const ffStep = { ...plan.test, ...(ff.cmd ? { cmd: ff.cmd } : {}), args: ff.args }
+      let phase1
+      selection = ff
+      try {
+        phase1 = attempt(ffStep)
+      } finally {
+        selection = null
+      }
+      if (!phase1.problem && phase1.result.status !== 0 && phase1.names.length > 0 && !phase1.parseIncomplete) {
+        const baseFf = protection || loadBaseline(st)
+        const freshFf = baseFf ? phase1.names.filter(n => !baseFf.failing?.includes(n)) : phase1.names
+        const canFastBlock = strict || (protection && freshFf.length > 0) || (fs.existsSync(st.everGreenPath) && !baseFf) || (!incomplete && freshFf.length > 0)
+        if (canFastBlock) {
+          selection = ff
+          run = phase1
+          context.schedule.reason = 'fast-fail'
+          context.schedule.fastFail = true
+          log(st, `智能快筛（fast-fail）提前拦截 ${phase1.names.length} 项失败`)
+        }
+      }
+    }
+  }
+  if (!run) run = attempt(testStep)
   if (context.check?.issue === 'frozen-test') {
     const file = context.check.file
+    const frozenTestResult = run.problem ? 'unknown' : run.result.status === 0 ? 'passed' : 'failed'
+    const frozenFailingCount = Array.isArray(run.names) ? run.names.length : 0
     const hint = file
       ? `请恢复受保护测试文件 ${file}，并在独立新测试文件中补充测试。`
       : '请恢复受保护测试文件，并在独立新测试文件中补充测试。'
     return R('block','frozen-test',{runner:plan.runner,
       ...(file ? { protectedFile: file } : {}),
-      nextAction: { action: 'restore-protected-test', ...(file ? { file } : {}), hint },
-      testResult:run.problem?'unknown':run.result.status===0?'passed':'failed',failing:run.names,
+      nextAction: { action: 'restore-protected-test', ...(file ? { file } : {}), hint, askPrompt: buildHumanDecisionPrompt('frozen-test', { file, failingCount: frozenFailingCount, testResult: frozenTestResult }) },
+      testResult:frozenTestResult,failing:run.names,
       messages:[file ? `受保护测试发生变化（${file}），请恢复该原测试并在独立文件补测。` : '受保护测试发生变化，请保留原测试并在独立文件补测。']})
   }
   if (run.problem) return unknown(run)
-  if (selection && run.result.status !== 0 && incomplete) {
+  if (selection && run.result.status !== 0 && incomplete && !context.schedule.fastFail && context.schedule.reason !== 'new-tests-only') {
     log(st, '子集红且基线不完整，回退全量')
     context.schedule.reason = 'subset-fallback'
     selection = null
@@ -1260,8 +1568,17 @@ function evaluateGate(projectRoot, context) {
       return R('block', 'prepare-failures', { runner: plan.runner, failing: names, messages: ['现有保护策略拒绝吸收本次失败。'] })
     }
     try {
+      const caseFiles = {}
+      if (Array.isArray(run.caseEvents)) {
+        for (const ev of run.caseEvents) {
+          if (!ev?.name || !ev?.file) continue
+          const rel = path.relative(projectRoot, String(ev.file)).replaceAll('\\', '/')
+          if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) caseFiles[String(ev.name)] = rel
+        }
+      }
       publishProtection(projectRoot, { commit: context.commit, runner: plan.runner, requirement: context.requirement || '',
         cases, failing: names, total: evidence.total, skipped: evidence.skipped,
+        ...(Object.keys(caseFiles).length ? { caseFiles } : {}),
         assertions:baselineAssertions(projectRoot,run.passed) })
       context.protection = protectionFor(projectRoot)
     } catch (error) { return R('unevaluated', 'prepare-conflict', { messages: [error.message] }) }
@@ -1272,7 +1589,8 @@ function evaluateGate(projectRoot, context) {
     try {
       const conflicts=unresolved(projectRoot,protection,new Set(run.passed),context.deadline)
       if (conflicts.length) return R('block','expectation-conflict',{runner:plan.runner,testResult:'passed',
-        messages:['已知业务样例仍有冲突，未认可当前测试预期。'],nextAction:{action:'review-expectation',tests:conflicts}})
+        messages:['已知业务样例仍有冲突，未认可当前测试预期。'],
+        nextAction:{action:'review-expectation',tests:conflicts,askPrompt:buildHumanDecisionPrompt('expectation-conflict',{tests:conflicts})}})
     } catch {return R('unevaluated','expectation-unavailable',{messages:['无法核对历史预期冲突。']})}
   }
   let inherited=[]
@@ -1309,8 +1627,17 @@ function evaluateGate(projectRoot, context) {
     }
     const missingCases = required.filter(name => !seen.has(name))
     if (unmappedSelection || missingCases.length || evidence.total == null || (protection && !selection && evidence.total - evidence.skipped < protection.total - protection.skipped)) {
-      return R('unevaluated', 'coverage-reduced', { runner: plan.runner, missingCases, failing: attempted.names,
-        messages: ['受保护用例缺失或跳过，无法完成验证：' + (missingCases.slice(0, 6).join(', ') || '选测范围无法核对基线用例')] })
+      const fresh = attempted.names.filter(n => !protection?.failing?.includes(n) && !passed.has(n))
+      const regression = attempted.result.status !== 0 && !attempted.parseIncomplete && fresh.length > 0
+      return R(regression ? 'block' : 'unevaluated', 'coverage-reduced', { runner: plan.runner, missingCases, failing: attempted.names,
+        ...(regression ? { testResult:'failed', fresh } : {}),
+        ...(attempted.out ? { tail: redactDiagnostic(attempted.out).slice(-3000) } : {}),
+        nextAction: {
+          action: regression ? 'fix-regression-and-coverage' : 'review-coverage-drop',
+          missingCases: missingCases.slice(0, 10),
+          askPrompt: buildHumanDecisionPrompt('coverage-reduced', { missingCases, failingCount: attempted.names.length, testResult: regression ? 'failed' : 'unknown' }),
+        },
+        messages: [...(regression ? ['同时出现新增失败：' + fresh.join(', ')] : []), '受保护用例缺失或跳过，无法完成验证：' + (missingCases.slice(0, 6).join(', ') || '选测范围无法核对基线用例')] })
     }
     if (attempted.names.some(n => passed.has(n)) || seen.size !== evidence.total - evidence.skipped) {
       return unknown(attempted, 'ambiguous-test-identity')
@@ -1326,10 +1653,15 @@ function evaluateGate(projectRoot, context) {
     const retained=reviewedAssertions(projectRoot,protection,assertions,reviewFiles)
     const changed=changedAssertions(projectRoot,retained,protection.commit,assetChanges)
     const newFailure = names.some(n=>!protection.failing.includes(n))
-    if (changed.length) return R(newFailure ? 'block' : 'unevaluated','assertion-review',{
-      runner:plan.runner,changedAssertions:changed,reviewFiles,assetChanges,failing:names,testResult:t.status===0?'passed':'failed',
-      nextAction:{action:'restore-or-confirm-assertion',files:[...new Set(reviewFiles.map(f=>f.file))].slice(0,5),hint:'请恢复被弱化或修改的旧测试断言，或另建独立测试文件覆盖新预期。'},
+    if (changed.length) {
+      const arFiles=[...new Set(reviewFiles.map(f=>f.file))].slice(0,5)
+      const arTestResult=t.status===0?'passed':'failed'
+      return R(newFailure ? 'block' : 'unevaluated','assertion-review',{
+      runner:plan.runner,changedAssertions:changed,reviewFiles,assetChanges,failing:names,testResult:arTestResult,
+      ...(out ? { tail: redactDiagnostic(out).slice(-3000) } : {}),
+      nextAction:{action:'restore-or-confirm-assertion',files:arFiles,hint:'请恢复被弱化或修改的旧测试断言，或另建独立测试文件覆盖新预期。',askPrompt:buildHumanDecisionPrompt('assertion-review',{files:arFiles,failingCount:names.length,testResult:arTestResult})},
       messages:['旧测试的断言、输入范围、入口或位置发生变化，请核对原预期。未确认等价：'+changed.slice(0,5).join(', ')]})
+    }
   }
   if (context.delivery && !context.adaptiveFallback && t.status === 0) {
     const check = context.check
@@ -1341,6 +1673,9 @@ function evaluateGate(projectRoot, context) {
       const message = hard ? '请新增独立测试文件并直接引用本轮实现，再完整验证。'
         : issue === 'missing-call-evidence' ? '未确认新增测试实际调用本轮实现，请检查测试或改用完整任务验收。'
         : '轻量交付证据不足，请使用完整任务流程核对需求与保护范围。'
+      if (!hard && !selection && FULL_PASSED_DELIVERY_ESCALATIONS.has(issue)) {
+        clearMarker()
+      }
       return R(hard?'block':'unevaluated',issue,{runner:plan.runner,testResult:'passed',messages:[message],methodEvidence:t.methodEvidence})
     }
     info.status = 'checked'
@@ -1352,8 +1687,14 @@ function evaluateGate(projectRoot, context) {
   if (strict) {
     const taskEvidence = context.taskId || context.delivery || (ci && (context.replayFile || context.methods?.length)) ? { passed: run.passed || [...passedNames(plan.runner, out)], methodEvidence: t.methodEvidence } : {}
     if (ci && context.replayFile && plan.runner === 'node-test') {
-      const file = path.resolve(projectRoot, context.replayFile)
-      taskEvidence.replayCases = (t.caseEvents || []).filter(e => e.file && path.resolve(projectRoot, e.file) === file && e.nesting === 0)
+      const canonReplay = p => {
+        const abs = path.resolve(projectRoot, p)
+        let real = abs
+        try { real = fs.realpathSync.native(abs) } catch {}
+        return process.platform === 'win32' ? real.toLowerCase() : real
+      }
+      const file = canonReplay(context.replayFile)
+      taskEvidence.replayCases = (t.caseEvents || []).filter(e => e.file && canonReplay(e.file) === file && e.nesting === 0)
         .map(({name,outcome}) => ({name,outcome}))
     }
     if (ci && context.replayFile && plan.runner === 'jest') {
@@ -1369,6 +1710,18 @@ function evaluateGate(projectRoot, context) {
     }
     if (t.status === 0) {
       if (!ci && !context.taskId) clearMarker()
+      if (selection && context.smartSubset) {
+        return R('pass', 'subset-green', {
+          runner: plan.runner,
+          ...taskEvidence,
+          verifiedTargets: selection.targets ? [...selection.targets].sort() : undefined,
+          messages: [
+            context.schedule.reason === 'new-tests-only'
+              ? `新增独立测试全部通过（${selection.note}）；未改动既有代码，已跳过无关全量回归。`
+              : `已智能快验 ${selection.note}通过；完整全量回归将在提交、触及共享配置或手动/任务验收时自动执行。`,
+          ],
+        })
+      }
       return R('pass', 'green', { runner: plan.runner, ...taskEvidence,
         ...(context.delivery ? { messages:['项目补测与完整回归通过，业务需求仍以任务验收为准。'] } : {}) })
     }
@@ -1390,6 +1743,7 @@ function evaluateGate(projectRoot, context) {
       const kept = (protection?.failing || loadBaseline(st)?.failing || []).length
       log(st, `TIA 子集全绿（${selection.note}）— 基线保留 ${kept} 项，不写绿史`)
       return R('pass', 'subset-green', { runner: plan.runner,
+        verifiedTargets: selection.targets ? [...selection.targets].sort() : undefined,
         messages: [`子集跑测全绿（${selection.note}）；基线保留 ${kept} 项，未建立绿史（全量绿才收紧门禁）`] })
     }
     const had = fs.existsSync(st.baselinePath)
@@ -1424,12 +1778,14 @@ function evaluateGate(projectRoot, context) {
         tail: redactDiagnostic(out).slice(-3000) })
     }
     if (dirtyFiles.length) return R('unevaluated', 'baseline-unknown', { runner: plan.runner, failing: names,
+      ...(out ? { tail: redactDiagnostic(out).slice(-3000) } : {}),
       messages: ['缺少修改前证据，本次失败待核实，不计入历史失败：' + names.join(', ')] })
     // 未检测到改动时兼容旧的本地观察基线。它不是显式的修改前证据。
     saveBaseline(st, projectRoot, { failing: names, signature: outSig, failedCount })
     clearMarker()
     log(st, `基线登记：${names.length} 个已知失败 — 首放`)
     return R('pass', 'baseline-created', { runner: plan.runner, failing: names,
+      ...(out ? { tail: redactDiagnostic(out).slice(-3000) } : {}),
       messages: [`已记录首次完整观察的 ${names.length} 个失败，修改前状态未知`] })
   }
 
@@ -1437,6 +1793,7 @@ function evaluateGate(projectRoot, context) {
   // 此刻拿到的是全量可解析红盘，用它补全基线，绝不把未纳入基线的既有红当成新增失败。
   if (base.partial || ((base.failing || []).length === 0 && base.signature)) {
     if (dirtyFiles.length) return R('unevaluated', 'baseline-unknown', { runner: plan.runner, failing: names,
+      ...(out ? { tail: redactDiagnostic(out).slice(-3000) } : {}),
       messages: ['旧基线证据不完整，未用改动后的失败覆盖历史记录。'] })
     saveBaseline(st, projectRoot, { failing: names, signature: outSig, failedCount })
     clearMarker()
@@ -1454,6 +1811,7 @@ function evaluateGate(projectRoot, context) {
   if (fresh.length) {
     if (policy.values.profile === 'light') {
       return R('unevaluated', 'retry-pending', { runner: plan.runner, fresh,
+        ...(out ? { tail: redactDiagnostic(out).slice(-3000) } : {}),
         messages: ['轻量检查发现新增失败，待复验：' + fresh.join(', ')] })
     }
     log(st, `新增失败 ${fresh.length} 个 — 重跑一次甄别抖动`)
@@ -1490,13 +1848,14 @@ function evaluateGate(projectRoot, context) {
 
   clearMarker()
   log(st, `失败 ${names.length} 个均在基线/隔离内 — 放行`)
-  return R('pass', 'known-failures', { runner: plan.runner, failing: names })
+  return R('pass', 'known-failures', { runner: plan.runner, failing: names,
+    ...(out ? { tail: redactDiagnostic(out).slice(-3000) } : {}) })
 }
 
-export function status(projectRoot) {
+export function status(projectRoot, opts = {}) {
   const st = stateFor(projectRoot)
-  pruneStaleMarker(projectRoot, st)
-  const plan = detect(projectRoot)
+  pruneStaleMarker(projectRoot, st, opts.gitSnap || null)
+  const plan = opts.plan !== undefined ? opts.plan : detect(projectRoot)
   let dirty = []
   try { dirty = [...new Set(fs.readFileSync(st.markerPath, 'utf8').trim().split('\n').filter(Boolean))] } catch {}
   let baseline = null
@@ -1538,9 +1897,10 @@ export function reset(projectRoot) {
     fs.writeFileSync(epochFile, String(Date.now()) + '-' + crypto.randomUUID().slice(0, 8), { mode: 0o600 })
   } catch {}
   if (resetProtection(projectRoot)) removed.push('protection')
-  for (const [f, name] of [[st.baselinePath, 'baseline'], [st.everGreenPath, 'ever-green'], [st.markerPath, 'marker'], [st.markerHeadPath, 'marker-head'], [st.quarantinePath, 'quarantine'], [st.lastRunPath, 'last-run'], [path.join(projectDir(projectRoot), 'auto-baseline.json'), 'auto-baseline']]) {
+  for (const [f, name] of [[st.baselinePath, 'baseline'], [st.everGreenPath, 'ever-green'], [st.markerPath, 'marker'], [st.markerHeadPath, 'marker-head'], [st.obligationPath, 'pending-edit'], [st.quarantinePath, 'quarantine'], [st.lastRunPath, 'last-run'], [path.join(projectDir(projectRoot), 'auto-baseline.json'), 'auto-baseline']]) {
     try { fs.unlinkSync(f); removed.push(name) } catch {}
   }
   log(st, 'RESET — 基线/绿史/脏标记/隔离区已清')
+  invalidateGitStatusCache(projectRoot)
   return { removed }
 }
