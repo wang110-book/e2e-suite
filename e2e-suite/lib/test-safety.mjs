@@ -476,7 +476,7 @@ export function guardEnvironment(root,runner,env) {
 // Diagnostics run against a private copy. No original .git, package scripts or local configuration.
 export function diagnose(root, source) {
   if (!source.trim() || Buffer.byteLength(source)>32768) throw Error('请从标准输入提供不超过 32 KiB 的 Node 诊断代码')
-  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'e2e-diagnostic-'))
+  const dir=fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'e2e-diagnostic-')))
   try {
     let bytes=0
     function copy(folder) {

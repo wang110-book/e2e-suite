@@ -72,8 +72,12 @@ export function observeMethods(runner, methods, execute, testFiles) {
           if (matches.length !== 1 || !Number.isSafeInteger(matches[0].calls) || matches[0].calls < 0) complete = false
           else if (!testFileSet || testFileSet.has(canonFile(r.testFile))) {
             if (matches[0].calls > 0 && m.traceCallers) {
+              let base = m.traceCallers
+              try { base = fs.realpathSync.native(base) } catch {}
               for (const file of runner === 'node-test' ? [r.testFile] : matches[0].callers || []) {
-                callers.add(path.relative(m.traceCallers, file).replaceAll('\\','/'))
+                let target = file
+                try { target = fs.realpathSync.native(file) } catch {}
+                callers.add(path.relative(base, target).replaceAll('\\','/'))
               }
             }
             calls += matches[0].calls

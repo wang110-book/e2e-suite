@@ -180,7 +180,7 @@ function runIsolatedGate(srcRoot, commit, candidateFile, candidateContent, tmpHo
     }).trim())
   } catch {}
   const relPrefix = path.relative(repoTop, rootReal).replaceAll('\\', '/')
-  const cloneDir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-l5-replay-'))
+  const cloneDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-l5-replay-')))
   const createdLinks = []
   let safeToRemove = true
   try {
@@ -475,7 +475,7 @@ export function verifyCandidate(root, candidateId) {
         writeJson(root, 'defects.json', store.defects)
       }
     } else {
-      const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-l5-home-'))
+      const tmpHome = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-l5-home-')))
       try {
         const bugRun = runIsolatedGate(root, bugSha, file, content, tmpHome)
         const bugFailed = (bugRun.parsed?.decision === 'block' || bugRun.parsed?.testResult === 'failed' || bugRun.status === 1) &&
@@ -530,7 +530,7 @@ export function verifyCandidate(root, candidateId) {
       }
       candidate.status = !head ? 'candidate' : 'rejected'
     } else {
-      const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-l5-home-'))
+      const tmpHome = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-l5-home-')))
       try {
         const id = file + '#' + symbol
         const run = runIsolatedGate(root, head, file, content, tmpHome, id)

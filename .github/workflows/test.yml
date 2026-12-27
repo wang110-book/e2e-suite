@@ -36,6 +36,7 @@ jobs:
           fi
           echo "TEMP=$REAL_TMP" >> "$GITHUB_ENV"
           echo "TMP=$REAL_TMP" >> "$GITHUB_ENV"
+          echo "TMPDIR=$REAL_TMP" >> "$GITHUB_ENV"
       - name: Node 回归测试
         run: npm test
       - name: 核心安全与策略单测覆盖率（Node 原生）

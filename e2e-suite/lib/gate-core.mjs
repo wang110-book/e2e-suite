@@ -1687,8 +1687,14 @@ function estimateExpectedTotal(projectRoot, workspace, protection, selection, ex
   if (strict) {
     const taskEvidence = context.taskId || context.delivery || (ci && (context.replayFile || context.methods?.length)) ? { passed: run.passed || [...passedNames(plan.runner, out)], methodEvidence: t.methodEvidence } : {}
     if (ci && context.replayFile && plan.runner === 'node-test') {
-      const file = path.resolve(projectRoot, context.replayFile)
-      taskEvidence.replayCases = (t.caseEvents || []).filter(e => e.file && path.resolve(projectRoot, e.file) === file && e.nesting === 0)
+      const canonReplay = p => {
+        const abs = path.resolve(projectRoot, p)
+        let real = abs
+        try { real = fs.realpathSync.native(abs) } catch {}
+        return process.platform === 'win32' ? real.toLowerCase() : real
+      }
+      const file = canonReplay(context.replayFile)
+      taskEvidence.replayCases = (t.caseEvents || []).filter(e => e.file && canonReplay(e.file) === file && e.nesting === 0)
         .map(({name,outcome}) => ({name,outcome}))
     }
     if (ci && context.replayFile && plan.runner === 'jest') {

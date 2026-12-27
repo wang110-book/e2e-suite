@@ -308,7 +308,10 @@ function archiveCurrentProtection(root, reason) {
   const cur = read(protectionPath(root), null)
   if (!cur || !cur.id) return
   const histDir = protectionHistoryDir(root)
-  const historyId = String(Date.now()).padStart(13, '0') + '-' + cur.id.slice(0, 8)
+  const existing = list(histDir, /^\d{13}-[a-f0-9]+\.json$/)
+  const latestTs = existing[0] ? Number(existing[0].slice(0, 13)) : 0
+  const ts = Math.max(Date.now(), latestTs + 1)
+  const historyId = String(ts).padStart(13, '0') + '-' + cur.id.slice(0, 8)
   const entry = { ...cur, archivedAt: new Date().toISOString(), reason, historyId }
   publish(histDir, entry.historyId + '.json', entry)
   const names = list(histDir, /^\d{13}-[a-f0-9]+\.json$/)

@@ -78,13 +78,13 @@ test('git status cache hits within TTL, invalidates immediately on commit/finger
   invalidateGitStatusCache()
   resetGitStatusCacheStats()
 
-  const s1 = getGitStatusSync(root)
+  const s1 = getGitStatusSync(root, { ttlMs: 10000 })
   assert.equal(s1.ok, true)
   assert.equal(s1.clean, true)
   assert.equal(s1.head, head1)
   assert.equal(getGitStatusCacheStats().misses, 1)
 
-  const s2 = getGitStatusSync(root)
+  const s2 = getGitStatusSync(root, { ttlMs: 10000 })
   assert.equal(s2.clean, true)
   assert.equal(getGitStatusCacheStats().hits, 1)
 
@@ -104,7 +104,7 @@ test('git status cache hits within TTL, invalidates immediately on commit/finger
   // Commit immediately within TTL -> .git fingerprint changes so next call observes clean worktree and prunes marker
   const head2 = commitFixture(root)
   assert.notEqual(head2, head1)
-  const afterCommit = getGitStatusSync(root)
+  const afterCommit = getGitStatusSync(root, { ttlMs: 10000 })
   assert.equal(afterCommit.clean, true)
   assert.equal(afterCommit.head, head2)
   assert.ok(getGitStatusCacheStats().fingerprintMisses >= 1)
