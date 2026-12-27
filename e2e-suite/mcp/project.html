@@ -1224,8 +1224,8 @@
   let hostCapabilities = {}, canToggleAuxPane = true
   let selectedTab = 'overview', selectedRunId = null, pollTimer = null, pollCount = 0
   let settingsDirty = false, draftId, next, appliedFilters = {}
-  const HISTORY_PAGE_SIZE = 20, HISTORY_WINDOW = 50
-  let historyOffset = 0, historyWindowUntil = undefined, historyTotalLoaded = 0
+  const HISTORY_PAGE_SIZE = 20
+  let historyOffset = 0, historyOffsetStack = [], historyPageCount = 0
   let pinnedTask = null
   let modelDirty = false, editorScope = 'project', editorRevision, taskDirty = false, proposalDefect, proposalDirty = false
   let assetOffset = 0, assetNext = null, lastAssetQuery = '', assetTotals = { methods: 0, tests: 0 }
@@ -2013,7 +2013,10 @@
     const run = await bound('run_detail', { id })
     const inList = current.runs.items.find(x => x.id === id)
     const page = inList ? current.runs : { items: [run, ...current.runs.items.slice(0, HISTORY_PAGE_SIZE - 1)], next: current.runs.next }
-    renderHistoryPage(page, false)
+    historyOffset = 0
+    historyOffsetStack = []
+    renderHistoryPage(page)
+    syncHistoryPager()
     openRunDetail(id).then(() => {
       const row = [...$('records').querySelectorAll('.record')].find(b => b.dataset.runId === id)
       if (row) {
@@ -3388,9 +3391,15 @@
       appliedFilters = {}
       $('day').value = $('module').value = ''
       appliedReason = null
+      historyOffset = 0
+      historyOffsetStack = []
       renderFilterChips()
-      records(value.runs)
-    } else if (!Object.values(appliedFilters).some(Boolean) && !appliedReason) records(value.runs)
+      renderHistoryPage(value.runs)
+      syncHistoryPager()
+    } else if (!Object.values(appliedFilters).some(Boolean) && !appliedReason && historyOffset === 0) {
+      renderHistoryPage(value.runs)
+      syncHistoryPager()
+    }
     $('recent').hidden = !value.runs.items.length
     $('recentRuns').replaceChildren()
     for (const rItem of value.runs.items.slice(0, 3)) {
@@ -5462,8 +5471,8 @@
     $('clearFilters').hidden = !items.length
   }
 
-  function renderHistoryPage(page, fromOffset) {
-    historyTotalLoaded = fromOffset + page.items.length
+  function renderHistoryPage(page) {
+    historyPageCount = Array.isArray(page?.items) ? page.items.length : 0
     records(page, false)
   }
 
@@ -5511,13 +5520,15 @@
     const opts = fromPoll ? { silent: true } : {}
     const page = await boundWith(binding,'project_overview', {}, opts)
     if (epoch !== viewEpoch || page.project?.binding !== binding) return
-    const filtering = Object.values(appliedFilters).some(Boolean)
+    const filtering = Object.values(appliedFilters).some(Boolean) || Boolean(appliedReason) || historyOffset > 0
     const task = pinnedTask && await boundWith(binding,'task_get',{id:pinnedTask.id, view:'full'}, opts)
-    const filtered = filtering ? await boundWith(binding,'runs_list', {offset:0, ...appliedFilters}, opts) : null
+    const filtered = filtering
+      ? await boundWith(binding,'runs_list', { offset: historyOffset, limit: HISTORY_PAGE_SIZE, ...appliedFilters, ...(appliedReason ? { reason: appliedReason } : {}) }, opts)
+      : null
     if (epoch !== viewEpoch) return
     if (task) pinnedTask = task
     populate(page, {preserveFilters:true, fromPoll})
-    if (filtered) records(filtered)
+    if (filtered) { renderHistoryPage(filtered); syncHistoryPager() }
     if (selectedRunId && selectedTab === 'history') {
       const fresh = await bound('run_detail', {id:selectedRunId}, opts)
       if (epoch !== viewEpoch || fresh.id !== selectedRunId) return
@@ -5658,10 +5669,10 @@
   }
   async function loadRecords(offset, opts = {}) {
     return perform(async () => {
-      const resetting = offset === 0
+      const resetting = offset === 0 && !opts.popOffset
       if (resetting) {
         historyOffset = 0
-        historyWindowUntil = undefined
+        historyOffsetStack = []
         appliedFilters = { sessionOnly: $('sessionOnly').checked }
         if ($('filter').value === 'unreviewed') appliedFilters.unreviewed = true
         else if ($('filter').value) appliedFilters.decision = $('filter').value
@@ -5676,26 +5687,18 @@
           }
         }
         renderFilterChips()
-      } else {
-        historyOffset = offset
       }
-      const args = { offset: historyOffset, ...appliedFilters, ...(appliedReason ? { reason: appliedReason } : {}) }
-      // 未做日期/条件筛选时默认只展示最新 50 条窗口
-      if (!opts.fullHistory && args.from === undefined && args.until === undefined && !appliedReason) {
-        if (historyWindowUntil === undefined) {
-          const first = await bound('runs_list', { offset: 0, limit: 50, ...appliedFilters })
-          if (first.items.length === 50 && first.next !== null) {
-            const lastAt = Date.parse(first.items[first.items.length - 1].at)
-            if (Number.isFinite(lastAt)) { historyWindowUntil = lastAt; args.until = lastAt }
-          }
-        } else {
-          args.until = historyWindowUntil
-        }
+      const targetOffset = resetting ? 0 : offset
+      const args = { offset: targetOffset, limit: HISTORY_PAGE_SIZE, ...appliedFilters, ...(appliedReason ? { reason: appliedReason } : {}) }
+      const page = await bound('runs_list', args)
+      if (!resetting) {
+        if (opts.pushOffset !== undefined) historyOffsetStack.push(opts.pushOffset)
+        else if (opts.popOffset && historyOffsetStack.length) historyOffsetStack.pop()
+        historyOffset = targetOffset
       }
-      const page = await bound('runs_list', { ...args, limit: HISTORY_PAGE_SIZE })
       selectedRunId = null
       for (const b of $('records').querySelectorAll('.record')) b.removeAttribute('aria-current')
-      renderHistoryPage(page, historyOffset)
+      renderHistoryPage(page)
       syncHistoryPager()
       notify(page.unreadable ? '部分历史记录无法读取。' : '')
     })
@@ -6209,15 +6212,19 @@
   function syncHistoryPager() {
     const info = $('historyPageInfo'), prev = $('historyPrev'), nxt = $('historyNext')
     if (!info || !prev || !nxt) return
-    const curPage = Math.floor(historyOffset / HISTORY_PAGE_SIZE) + 1
-    info.textContent = historyWindowUntil
-      ? `第 ${curPage} 页（最近 50 次内）`
-      : `第 ${curPage} 页（已显示 ${historyTotalLoaded} 条）`
-    prev.disabled = historyOffset === 0
+    const curPage = historyOffsetStack.length + 1
+    info.textContent = `第 ${curPage} 页（本页 ${historyPageCount} 条）`
+    prev.disabled = historyOffsetStack.length === 0
     nxt.disabled = next == null
   }
-  $('historyPrev').onclick = () => { if (historyOffset > 0) loadRecords(Math.max(0, historyOffset - HISTORY_PAGE_SIZE)) }
-  $('historyNext').onclick = () => { if (next != null) loadRecords(next) }
+  $('historyPrev').onclick = () => {
+    if (!historyOffsetStack.length) return
+    const prevOffset = historyOffsetStack[historyOffsetStack.length - 1]
+    loadRecords(prevOffset, { popOffset: true })
+  }
+  $('historyNext').onclick = () => {
+    if (next != null) loadRecords(next, { pushOffset: historyOffset })
+  }
   $('filter').onchange = $('sessionOnly').onchange = $('day').onchange = () => loadRecords(0)
   $('applyFilter').onclick = () => loadRecords(0)
   $('day').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); loadRecords(0) } })

@@ -404,6 +404,8 @@ test('project.html eliminates user-visible ms units and labels timeout in second
   assert.doesNotMatch(html, /无需人工复核或调用分析模型/)
   assert.match(html, /if \(lp && lp\.total > 0\)/)
   assert.match(html, /value\.background\?\.active\) \{ startLiveProgressPolling\(\) \}/)
+  assert.doesNotMatch(html, /historyWindowUntil|args\.until\s*=\s*lastAt/)
+  assert.match(html, /historyOffsetStack/)
 })
 
 test('readRunningProgress reports 0% determinate progress when expectedTotal is known', t => {
