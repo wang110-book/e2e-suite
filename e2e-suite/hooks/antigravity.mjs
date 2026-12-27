@@ -64,7 +64,7 @@ function check(root, session) {
     log(st,'Antigravity 收工检查拦截假绿 '+result.reason)
     return result
   }
-  if (result.decision === 'unevaluated') {
+  if (result.decision === 'unevaluated' && !result.duplicate) {
     warn('本次收工检查未完成（'+result.reason+'），请在测试门禁面板核对。')
   }
   if (result.decision === 'block') {

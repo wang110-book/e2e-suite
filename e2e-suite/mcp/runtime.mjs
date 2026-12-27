@@ -12,7 +12,8 @@ import { clearDeliveryCache } from '../lib/delivery.mjs'
 import { clearAssetCache } from '../lib/task-assets.mjs'
 import { hostSession, clearRunningProgress, readRunningProgress } from '../lib/project-store.mjs'
 import { batchFeedback } from '../lib/feedback.mjs'
-import { findRoot, status, reset } from '../lib/gate-core.mjs'
+import { findRoot, status, reset, stateFor } from '../lib/gate-core.mjs'
+import { getGitStatusAsync, invalidateGitStatusCache } from '../lib/git-status-cache.mjs'
 import { discoverFamily, buildPlan, readSkillContent } from '../lib/family.mjs'
 import { resolveGoalDrift } from '../lib/qa-assistant.mjs'
 import { isToolEnabled, packForTool, TOOL_PACK_LABELS } from '../lib/modules-store.mjs'
@@ -362,7 +363,7 @@ export function createMcpRuntime(options = {}) {
     return catalog.some(t => t.name === toolName)
   }
 
-  function callTool(name, args) {
+  async function callTool(name, args) {
     const checkRoot = projects.resolveProject(args)?.root || activeRootForPacks()
     if (!isToolVisibleInCatalog(name, checkRoot)) {
       throw Error(`工具 ${name} 未在当前目录或宿主中启用`)
@@ -403,25 +404,47 @@ export function createMcpRuntime(options = {}) {
       clearRunningProgress(root,entry.owner)
       return {ok:true,cancelled:true,message:'已发送停止指令，正在终止测试进程'}
     }
+    const isReadOverview = name === 'project_overview' && !['projects', 'folders', 'tasks'].includes(args?.view)
+    const isMutatingTool = ['project_run', 'test_gate_run', 'test_gate_reset', 'project_reset', 'baseline_prepare', 'task_backfill', 'task_repair', 'task_correct_test'].includes(name)
+      || (name === 'l5_assets' && ['apply', 'revert'].includes(args?.action))
     if ([...projectTools, ...projectAppTools].some(tool => tool.name === name)) {
-      if (shouldUseWorker(name, args)) {
-        const project = projects.resolveProject(args)
-        if (!project) return projects.call(name, args)
-        return runInToolWorker({
-          name, args, project, root: project.root,
-          session: hostSession(), hostOptions, defaultView: 'compact', isGateRun: false,
-        }, project.root, name)
+      const project = projects.resolveProject(args)
+      if (isReadOverview && project?.root && fs.existsSync(stateFor(project.root).markerPath)) {
+        try { await getGitStatusAsync(project.root) } catch {}
       }
-      return projects.call(name, args)
+      if (isMutatingTool && project?.root) invalidateGitStatusCache(project.root)
+      try {
+        if (shouldUseWorker(name, args)) {
+          if (!project) return projects.call(name, args)
+          return await runInToolWorker({
+            name, args, project, root: project.root,
+            session: hostSession(), hostOptions, defaultView: 'compact', isGateRun: false,
+          }, project.root, name)
+        }
+        return projects.call(name, args)
+      } finally {
+        if (isMutatingTool && project?.root) invalidateGitStatusCache(project.root)
+      }
     }
     const root = resolveRoot(args)
-    if (name === 'test_gate_status') return status(root)
+    if (name === 'test_gate_status') {
+      if (fs.existsSync(stateFor(root).markerPath)) {
+        try { await getGitStatusAsync(root) } catch {}
+      }
+      return status(root)
+    }
     if (name === 'test_gate_run') {
-      return runInToolWorker({
-        name, args, root, session: hostSession(), hostOptions, defaultView: 'compact', isGateRun: true,
-      }, root, name)
+      invalidateGitStatusCache(root)
+      try {
+        return await runInToolWorker({
+          name, args, root, session: hostSession(), hostOptions, defaultView: 'compact', isGateRun: true,
+        }, root, name)
+      } finally {
+        invalidateGitStatusCache(root)
+      }
     }
     if (name === 'test_gate_reset') {
+      invalidateGitStatusCache(root)
     const out = { projectRoot: root, ...reset(root), resolvedDriftCount: 0 }
     if (args.reason && typeof args.reason === 'string' && args.reason.trim()) {
       try {

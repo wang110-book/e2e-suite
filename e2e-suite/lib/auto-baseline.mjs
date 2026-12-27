@@ -4,6 +4,7 @@ import path from 'node:path'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { detect, headRevision, runGate, stateFor, status } from './gate-core.mjs'
+import { getGitStatusSync } from './git-status-cache.mjs'
 import { appendRun, atomicWriteJson, projectDir, protectionFor, publishProtection, safeRmSync, settingsFor } from './project-store.mjs'
 
 export const PROTECTED_RUNNERS = new Set(['node-test', 'pytest', 'vitest', 'jest'])
@@ -80,10 +81,8 @@ export function clearAutoBaselineState(root) {
 
 function isWorktreeClean(root) {
   if (fs.existsSync(stateFor(root).markerPath)) return false
-  const g = spawnSync('git', ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--', '.'], {
-    cwd: root, encoding: 'utf8', windowsHide: true, timeout: 5000,
-  })
-  return g.status === 0 && g.stdout === ''
+  const snap = getGitStatusSync(root, { fresh: true })
+  return snap.ok && snap.isRepo && snap.clean
 }
 
 function linkNodeModules(sourceDir, targetDir, excludeRel, excludeFile, createdLinks) {

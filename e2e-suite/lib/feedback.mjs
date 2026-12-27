@@ -1,16 +1,17 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { inventory, git } from './task-assets.mjs'
+import { inventory } from './task-assets.mjs'
+import { getGitStatusSync } from './git-status-cache.mjs'
 
 // 仅供显式开发反馈。单模块、有明确直接调用方、独立测试文件时才缩小范围。
-export function nodeTargets(root, dirty) {
+export function nodeTargets(root, dirty, gitSnap = null) {
   try {
     const {scripts} = JSON.parse(fs.readFileSync(path.join(root,'package.json'),'utf8'))
     if (scripts?.test?.trim() !== 'node --test' || scripts.pretest || scripts.posttest ||
         !dirty.length || process.env.TEST_GATE_GIT_CHECK === '0') return
-    const changes = git(root,'status','--porcelain=v1','-z','--no-renames','--untracked-files=all','--','.')
-    const prefix = git(root,'rev-parse','--show-prefix').trim()
-    if (changes.split('\0').filter(Boolean).some(row => !dirty.includes(row.slice(3+prefix.length)))) return
+    const snap = gitSnap || getGitStatusSync(root, { fresh: true, needPrefix: true })
+    if (!snap.ok || !snap.isRepo) return
+    if (snap.entries.some(e => !e.exactPrefixMatch || !dirty.includes(e.relPath))) return
     const graph = new Map()
     const {tests} = inventory(root,graph)
     const testFiles = new Set(tests.map(t=>t.file))

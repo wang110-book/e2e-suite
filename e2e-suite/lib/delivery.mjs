@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import { git, hash, inventory, isTest, localFile } from './task-assets.mjs'
 import { methodTargets, methodWasCalled } from './method-evidence.mjs'
 import { protectionFor } from './project-store.mjs'
+import { getGitStatusSync, invalidateGitStatusCache } from './git-status-cache.mjs'
 
 // 仅在自动交付时使用。只读当前 Git 模块，不运行项目脚本或写入测试文件。
 const inTests = f => isTest(f) || /(^|\/)(tests?|spec|__tests__|fixtures|mocks|harness|testdata)\//i.test(f)
@@ -22,17 +23,16 @@ function pathsAt(root,commit) {
   return paths
 }
 
-export function clearDeliveryCache() { trees.clear() }
+export function clearDeliveryCache() { trees.clear(); invalidateGitStatusCache() }
 
-function snapshot(root, baseline, head, risk) {
+function snapshot(root, baseline, head, risk, gitSnap = null) {
   if (!head) return {issue:'missing-revision'}
-  const prefix = git(root,'rev-parse','--show-prefix').trimEnd()
-  const entries = split(git(root,'status','--porcelain=v1','-z','--no-renames','--untracked-files=all','--','.'))
-  if (!entries.length) return { issue:'no-current-delta' }
-  const changed = entries.map(row => {
-    if (!row.slice(3).startsWith(prefix)) throw Error('模块路径已变化')
-    return row.slice(3+prefix.length)
-  })
+  const snap = gitSnap || getGitStatusSync(root, { fresh: true, needPrefix: true })
+  if (!snap.ok || !snap.isRepo || snap.unparsed) throw Error('无法读取工作树状态')
+  if (!snap.entries.length) return { issue:'no-current-delta' }
+  if (snap.entries.some(e => !e.exactPrefixMatch)) throw Error('模块路径已变化')
+  const entries = snap.entries.map(e => e.v1Row)
+  const changed = snap.entries.map(e => e.relPath)
   if (changed.every(f=>/^(?:(?:README|CHANGELOG|CONTRIBUTING)(?:\.[\w-]+)?|docs\/.+)\.md$/i.test(f))) {
     return {issue:'docs-only'}
   }
@@ -69,8 +69,8 @@ function snapshot(root, baseline, head, risk) {
   return { digest, file, files:added.map(t=>t.file), names, methods, targets, testFiles }
 }
 
-export function inspectDelivery(root, baseline, head, risk) {
-  try { return snapshot(root,baseline,head,risk) }
+export function inspectDelivery(root, baseline, head, risk, gitSnap = null) {
+  try { return snapshot(root,baseline,head,risk,gitSnap) }
   catch { return { issue:'inventory-unavailable' } }
 }
 

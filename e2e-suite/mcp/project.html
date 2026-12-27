@@ -1955,7 +1955,7 @@
     'unrelated-baseline':'无法确认基线所属分支', 'incomplete-case-evidence':'用例标识不完整或重复',
     'ambiguous-test-identity':'无法唯一识别用例', 'retry-pending':'待复验',
     'unsupported-protection':'不支持采集基线', 'workspace-changed':'采集期间项目有改动',
-    'green':'通过', 'subset-green':'选中用例通过', 'baseline-created':'首次登记失败',
+    'green':'通过', 'subset-green':'选中用例通过', 'verified-unchanged':'工作区未变化，复用上次验证', 'baseline-created':'首次登记失败',
     'known-failures':'已有失败', 'no-test-stack':'未检测到测试入口',
     'test-timeout':'等待测试超时（预算不够或测试较慢）', 'missing-test-summary':'测试跑完但没有可识别的结果汇总',
     'task-entry-changed':'测试入口发生变化', 'test-scan-unavailable':'测试安全检查暂时无法执行',
@@ -5058,7 +5058,10 @@
     if (run.schedule) addMeta('选择依据', ({
       prepare:'采集修改前基线', strict:'严格全量', affected:'受影响目标', unmapped:'无法完整映射，检查全部',
       'full-requested':'指定全量', 'shared-config':'配置或依赖变化', 'shared-code':'公共代码变化',
-      'large-change':'大范围改动', 'subset-fallback':'子集失败，回退全量'
+      'large-change':'大范围改动', 'subset-fallback':'子集失败，回退全量',
+      'new-tests-only':'仅新增独立测试，快验新用例',
+      'smart-slow-suite':'慢套件开发态，先验直接关联测试',
+      'fast-fail':'快筛优先命中失败，提前拦截'
     })[run.schedule.reason] || run.schedule.reason)
     if (run.repeatOf) addMeta('重复问题', run.repeatOf)
     if (run.parentRunId) addMeta('复验来源', run.parentRunId)
