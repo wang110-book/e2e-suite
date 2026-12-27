@@ -9,7 +9,7 @@ import * as UPD from '../../e2e-suite/lib/plugin-update.mjs'
 import { writeSecret, readSecret, deleteSecret, clearSecretCache, secretBackendLabel } from '../../e2e-suite/lib/secret-store.mjs'
 import { configureGateModel, gateModelConfig, invokeStructuredModel } from '../../e2e-suite/lib/gate-model.mjs'
 import { suggestRunReview } from '../../e2e-suite/lib/qa-assistant.mjs'
-import { appendRun } from '../../e2e-suite/lib/project-store.mjs'
+import { appendRun, writeRunningProgress, readRunningProgress, clearRunningProgress } from '../../e2e-suite/lib/project-store.mjs'
 import { execFileSync } from 'node:child_process'
 import { commitFixture } from '../harness/project.mjs'
 import { startHttpServer } from '../../e2e-suite/mcp/http-server.mjs'
@@ -393,7 +393,36 @@ test('project.html eliminates user-visible ms units and labels timeout in second
   assert.match(html, /超时时间（秒）/)
   assert.match(html, /request-timeout/)
   assert.match(html, /function isRuleDeterminedRun\(run\)/)
-  assert.match(html, /pill\('规则已定性'\)/)
+  assert.match(html, /verdictShortLabel\(r\.review\.verdict, r\)/)
+  assert.doesNotMatch(html, /verdicts\[r\.review\.verdict\]/)
+  assert.match(html, /pill\('门禁已判'\)/)
+  assert.doesNotMatch(html, /无需复核|规则已定性/)
   assert.match(html, /pill\('待复核', 'warn'\)/)
-  assert.match(html, /else if \(isRuleDeterminedRun\(run\) && !canReviseModelReview\)/)
+  assert.match(html, /record-dur/)
+  assert.match(html, /record-note/)
+  assert.match(html, /pre\s*\{[\s\S]*?max-height:\s*260px[\s\S]*?white-space:\s*pre-wrap[\s\S]*?overflow:\s*auto/)
+  assert.doesNotMatch(html, /无需人工复核或调用分析模型/)
+  assert.match(html, /if \(lp && lp\.total > 0\)/)
+  assert.match(html, /value\.background\?\.active\) \{ startLiveProgressPolling\(\) \}/)
+})
+
+test('readRunningProgress reports 0% determinate progress when expectedTotal is known', t => {
+  const root = tmpProject({ 'package.json': JSON.stringify({ scripts: { test: 'node --test' } }) })
+  t.after(() => {
+    clearRunningProgress(root)
+    cleanup(root)
+  })
+  writeRunningProgress(root, {
+    active: true,
+    startedAt: new Date().toISOString(),
+    runner: 'node-test',
+    scope: 'full',
+    expectedTotal: 120,
+    cancellable: false,
+  })
+  const p = readRunningProgress(root)
+  assert.equal(p.active, true)
+  assert.equal(p.total, 120)
+  assert.equal(p.completed, 0)
+  assert.equal(p.percent, 0)
 })

@@ -482,7 +482,7 @@ export function readRunningProgress(root, owner) {
     } catch {}
   }
   const total = Number.isFinite(data.expectedTotal) && data.expectedTotal > 0 ? data.expectedTotal : null
-  const percent = total && completed > 0 ? Math.min(99, Math.round((completed / total) * 100)) : null
+  const percent = total ? (completed > 0 ? Math.min(99, Math.round((completed / total) * 100)) : 0) : null
   return {
     active: true,
     startedAt: data.startedAt || null,

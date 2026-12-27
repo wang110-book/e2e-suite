@@ -130,6 +130,12 @@
   input[type=checkbox].switch:checked::after { transform:translateX(16px) }
   input[type=checkbox].switch:disabled { opacity:.45; cursor:default }
   .mono { font-family:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace; font-size:12px; overflow-wrap:anywhere }
+  pre {
+    margin:8px 0 0; padding:10px 12px; border:1px solid var(--line); border-radius:var(--radius-sm);
+    background:var(--surface); font-family:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace;
+    font-size:12px; line-height:1.55; max-width:100%; max-height:260px; overflow:auto;
+    white-space:pre-wrap; word-break:break-word; overflow-wrap:anywhere; box-sizing:border-box
+  }
   .code-block {
     margin-top:8px; padding:10px; border:1px solid var(--line); border-radius:var(--radius-sm);
     background:var(--surface); white-space:pre-wrap; word-break:break-word; overflow-wrap:anywhere; max-height:220px; overflow:auto
@@ -212,7 +218,7 @@
   .pill {
     display:inline-flex; align-items:center; gap:4px; padding:2px 8px;
     border-radius:999px; font-size:12px; font-weight:520; line-height:18px;
-    background:var(--soft); color:var(--muted); border:1px solid var(--line); white-space:nowrap
+    background:var(--soft); color:var(--muted); border:1px solid transparent; white-space:nowrap
   }
   .pill-ok { background:var(--ok-bg); color:var(--ok); border-color:transparent }
   .pill-danger { background:var(--danger-bg); color:var(--danger); border-color:transparent }
@@ -392,6 +398,9 @@
   .record[aria-current="true"] { background:var(--accent-bg); box-shadow:inset 3px 0 0 var(--accent) }
   .record-head { display:flex; align-items:center; justify-content:space-between; gap:8px; width:100% }
   .record-title { display:flex; align-items:center; gap:7px; font-weight:560; font-size:13px }
+  .record-meta { display:inline-flex; align-items:center; justify-content:flex-end; gap:8px; flex:none }
+  .record-dur { min-width:64px; text-align:right; font-variant-numeric:tabular-nums; color:var(--muted); white-space:nowrap }
+  .record-note { color:var(--muted); font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
   .field select,.field input:not([type=checkbox]) { width:46%; min-width:150px }
   .field>span { flex:1 1 140px }
   .field-head { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-weight:540 }
@@ -1341,9 +1350,9 @@
   }
   function applyPrimerBar(barEl, passEl, failEl, lp) {
     if (!barEl) return
-    if (lp && lp.completed > 0 && lp.total > 0) {
+    if (lp && lp.total > 0) {
       barEl.classList.remove('is-indeterminate')
-      barEl.setAttribute('aria-valuenow', String(lp.percent))
+      barEl.setAttribute('aria-valuenow', String(lp.percent ?? 0))
       let passPct = lp.passed > 0 ? Math.max(0.8, Math.min(100, (lp.passed / lp.total) * 100)) : 0
       let failPct = lp.failed > 0 ? Math.max(0.8, Math.min(100 - passPct, (lp.failed / lp.total) * 100)) : 0
       if (passPct + failPct > 100) passPct = Math.max(0, 100 - failPct)
@@ -1388,12 +1397,16 @@
     const pctEl = $('runProgressPct')
     const statsEl = $('runProgressStats')
     const fileEl = $('runProgressFile')
-    if (lp && lp.completed > 0 && lp.total > 0) {
-      if (pctEl) { pctEl.textContent = lp.percent + '%'; pctEl.hidden = false }
+    if (lp && lp.total > 0) {
+      if (pctEl) { pctEl.textContent = (lp.percent ?? 0) + '%'; pctEl.hidden = false }
       if (statsEl) {
-        const nodes = [el('span', `已完成 ${lp.completed} / ${lp.total}`), renderProgressStatItem('stat-ok', `通过 ${lp.passed}`)]
-        if (lp.failed > 0) nodes.push(renderProgressStatItem('stat-fail', `失败 ${lp.failed}`))
-        statsEl.replaceChildren(...nodes)
+        if (lp.completed > 0) {
+          const nodes = [el('span', `已完成 ${lp.completed} / ${lp.total}`), renderProgressStatItem('stat-ok', `通过 ${lp.passed}`)]
+          if (lp.failed > 0) nodes.push(renderProgressStatItem('stat-fail', `失败 ${lp.failed}`))
+          statsEl.replaceChildren(...nodes)
+        } else {
+          statsEl.textContent = `已完成 0 / ${lp.total} · 正在执行首个测试…`
+        }
       }
     } else if (lp && lp.completed > 0) {
       if (pctEl) pctEl.hidden = true
@@ -1459,7 +1472,7 @@
         if (pendingRun && res?.progress?.requestId !== pendingRun.requestId) return
         liveProgressData = res?.progress || null
         renderRunProgressTick()
-        if (!liveProgressData && !pendingRun) stopLiveProgressPolling()
+        if (!liveProgressData && !pendingRun && !current?.background?.active) stopLiveProgressPolling()
       } catch {} finally { querying = false }
     }
     tick()
@@ -1789,6 +1802,15 @@
       if (run?.decision === 'pass' && run?.testResult === 'passed') return '确认结果正常'
       if (run?.decision === 'pass') return '确认基线/已知失败放行'
       return '确认属实（未完成验证）'
+    }
+    return verdicts[code] || code
+  }
+  function verdictShortLabel(code, run) {
+    if (code === 'confirmed') {
+      if (run?.decision === 'block') return '确认拦截'
+      if (run?.decision === 'pass' && run?.testResult === 'passed') return '结果正常'
+      if (run?.decision === 'pass') return '确认放行'
+      return '确认属实'
     }
     return verdicts[code] || code
   }
@@ -3232,6 +3254,7 @@
     $('run').disabled = $('runDelivery').disabled = $('runFeedback').disabled = runInFlight || noRunner
     if ($('custom')) $('custom').disabled = noRunner
     if (value.liveProgress?.active) { liveProgressData = value.liveProgress; startLiveProgressPolling() }
+    else if (value.background?.active) { startLiveProgressPolling() }
     else if (!runInFlight) { stopLiveProgressPolling() }
     $('askFailure').hidden = !(hostCapabilities?.message && r && (r.decision === 'block' || r.testResult === 'failed'))
 
@@ -4929,13 +4952,22 @@
     const title = el('span'); title.className = 'record-title'
     const dot = el('span'); dot.className = 'dot dot-' + (runTone(r) || 'muted')
     title.append(dot, el('span', outcome(r)))
-    const metaRight = el('span'); metaRight.className = 'inline'
+    const metaRight = el('span'); metaRight.className = 'record-meta'
     if (r.review) {
-      metaRight.append(pill(verdicts[r.review.verdict] || '已复核', r.review.verdict === 'confirmed' ? 'ok' : 'warn'))
-    } else {
-      if (isRuleDeterminedRun(r)) metaRight.append(pill('规则已定性'))
-      else if (r.decision === 'block') metaRight.append(pill('待复核', 'warn'))
-      if (Number.isFinite(r.durationMs)) metaRight.append(el('small', formatDuration(r.durationMs)))
+      const rvPill = pill(verdictShortLabel(r.review.verdict, r) || '已复核', r.review.verdict === 'confirmed' ? 'ok' : 'warn')
+      if (r.review.note) rvPill.title = String(r.review.note).trim()
+      metaRight.append(rvPill)
+    } else if (r.decision === 'block') {
+      metaRight.append(pill('待复核', 'warn'))
+    } else if (isRuleDeterminedRun(r)) {
+      const gatePill = pill('门禁已判')
+      gatePill.title = reasons[r.reason] || r.reason || '门禁规则直接判定'
+      metaRight.append(gatePill)
+    }
+    if (Number.isFinite(r.durationMs)) {
+      const dur = el('small', formatDuration(r.durationMs))
+      dur.className = 'record-dur'
+      metaRight.append(dur)
     }
     head.append(title, metaRight)
     const sub = el('small', [relativeTime(r.at) || when(r.at), r.trigger === 'stop' ? '自动收工检查' : triggers[r.trigger] || '', r.runner,
@@ -4944,6 +4976,13 @@
       r.module === '.' ? '' : r.module].filter(Boolean).join(' · '))
     sub.title = when(r.at)
     item.append(head, sub)
+    const noteText = r.review?.note ? String(r.review.note).trim() : ''
+    if (noteText) {
+      const noteEl = el('small', '复核：' + noteText)
+      noteEl.className = 'record-note'
+      noteEl.title = noteText
+      item.append(noteEl)
+    }
     return item
   }
 
@@ -5049,7 +5088,9 @@
     }
     if (run.tail?.trim()) {
       const evidence = el('details')
-      evidence.append(el('summary','本次错误输出（节选）'),el('pre',run.tail))
+      const pre = el('pre', run.tail)
+      pre.className = 'mono code-block'
+      evidence.append(el('summary', run.testResult === 'failed' ? '本次错误输出（节选）' : '本次运行输出（节选）'), pre)
       panel.append(evidence)
     }
 
@@ -5204,13 +5245,7 @@
       if (run.review.note) rv.append(el('p', run.review.note))
       if (run.review.at) rv.append(el('small', when(run.review.at)))
       panel.append(rv)
-    } else if (isRuleDeterminedRun(run) && !canReviseModelReview) {
-      const rv = el('div'); rv.className = 'card card-soft'
-      const rh = el('div'); rh.className = 'row'
-      rh.append(el('strong', '门禁判定'), pill('规则已定性'))
-      rv.append(rh, el('p', '该状态已由门禁规则直接定性（' + (reasons[run.reason] || run.reason || '规则定性') + '），无需人工复核或调用分析模型。'))
-      panel.append(rv)
-    } else {
+    } else if (!isRuleDeterminedRun(run) || canReviseModelReview) {
       const review = el('details'); review.open = run.decision === 'block'
       const box = el('div'); box.className = 'review-box'
       const verdict = el('select'), note = el('input'), count = el('small', '0 / 500'), submit = el('button', canReviseModelReview ? '确认 / 修改复核结论' : '提交复核')
@@ -5251,16 +5286,16 @@
             s.source === 'model'
               ? (used ? `已结合 ${used} 生成分析模型建议，请核对后点击提交` : '已填入分析模型建议，请核对后点击提交')
               : s.reason === 'rule-determined'
-                ? '该状态由门禁规则直接定性，已按本地规则填入准确说明（无需调用模型）'
+                ? '无需调用模型'
                 : s.reason === 'insufficient-evidence'
                   ? (s.note || '缺少可核对的运行证据或输入预算不足，未调用模型')
                   : s.reason === 'reasoning-token-exhausted'
-                    ? '模型思考耗尽了最大输出 Token，已按本地规则预填（可在设置调高最大输出 Token）'
+                    ? '模型输出达到上限，请在设置调高最大输出 Token'
                     : s.reason === 'request-timeout'
-                      ? `分析模型请求超时（${s.timeoutSec || Math.round((current?.gateModel?.timeoutMs || 300000) / 1000)} 秒），已按本地规则预填，可在设置调大超时`
+                      ? `分析模型请求超时（${s.timeoutSec || Math.round((current?.gateModel?.timeoutMs || 300000) / 1000)} 秒），可在设置调大超时`
                       : s.reason === 'request-failed'
-                        ? `分析模型请求失败，已按本地规则预填${s.error ? '：' + String(s.error).slice(0, 80) : ''}`
-                        : '模型未给出建议，已按本地规则预填，可自行修改',
+                        ? `分析模型请求失败${s.error ? '：' + String(s.error).slice(0, 80) : ''}`
+                        : '未能获取模型建议，请手动选择结论',
             s.source === 'model' ? 'ok' : undefined,
           )
           }).finally(() => { if (suggestBtn.isConnected) { suggestBtn.disabled = false; suggestBtn.textContent = '让分析模型建议结论' } })

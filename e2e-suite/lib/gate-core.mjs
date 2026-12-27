@@ -32,7 +32,7 @@ import { inheritedCoverage } from './continuity.mjs'
 import { activeSelectionRules } from './l5-assets.mjs'
 import { testNames } from './task-assets.mjs'
 import { appendRun, hostSession, projectIdentity, projectDir, settingsFor, protectionFor, publishProtection, capabilities as available,
-  recordRecoveries, resetProtection, listRuns, runDetail, atomicWriteFile, atomicWriteJson,
+  recordRecoveries, resetProtection, listRuns, runDetail, listProtectionHistory, atomicWriteFile, atomicWriteJson,
   writeRunningProgress, clearRunningProgress } from './project-store.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -1252,6 +1252,36 @@ function evaluateGate(projectRoot, context) {
     log(st, `TIA 选择跑测：${selected.note}`)
   }
 
+function estimateExpectedTotal(projectRoot, workspace, protection, selection, expectedFiles) {
+  if (!selection) {
+    if (protection?.total > 0) return protection.total
+    try {
+      const archived = listProtectionHistory(workspace)?.[0]
+      if (archived?.total > 0) return archived.total
+    } catch {}
+    try {
+      const recent = listRuns(workspace, { limit: 10 }).items || []
+      const lastFull = recent.find(r => r.scope === 'full')
+      if (lastFull?.id) {
+        const total = runDetail(workspace, lastFull.id)?.evidence?.total
+        if (total > 0) return total
+      }
+    } catch {}
+  }
+  const files = selection?.targets?.length ? selection.targets : expectedFiles
+  if (Array.isArray(files) && files.length) {
+    let count = 0
+    for (const rel of files.slice(0, 200)) {
+      try {
+        const content = fs.readFileSync(path.join(projectRoot, rel), 'utf8')
+        count += testNames(rel, content).length
+      } catch {}
+    }
+    if (count > 0) return count
+  }
+  return null
+}
+
   // 首跑、补全和重跑使用相同的执行证据与异常检查。
   function attempt(step) {
     const execute = env => executeStep(step, (context.prepare || context.taskId) && plan.runner === 'pytest' ? { PYTHONDONTWRITEBYTECODE: '1', ...env } : env)
@@ -1261,7 +1291,7 @@ function evaluateGate(projectRoot, context) {
       startedAt: new Date(context.startedAt || Date.now()).toISOString(),
       runner: plan.runner,
       scope: selection ? 'subset' : 'full',
-      expectedTotal: selection ? null : (protection?.total || null),
+      expectedTotal: estimateExpectedTotal(projectRoot, context.workspace || projectRoot, protection, selection, expected),
       cancellable: process.env.E2E_RUN_CANCELLABLE === '1',
     }
     let result
