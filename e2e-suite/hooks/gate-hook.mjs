@@ -5,10 +5,6 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
-import { hostSession, settingsFor } from '../lib/project-store.mjs'
-import { findRoot, markEdit, runGate, log, stateFor, shouldBlockFakeGreen } from '../lib/gate-core.mjs'
-import { ensureAutoBaseline } from '../lib/auto-baseline.mjs'
-import { finishManaged } from '../lib/managed.mjs'
 
 const MAX_STDIN_BYTES = 4 * 1024 * 1024
 const HUMAN_DECISION_REASONS = new Set(['frozen-test', 'assertion-review', 'runner-changed', 'expectation-conflict'])
@@ -29,40 +25,53 @@ try {
   let input = {}
   try { input = JSON.parse(raw || '{}') } catch {}
   const event = input.hook_event_name || input.hookEventName || ''
-  const projectRoot = findRoot(input.cwd || process.env.ZCODE_PROJECT_DIR || process.env.CLAUDE_PROJECT_DIR || process.cwd())
-  const st = stateFor(projectRoot)
-  const workspace = process.env.ZCODE_PROJECT_DIR || process.env.CLAUDE_PROJECT_DIR || projectRoot
-  const session = hostSession() || input.session_id || input.sessionId
-
+  if (event !== 'PostToolUse' && event !== 'Stop') process.exit(0)
   if (event === 'PostToolUse') {
     if (input.error || input.tool_response?.is_error) process.exit(0)
     const fp = input?.tool_input?.file_path || input?.tool_input?.notebook_path || ''
-    if (fp) {
-      try {
-        const { values } = settingsFor(workspace, session)
-        if (values.level === 0) process.exit(0)
-        const r = markEdit(projectRoot, path.resolve(input.cwd || projectRoot, fp))
-        // 写时提醒：测试文件放错位置/命名不符发现规则时立刻反馈（不拦截，STDERR 供 agent 看到）
-        if (values.namespaceWarnings && r?.nsWarning) {
-          process.stderr.write(`[test-gate][namespace] ${r.nsWarning.msg}\n  → ${r.nsWarning.fix}\n`)
-        }
-        if (values.autoBaseline !== false) {
-          try { ensureAutoBaseline(projectRoot, { session }) } catch {}
-        }
-      } catch (e) {
-        // 写时记脏失败不能影响工具调用本身
-        process.stderr.write(`[test-gate] 写时检查失败：${e?.message || e}\n`)
+    if (!fp) process.exit(0)
+    try {
+      const [{ hostSession, settingsFor }, { findRoot, markEdit }, { ensureAutoBaseline }] = await Promise.all([
+        import('../lib/project-store.mjs'),
+        import('../lib/gate-core.mjs'),
+        import('../lib/auto-baseline.mjs'),
+      ])
+      const projectRoot = findRoot(input.cwd || process.env.ZCODE_PROJECT_DIR || process.env.CLAUDE_PROJECT_DIR || process.cwd())
+      const workspace = process.env.ZCODE_PROJECT_DIR || process.env.CLAUDE_PROJECT_DIR || projectRoot
+      const session = hostSession() || input.session_id || input.sessionId
+      const { values } = settingsFor(workspace, session)
+      if (values.level === 0) process.exit(0)
+      const r = markEdit(projectRoot, path.resolve(input.cwd || projectRoot, fp))
+      // 写时提醒：测试文件放错位置/命名不符发现规则时立刻反馈（不拦截，STDERR 供 agent 看到）
+      if (values.namespaceWarnings && r?.nsWarning) {
+        process.stderr.write(`[test-gate][namespace] ${r.nsWarning.msg}\n  → ${r.nsWarning.fix}\n`)
       }
+      if (values.autoBaseline !== false) {
+        try { ensureAutoBaseline(projectRoot, { session }) } catch {}
+      }
+    } catch (e) {
+      // 写时记脏失败不能影响工具调用本身
+      process.stderr.write(`[test-gate] 写时检查失败：${e?.message || e}\n`)
     }
     process.exit(0)
   }
 
   if (event === 'Stop') {
+    const { findRoot, runGate, log, stateFor, shouldBlockFakeGreen } = await import('../lib/gate-core.mjs')
+    const projectRoot = findRoot(input.cwd || process.env.ZCODE_PROJECT_DIR || process.env.CLAUDE_PROJECT_DIR || process.cwd())
+    const st = stateFor(projectRoot)
     if (process.env.TEST_GATE_SKIP === '1') {
       try { fs.unlinkSync(st.markerPath) } catch {}
       log(st, 'SKIP env — 跳过一次')
       process.exit(0)
     }
+    const [{ hostSession, settingsFor }, { ensureAutoBaseline }, { finishManaged }] = await Promise.all([
+      import('../lib/project-store.mjs'),
+      import('../lib/auto-baseline.mjs'),
+      import('../lib/managed.mjs'),
+    ])
+    const workspace = process.env.ZCODE_PROJECT_DIR || process.env.CLAUDE_PROJECT_DIR || projectRoot
+    const session = hostSession() || input.session_id || input.sessionId
     // 门禁自身崩溃绝不能变成会话阻塞（"门禁坏了不卡人"）：未捕获异常按 unevaluated 处理。
     let r
     try {

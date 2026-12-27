@@ -359,7 +359,7 @@ test('suggestRunReview reviews prepare baseline runs via anchored commit diff', 
   commitFixture(root)
   fs.writeFileSync(path.join(root, 'calc.mjs'), 'export const f = x => x + 1\n')
   execFileSync('git', ['add', 'calc.mjs'], { cwd: root, windowsHide: true })
-  execFileSync('git', ['commit', '-m', 'update calc'], { cwd: root, windowsHide: true })
+  execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-m', 'update calc'], { cwd: root, windowsHide: true })
   const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8', windowsHide: true }).trim()
 
   configureGateModel(root, {

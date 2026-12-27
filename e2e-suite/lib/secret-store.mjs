@@ -98,7 +98,7 @@ function macKeychainWrite(account, apiKey, { exec }) {
     encoding: 'utf8',
     timeout: EXEC_TIMEOUT_MS,
   })
-  if (res?.status !== 0) throw Error('keychain-write-failed')
+  if (res?.status !== 0 || /\S/.test(String(res?.stderr || ''))) throw Error('keychain-write-failed')
 }
 
 function macKeychainRead(account, { exec }) {

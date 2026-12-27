@@ -3,7 +3,7 @@
   "root": "e2e-suite",
   "version": "1.4.9",
   "tag": "v1.4.9",
-  "generatedAt": "2026-12-27T04:11:11.838Z",
+  "generatedAt": "2026-12-27T05:36:44.081Z",
   "notes": "### 安全与权限收敛\n- **封堵 `gate_model` 三条凭据/环境变量外泄链**：`env` 仅允许安全白名单环境变量；修改 `baseUrl` 且未传新 `apiKey` 时清除旧密钥；禁止跨 `baseUrl` 的 `copySecretFrom`；HTTP 通道拒绝草稿级 `env`/`copySecretFrom` 探测。\n- **强化本地 HTTP 服务（`mcp-http`）与文件读取边界**：`safeProjectRel` 校验真实路径（`realpathSync.native`），`testCaseDetail` 仅允许读取测试文件并对输出脱敏；HTTP 模式拦截插件更新（`check_update`/`apply_update`/`channel_info`）及全局配置/技能写入。\n- **强化 L5 候选与重放安全边界**：收紧危险代码静态拦截规则；`level < 2` 或 `assisted` 模式下拦截 `verify`/`propose_and_verify`；隔离门禁支持子目录工作区自动定位仓库根与 `node_modules` 链接；新生成测试文件采用 `0o644` 权限；缺陷计数排除已忽略项；扩展 `git-write-guard.cjs` 覆盖 `--git-dir`、`GIT_DIR` 与 `cp.exec`，补强日志与诊断脱敏。\n\n### 双通道升级与工具链修复\n- **修复 `applyChannelUpdate('dev')` 误删与并发竞态**：新增 `source`/`unknown` 布局守卫与并发互斥锁；`planDevUpdate` 校验 `layout` 一致性与旧文件 `sha256`（本地已修改文件保留至 `keptLocal`）；正式版与开发版更新均强制轨道亲和并保留本地 `plugin.json` 的 `name`；修复大小写重命名顺序与 Codex 布局过滤；增加 `buildHash` 校验、二进制文件检测、20 秒下载超时与 tag 分页。\n- **修复工具链脚本**：`install-dev.mjs --antigravity-only` 正确写入 `source-repo.json` 与初始安装清单并移除硬编码路径；`update-manifest.mjs` 改用 `git ls-files` 并校验 `notes`/`root`/`tag`；`bump.mjs` 增加写回校验；`sync.mjs` 改用 semver 排序且非写入模式不建目录；`install.mjs` 清理残留 `hooks`/`catalog`。\n\n### 门禁引擎、证据采集与面板修复\n- **修复门禁引擎与证据采集**：修复 `e2eSuite.runner: \"pytest\"` 解析崩溃与 `observedFailureNames` 兜底返回结构错误；修复 `node-evidence.cjs` 在 `execFile(..., opts, cb)` / `exec(cmd, cb)` 重载下漏剥 `NODE_TEST_CONTEXT`；补齐 `auto-baseline.mjs` 1 小时预算上限、Stop Hook 超时（1320s）与失败工具调用过滤。\n- **修复控制面板与 MCP Schema 缺口**：`modules_manage` 补齐 `id` 参数、`gate_model` 补齐 `maxInputChars` 参数（同时保持 `projectTools` 字节预算 `< 13,500 B`）、HTTP/wire Schema 支持不限时预算值；修复 Antigravity 无 `roots` 模式下 `project_pick_folder` / `project_recent` 被 `isToolVisibleInCatalog` 误拦的问题（`tools/list` 与 `callTool` 共享 `hostExtraTools()` 单一清单）；修复面板历史基线点击报错处理、`[object HTMLSpanElement]` 渲染、多处 `el()` 传参错误、`preview.ontoggle` 忙碌态等待与升级完成刷新提示；修复项目级 `enabledSkills` 启用状态覆盖全局禁用且不污染全局配置。",
   "files": {
     ".antigravity-plugin/plugin.json": {
@@ -155,12 +155,12 @@
       "size": 405
     },
     "hooks/antigravity.mjs": {
-      "sha256": "34bead70d12940b4e3c8e4975fd4f383c1b40118a86febe77dedeedd46bc03dd",
-      "size": 6734
+      "sha256": "7feec24f480f58d081efeb5a048df6f6262d1d24c27a0b4cdaeb4fe7c7f2122d",
+      "size": 7172
     },
     "hooks/gate-hook.mjs": {
-      "sha256": "67a7975d53d27a4734c372fc8c445534ee942083bb86f2fd0b8cd34086da48e6",
-      "size": 6674
+      "sha256": "5caf954d1de904932f490c32cee1198a9134bc2c0b457af8c886b2423eb92b45",
+      "size": 7341
     },
     "hooks/hooks.json": {
       "sha256": "46c2db198438f963a855477aeddfc0c1cc227b4ac52e441e921aa909235d2fa3",
@@ -275,8 +275,8 @@
       "size": 6769
     },
     "lib/git-status-cache.mjs": {
-      "sha256": "721bab1084b38bc9fca6361e76484ff31624da03e284320b479ea927e43b111d",
-      "size": 15039
+      "sha256": "89ad41023eac9b2b74c991a5eabe8fcdac6aa5e0c234cd91c42fabf25384bd50",
+      "size": 15494
     },
     "lib/git-write-guard.cjs": {
       "sha256": "5e9a278964696989b786ea4ccb06789653b05b0cc211f2e0d67bef7f4dc2fb6e",
@@ -347,16 +347,16 @@
       "size": 11847
     },
     "lib/secret-store.mjs": {
-      "sha256": "53f12cec0ef8647ab7f4a609379447678e4865a1dc1c90d4dbe87daaf6665942",
-      "size": 10721
+      "sha256": "6c980dad4e840649571a08682a187700f769f3d1a4adc7b2cc1476b7d6e27cee",
+      "size": 10761
     },
     "lib/smart-schedule.mjs": {
       "sha256": "601d955ba3dcc6780949aeb00342f35436d27a2d128525830318dd94469bd21b",
       "size": 16322
     },
     "lib/task-assets.mjs": {
-      "sha256": "7b9f090fe244b34afab213b93e7606fc6da6d32b6af1c828a386740c8baf1aa1",
-      "size": 16230
+      "sha256": "220500b9d12ab749b08b48dfd684efe0de5544b12cc7435706e0be89d6a8fd99",
+      "size": 17439
     },
     "lib/task-backfill.mjs": {
       "sha256": "78068d4dbc5fc203a4d5966d0c02eb899a0feb05050ce4b5a3d2583baa4bb668",

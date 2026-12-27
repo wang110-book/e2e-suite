@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { tmpProject, cleanup, commitFixture } from '../harness/project.mjs'
 import {
   parsePorcelainV2,
@@ -14,6 +15,8 @@ import {
   resetGitStatusCacheStats,
 } from '../../e2e-suite/lib/git-status-cache.mjs'
 import { headRevision, markEdit, status } from '../../e2e-suite/lib/gate-core.mjs'
+import { inventory, clearAssetCache } from '../../e2e-suite/lib/task-assets.mjs'
+import { writeSecret, readSecret, clearSecretCache } from '../../e2e-suite/lib/secret-store.mjs'
 
 const tmpDir = prefix => fs.mkdtempSync(path.join(os.tmpdir(), prefix))
 
@@ -169,4 +172,70 @@ test('headRevision fast path matches git rev-parse HEAD across branch, detached 
   execFileSync('git', ['checkout', '--detach', expected], { cwd: repo, windowsHide: true })
   assert.equal(headRevision(repo), expected)
   assert.ok(getGitStatusCacheStats().fastHeads >= 2)
+})
+
+test('macKeychainWrite falls back to file-0600 when security exits 0 with non-empty stderr', t => {
+  const dir = tmpDir('e2e-mac-stderr-')
+  t.after(() => {
+    clearSecretCache()
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+  const secretFile = path.join(dir, 'mac.secret.json')
+  const failingExec = () => ({ status: 0, stdout: '', stderr: 'security: SecKeychainItemCreateFromContent: User interaction is not allowed.\n' })
+  const written = writeSecret(secretFile, 'sk-headless-mac-test', { platform: 'darwin', exec: failingExec, env: {} })
+  assert.equal(written.backend, 'file-0600')
+  const read = readSecret(secretFile, { platform: 'darwin', exec: failingExec, env: {} })
+  assert.equal(read.apiKey, 'sk-headless-mac-test')
+  assert.equal(read.backend, 'file-0600')
+})
+
+test('inventory reuses cached tracked ls-files with valid git-status-cache and still throws on deleted file', t => {
+  const root = tmpProject({
+    'a.mjs': 'export const a = 1\n',
+    'tests/a.test.mjs': "import test from 'node:test'; import { a } from '../a.mjs'; test('a', () => a)\n",
+  })
+  t.after(() => {
+    clearAssetCache()
+    invalidateGitStatusCache()
+    cleanup(root)
+  })
+  commitFixture(root)
+  clearAssetCache()
+  invalidateGitStatusCache()
+
+  const snap1 = getGitStatusSync(root, { needPrefix: true })
+  assert.equal(snap1.ok, true)
+  const inv1 = inventory(root, new Map())
+  assert.ok(Object.hasOwn(inv1.hashes, 'a.mjs'))
+  assert.ok(Object.hasOwn(inv1.hashes, 'tests/a.test.mjs'))
+
+  // Add untracked file and refresh git-status-cache -> inventory includes it via snap.entries
+  fs.writeFileSync(path.join(root, 'b.mjs'), 'export const b = 2\n')
+  invalidateGitStatusCache(root)
+  getGitStatusSync(root, { fresh: true, needPrefix: true })
+  const inv2 = inventory(root, new Map())
+  assert.ok(Object.hasOwn(inv2.hashes, 'b.mjs'))
+
+  // Delete a tracked file -> inventory must still throw
+  fs.unlinkSync(path.join(root, 'a.mjs'))
+  assert.throws(() => inventory(root, new Map()))
+})
+
+test('antigravity.mjs lazy fast-path handles non-write PostToolUse and non-idle Stop cleanly', () => {
+  const hookPath = fileURLToPath(new URL('../../e2e-suite/hooks/antigravity.mjs', import.meta.url))
+  const r1 = spawnSync(process.execPath, [hookPath], {
+    encoding: 'utf8',
+    windowsHide: true,
+    input: JSON.stringify({ hookEventName: 'PostToolUse', toolCall: { name: 'read_file' }, workspacePaths: [process.cwd()] }),
+  })
+  assert.equal(r1.status, 0, r1.stderr)
+  assert.deepEqual(JSON.parse(r1.stdout), {})
+
+  const r2 = spawnSync(process.execPath, [hookPath], {
+    encoding: 'utf8',
+    windowsHide: true,
+    input: JSON.stringify({ hookEventName: 'Stop', fullyIdle: false, terminationReason: 'NO_TOOL_CALL', workspacePaths: [process.cwd()] }),
+  })
+  assert.equal(r2.status, 0, r2.stderr)
+  assert.deepEqual(JSON.parse(r2.stdout), { decision: 'stop' })
 })

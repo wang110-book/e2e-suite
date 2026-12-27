@@ -4,6 +4,7 @@ import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
+import { peekValidGitStatus, readGitIndexSignature } from './git-status-cache.mjs'
 
 export const hash = value => createHash('sha256').update(value).digest('hex')
 export const isTest = file => /(?:^|\/)(?:test_[^/]+\.py|[^/]+_test\.py|test\.[cm]?js|[^/]+\.(test|spec)\.[cm]?js)$/.test(file)
@@ -66,9 +67,24 @@ export function testNames(file, text) {
 
 // 单进程、单项目的内容索引。每次仍重新枚举、验证路径并读取字节，不依赖 mtime。
 let cache = new Map(), cachedRoot
+const trackedFilesCache = new Map()
+const MAX_TRACKED_CACHE = 16
 export function clearAssetCache() {
   cache.clear()
+  trackedFilesCache.clear()
   cachedRoot = undefined
+}
+function trackedFilesCached(root, indexSig) {
+  const normRoot = process.platform === 'win32' ? path.resolve(root).toLowerCase().replaceAll('\\', '/') : path.resolve(root)
+  const key = `${normRoot}|${indexSig}`
+  if (trackedFilesCache.has(key)) return trackedFilesCache.get(key)
+  const tracked = git(root, '--no-optional-locks', 'ls-files', '-z', '--cached', '--', '.')
+    .split('\0').filter(Boolean)
+  if (trackedFilesCache.size >= MAX_TRACKED_CACHE) {
+    trackedFilesCache.delete(trackedFilesCache.keys().next().value)
+  }
+  trackedFilesCache.set(key, tracked)
+  return tracked
 }
 function parseFile(file, raw, digest) {
   count('parsedFiles')
@@ -132,8 +148,17 @@ export function handoffInventory(root, initial, paths) {
 export const taskEntries=['package.json','pytest.ini','pyproject.toml','setup.cfg','tox.ini']
 
 export function inventory(root, graph) {
-  const files = [...new Set(git(root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '.')
-    .split('\0').filter(Boolean))]
+  let files
+  const snap = peekValidGitStatus(root, { needPrefix: true })
+  const indexSig = snap?.ok && snap.isRepo && !snap.unparsed ? readGitIndexSignature(root) : null
+  if (snap && indexSig) {
+    const tracked = trackedFilesCached(root, indexSig)
+    const untracked = snap.entries.filter(e => e.xy === '??' && e.exactPrefixMatch).map(e => e.relPath)
+    files = [...new Set([...tracked, ...untracked])]
+  } else {
+    files = [...new Set(git(root, '--no-optional-locks', 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '.')
+      .split('\0').filter(Boolean))]
+  }
   const sources = files.filter(indexed)
   const assets = indexFiles(root, sources, graph)
   // 复用旧证据前，旧运行与本次核对均不得存在未纳入快照的 Git 输入。

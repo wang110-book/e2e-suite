@@ -2,10 +2,6 @@
 // Native Antigravity hooks run in the plugin directory, not the workspace.
 import fs from 'node:fs'
 import path from 'node:path'
-import { log, markEdit, runGate, stateFor, shouldBlockFakeGreen } from '../lib/gate-core.mjs'
-import { ensureAutoBaseline } from '../lib/auto-baseline.mjs'
-import { finishManaged } from '../lib/managed.mjs'
-import { hostSession, settingsFor } from '../lib/project-store.mjs'
 
 const writes = new Set(['write_file','edit_file','write_to_file','replace_file_content','multi_replace_file_content'])
 const completed = new Set(['NO_TOOL_CALL','TERMINAL_STEP_TYPE'])
@@ -28,7 +24,7 @@ function inside(root, target) {
   return !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..'+path.sep)
 }
 
-function onEdit(input, roots, session) {
+async function onEdit(input, roots, session) {
   const call = input.toolCall
   if (!writes.has(call?.name)) return
   const file = call.args?.Path ?? call.args?.TargetFile
@@ -39,6 +35,11 @@ function onEdit(input, roots, session) {
   if (!target || !statSafe(target)?.isFile()) return
   const root = roots.find(dir=>inside(dir,target))
   if (!root) return
+  const [{ settingsFor }, { markEdit }, { ensureAutoBaseline }] = await Promise.all([
+    import('../lib/project-store.mjs'),
+    import('../lib/gate-core.mjs'),
+    import('../lib/auto-baseline.mjs'),
+  ])
   const {values} = settingsFor(root,session)
   if (!values.level) return
   const {nsWarning} = markEdit(root,target)
@@ -48,13 +49,19 @@ function onEdit(input, roots, session) {
   }
 }
 
-function check(root, session) {
+async function check(root, session) {
+  const { log, runGate, stateFor, shouldBlockFakeGreen } = await import('../lib/gate-core.mjs')
   const st = stateFor(root)
   if (process.env.TEST_GATE_SKIP === '1') {
     fs.rmSync(st.markerPath,{force:true})
     log(st,'SKIP env — 跳过一次')
     return
   }
+  const [{ finishManaged }, { settingsFor }, { ensureAutoBaseline }] = await Promise.all([
+    import('../lib/managed.mjs'),
+    import('../lib/project-store.mjs'),
+    import('../lib/auto-baseline.mjs'),
+  ])
   const result = finishManaged(root,root,session) || runGate(root,{workspace:root,session})
   const {values} = settingsFor(root,session)
   if (values.level > 0 && values.autoBaseline !== false) {
@@ -73,19 +80,22 @@ function check(root, session) {
   }
 }
 
-function handle(input) {
+async function handle(input) {
   const stop = input.hookEventName === 'Stop'
   const reply = stop ? {decision:'stop'} : {}
   if ((!stop && input.hookEventName !== 'PostToolUse') || input.error) return reply
+  if (!stop && !writes.has(input.toolCall?.name)) return reply
   if (stop && (input.fullyIdle !== true || !completed.has(input.terminationReason) ||
       (input.rootConversationId && input.rootConversationId !== input.conversationId))) return reply
   if (!Array.isArray(input.workspacePaths)) return reply
   const roots = [...new Set(input.workspacePaths.map(localPath).filter(root=>
     root && root !== path.parse(root).root && statSafe(root)?.isDirectory()))].sort((a,b)=>b.length-a.length)
+  if (!roots.length) return reply
+  const { hostSession } = await import('../lib/project-store.mjs')
   const conversation = input.rootConversationId || input.conversationId
   const session = hostSession() || (typeof conversation === 'string' && conversation ? conversation : undefined)
   if (!stop) {
-    onEdit(input,roots,session)
+    await onEdit(input,roots,session)
     return reply
   }
   // Each mounted root keeps its own settings, baseline and history. The gate
@@ -93,7 +103,7 @@ function handle(input) {
   const failures = []
   for (const root of roots) {
     try {
-      const failure = check(root,session)
+      const failure = await check(root,session)
       if (failure) failures.push(failure)
     } catch (e) {
       warn('收工检查异常，本次未验证。'+e.message)
@@ -132,7 +142,7 @@ try {
     raw += chunk
     if (Buffer.byteLength(raw, 'utf8') > MAX_STDIN_BYTES) throw Error('事件输入超出上限')
   }
-  response = handle(JSON.parse(raw))
+  response = await handle(JSON.parse(raw))
 } catch (e) {
   warn('无法处理收工事件，本次未验证。'+e.message)
 }
