@@ -1698,10 +1698,10 @@ function estimateExpectedTotal(projectRoot, workspace, protection, selection, ex
     ...(out ? { tail: redactDiagnostic(out).slice(-3000) } : {}) })
 }
 
-export function status(projectRoot) {
+export function status(projectRoot, opts = {}) {
   const st = stateFor(projectRoot)
   pruneStaleMarker(projectRoot, st)
-  const plan = detect(projectRoot)
+  const plan = opts.plan !== undefined ? opts.plan : detect(projectRoot)
   let dirty = []
   try { dirty = [...new Set(fs.readFileSync(st.markerPath, 'utf8').trim().split('\n').filter(Boolean))] } catch {}
   let baseline = null

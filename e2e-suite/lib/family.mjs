@@ -161,6 +161,9 @@ function summarizeSkill(md) {
   return heading ? heading[1].trim().slice(0, 120) : ''
 }
 
+const skillMdCache = new Map()
+const MAX_SKILL_CACHE = 128
+
 export function discoverFamily(projectRoot, { includeDisabled = false } = {}) {
   const members = []
   const seen = new Set()
@@ -179,11 +182,25 @@ export function discoverFamily(projectRoot, { includeDisabled = false } = {}) {
       if (seen.has(d)) continue
       const skillDir = path.join(root, d)
       const f = path.join(skillDir, 'SKILL.md')
-      let md
-      try { md = fs.readFileSync(f, 'utf8') } catch { continue }
-      if (CONTRACT_DETACHED.test(md)) continue
+      let st
+      try { st = fs.statSync(f) } catch { continue }
+      let parsed = skillMdCache.get(f)
+      if (!parsed || parsed.mtimeMs !== st.mtimeMs || parsed.size !== st.size) {
+        let md
+        try { md = fs.readFileSync(f, 'utf8') } catch { continue }
+        const detached = CONTRACT_DETACHED.test(md)
+        const contract = !detached && CONTRACT_HEAD.test(md) ? parseContract(md) : null
+        const description = !detached ? summarizeSkill(md) : ''
+        parsed = { mtimeMs: st.mtimeMs, size: st.size, detached, contract, description }
+        if (skillMdCache.size >= MAX_SKILL_CACHE) {
+          const oldest = skillMdCache.keys().next().value
+          if (oldest !== undefined) skillMdCache.delete(oldest)
+        }
+        skillMdCache.set(f, parsed)
+      }
+      if (parsed.detached) continue
 
-      const c = CONTRACT_HEAD.test(md) ? parseContract(md) : null
+      const c = parsed.contract
       if (!c) {
         if (!includeDisabled || !managed) continue
         const backup = readJsonSafe(path.join(skillDir, 'contract-backup.json'))
@@ -198,7 +215,7 @@ export function discoverFamily(projectRoot, { includeDisabled = false } = {}) {
           catalog: !!catalog,
           hasContract: false,
           enabled: false,
-          description: summarizeSkill(md),
+          description: parsed.description,
           ...fallbackContract,
         })
         continue
@@ -215,7 +232,7 @@ export function discoverFamily(projectRoot, { includeDisabled = false } = {}) {
         catalog: !!catalog,
         hasContract: true,
         enabled: !isDisabled,
-        description: summarizeSkill(md),
+        description: parsed.description,
         ...c,
       })
     }

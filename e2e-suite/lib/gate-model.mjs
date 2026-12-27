@@ -6,7 +6,7 @@ import { redactDiagnostic } from './diagnostics.mjs'
 import { randomUUID } from 'node:crypto'
 import { projectDir, runDetail, atomicWriteJson } from './project-store.mjs'
 import { l5Summary, recordExtraSummaryCall } from './l5-assets.mjs'
-import { readSecret, writeSecret, deleteSecret, secretBackendLabel } from './secret-store.mjs'
+import { readSecret, readSecretMeta, writeSecret, deleteSecret, secretBackendLabel } from './secret-store.mjs'
 
 const MAX_RESPONSE_BYTES = 1024 * 1024
 
@@ -423,7 +423,7 @@ export function parseTolerantJson(rawText, schemaSpec = {}) {
     : { ok: true, value: out, repaired, errors: [] }
 }
 
-function resolveRaw(root) {
+function readMergedConfig(root) {
   const readLayer = scope => Object.fromEntries(Object.entries(readJson(pathsFor(root, scope).config, {}))
     .filter(([key]) => Object.hasOwn(DEFAULTS, key)))
   const globalCfg = readLayer('global')
@@ -443,6 +443,11 @@ function resolveRaw(root) {
     else merged[k] = v
     sources[k] = 'project'
   }
+  return { merged, sources, globalCfg, projectCfg }
+}
+
+function resolveRaw(root) {
+  const { merged, sources, globalCfg, projectCfg } = readMergedConfig(root)
   const projectSecret = readSecret(pathsFor(root, 'project').secret)
   const globalSecret = readSecret(pathsFor(root, 'global').secret)
   const storedKey = projectSecret?.apiKey || globalSecret?.apiKey || ''
@@ -452,8 +457,23 @@ function resolveRaw(root) {
   return { merged, sources, storedKey, secretSource, activeKey, globalCfg, projectCfg, globalSecret, projectSecret }
 }
 
+function resolveConfigMeta(root) {
+  const { merged, sources, globalCfg, projectCfg } = readMergedConfig(root)
+  const projectSecret = readSecretMeta(pathsFor(root, 'project').secret)
+  const globalSecret = readSecretMeta(pathsFor(root, 'global').secret)
+  const secretSource = projectSecret?.hasApiKey ? 'project' : globalSecret?.hasApiKey ? 'global' : null
+  const envKey = merged.authMode === 'env' && merged.apiKeyEnv ? (process.env[merged.apiKeyEnv] || '') : ''
+  const hasActiveKey = merged.authMode === 'env' ? Boolean(envKey) : merged.authMode === 'api-key' ? Boolean(secretSource) : false
+  const apiKeyPreview = merged.authMode === 'env'
+    ? maskKey(envKey)
+    : merged.authMode === 'api-key'
+      ? (secretSource === 'project' ? projectSecret.apiKeyPreview : secretSource === 'global' ? globalSecret.apiKeyPreview : null)
+      : null
+  return { merged, sources, secretSource, hasActiveKey, apiKeyPreview, globalCfg, projectCfg, globalSecret, projectSecret }
+}
+
 export function gateModelConfig(root) {
-  const { merged, sources, secretSource, activeKey, globalCfg, projectCfg, globalSecret, projectSecret } = resolveRaw(root)
+  const { merged, sources, secretSource, hasActiveKey, apiKeyPreview, globalCfg, projectCfg, globalSecret, projectSecret } = resolveConfigMeta(root)
   const usage = readUsage(root)
   let recent = []
   try {
@@ -461,19 +481,19 @@ export function gateModelConfig(root) {
     recent = Array.isArray(list) ? list.slice(-5) : []
   } catch { recent = [] }
   const secretBackend = merged.authMode === 'env'
-    ? (activeKey ? 'env' : null)
+    ? (hasActiveKey ? 'env' : null)
     : (secretSource === 'project' ? projectSecret?.backend : secretSource === 'global' ? globalSecret?.backend : null) || null
   return {
     ...merged,
     sources,
     layers: { global: globalCfg, project: projectCfg, defaults: { ...DEFAULTS } },
     secrets: {
-      global: { hasApiKey: !!globalSecret?.apiKey, apiKeyPreview: maskKey(globalSecret?.apiKey), backend: globalSecret?.backend || null },
-      project: { hasApiKey: !!projectSecret?.apiKey, apiKeyPreview: maskKey(projectSecret?.apiKey), backend: projectSecret?.backend || null },
+      global: { hasApiKey: Boolean(globalSecret?.hasApiKey), apiKeyPreview: globalSecret?.apiKeyPreview || null, backend: globalSecret?.backend || null },
+      project: { hasApiKey: Boolean(projectSecret?.hasApiKey), apiKeyPreview: projectSecret?.apiKeyPreview || null, backend: projectSecret?.backend || null },
     },
-    hasApiKey: !!activeKey,
-    apiKeyPreview: maskKey(activeKey),
-    apiKeySource: merged.authMode === 'env' ? (activeKey ? 'env:' + merged.apiKeyEnv : null) : (activeKey ? secretSource : null),
+    hasApiKey: hasActiveKey,
+    apiKeyPreview,
+    apiKeySource: merged.authMode === 'env' ? (hasActiveKey ? 'env:' + merged.apiKeyEnv : null) : (hasActiveKey ? secretSource : null),
     secretBackend,
     secretBackendLabel: secretBackendLabel(secretBackend),
     callsToday: usage.count,

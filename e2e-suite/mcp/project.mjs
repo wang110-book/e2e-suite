@@ -594,7 +594,8 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
       }
       if (args.action === 'apply') {
         const cfg = settingsFor(root, session)
-        const runner = detect(root)?.runner || null
+        const detectedPlan = detect(root)
+    const runner = detectedPlan?.runner || null
         const baseline = protectionFor(root)
         const cap = capabilities(cfg.values, !!runner, !!baseline && baseline.runner === runner, cfg.layers)
         return applyCandidate(root, session, args.candidateId, { capLevel: cap.level })
@@ -743,7 +744,8 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
     const brief = compact && name === 'project_overview'
     const warnings = []
     const config = settingsFor(root, session, {}, !brief)
-    const runner = detect(root)?.runner || null
+    const detectedPlan = detect(root)
+    const runner = detectedPlan?.runner || null
     let baseline = null
     try { baseline = protectionFor(root) }
     catch (e) { warnings.push('保护基线读取失败：' + e.message) }
@@ -752,7 +754,9 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
     if (name === 'settings_get') return { project, ...config, sessionAvailable: !!session }
     const observed=[]
     const window = listRuns(root, { limit: brief ? 1 : 50 }, brief ? undefined : run=>observed.push(run))
-    const runs = window.items.length > 10 ? listRuns(root) : window
+    const runs = window.items.length > 10
+      ? { items: window.items.slice(0, 10), next: 10, unreadable: window.unreadable }
+      : window
     const protection = baseline && { id: baseline.id, at: baseline.at, commit: baseline.commit, requirement: baseline.requirement,
       total: baseline.total, failing: baseline.failing.length, skipped: baseline.skipped }
     let task = null
@@ -776,7 +780,7 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
     const old = !config.changes.project.length && legacy(root, 'preview.json')
     let gateStatus = null
     try {
-      const st = status(root)
+      const st = status(root, { plan: detectedPlan })
       gateStatus = {
         dirty: st.dirty || [],
         hasBaseline: !!st.baseline,

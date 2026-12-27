@@ -372,14 +372,43 @@ export function protectionDetail(root, historyId = null) {
   }
 }
 
+const runRecordCache = new Map()
+const MAX_RUN_CACHE = 256
+const casesTailCache = new Map()
+const MAX_TAIL_CACHE = 32
+
+function readCachedRunFile(file) {
+  const st = fs.statSync(file)
+  const cached = runRecordCache.get(file)
+  if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+    return cached.record
+  }
+  const record = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''))
+  if (runRecordCache.size >= MAX_RUN_CACHE) {
+    const oldest = runRecordCache.keys().next().value
+    if (oldest !== undefined) runRecordCache.delete(oldest)
+  }
+  runRecordCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, record })
+  return record
+}
+
 export function runDetail(root, id) {
   if (typeof id !== 'string' || !/^\d{13}-[0-9a-f-]{36}$/.test(id)) throw Error('运行 ID 无效')
-  const record = read(path.join(projectDir(root), 'runs', id + '.json'))
+  const file = path.join(projectDir(root), 'runs', id + '.json')
+  let record
+  try { record = readCachedRunFile(file) }
+  catch (e) {
+    if (e.code === 'ENOENT') { runRecordCache.delete(file); record = null }
+    else throw Error('无法读取 ' + path.basename(file) + '，请检查格式或文件权限')
+  }
   if (!record || record.id !== id) throw Error('当前项目中找不到这次运行')
-  if (record.tail) record.tail = redactDiagnostic(record.tail)
   const reviews = path.join(projectDir(root),'reviews')
   const review = read(path.join(reviews,id+'.human.json'),null) || read(path.join(reviews,id+'.json'),null)
-  return review ? { ...record, review } : record
+  return {
+    ...record,
+    ...(record.tail ? { tail: redactDiagnostic(record.tail) } : {}),
+    ...(review ? { review } : {}),
+  }
 }
 
 export function saveRunEvidence(root, id, bundle) {
@@ -404,14 +433,31 @@ export function listRuns(root, { session, offset = 0, limit = 10, decision, modu
     if (boundary !== undefined && !Number.isSafeInteger(boundary)) throw Error('时间范围应为毫秒时间戳')
   }
   if (from >= until) throw Error('结束时间必须晚于开始时间')
-  const files = list(path.join(projectDir(root), 'runs'), /^\d{13}-[0-9a-f-]{36}\.json$/)
+  const pDir = projectDir(root)
+  const runsDir = path.join(pDir, 'runs')
+  const reviewsDir = path.join(pDir, 'reviews')
+  let reviewFiles
+  try { reviewFiles = new Set(fs.readdirSync(reviewsDir)) }
+  catch { reviewFiles = new Set() }
+  const files = list(runsDir, /^\d{13}-[0-9a-f-]{36}\.json$/)
   const items = []
   let unreadable = 0
   let index = offset
   while (index < files.length && items.length < limit) {
-    let record
-    try { record = runDetail(root, files[index++].slice(0, -5)) }
-    catch { unreadable++; continue }
+    const fname = files[index++]
+    const runId = fname.slice(0, -5)
+    let baseRecord
+    try {
+      baseRecord = readCachedRunFile(path.join(runsDir, fname))
+      if (!baseRecord || baseRecord.id !== runId) throw Error('invalid')
+    } catch { unreadable++; continue }
+    let review = null
+    if (reviewFiles.has(runId + '.human.json')) {
+      try { review = read(path.join(reviewsDir, runId + '.human.json'), null) } catch {}
+    } else if (reviewFiles.has(runId + '.json')) {
+      try { review = read(path.join(reviewsDir, runId + '.json'), null) } catch {}
+    }
+    const record = review ? { ...baseRecord, review } : baseRecord
     if (session && record.session !== sessionKey(session)) continue
     if (unreviewed && (record.decision !== 'block' || record.review)) continue
     if (decision && record.decision !== decision) continue
@@ -443,7 +489,14 @@ export function writeRunningProgress(root, data, owner=localOwner) {
 }
 export function clearRunningProgress(root, owner=localOwner) {
   if (!root) return
-  try { fs.unlinkSync(runningProgressPath(root,owner)) } catch {}
+  try {
+    const file = runningProgressPath(root, owner)
+    try {
+      const item = JSON.parse(fs.readFileSync(file, 'utf8'))
+      if (item?.casesFile) casesTailCache.delete(item.casesFile)
+    } catch {}
+    fs.unlinkSync(file)
+  } catch {}
 }
 export function readRunningProgress(root, owner) {
   if (!root) return null
@@ -464,21 +517,46 @@ export function readRunningProgress(root, owner) {
   let completed = 0, passed = 0, failed = 0, currentFile = null
   if (data.casesFile) {
     try {
-      const raw = fs.readFileSync(data.casesFile, 'utf8')
-      const lines = raw.split('\n')
-      // 若末尾未以换行结尾，忽略半截行以免误报 JSON 解析错误
-      if (!raw.endsWith('\n')) lines.pop()
-      for (const line of lines) {
-        if (!line.trim()) continue
-        try {
-          const ev = JSON.parse(line)
-          if (!ev) continue
-          completed++
-          if (ev.outcome === 'passed') passed++
-          else if (ev.outcome === 'failing') failed++
-          if (ev.file) currentFile = path.basename(String(ev.file))
-        } catch {}
+      const st = fs.statSync(data.casesFile)
+      let state = casesTailCache.get(data.casesFile)
+      if (!state || st.size < state.offset) {
+        state = { offset: 0, partial: '', completed: 0, passed: 0, failed: 0, currentFile: null }
       }
+      if (st.size > state.offset) {
+        const len = st.size - state.offset
+        const buf = Buffer.allocUnsafe(len)
+        const fd = fs.openSync(data.casesFile, 'r')
+        try {
+          fs.readSync(fd, buf, 0, len, state.offset)
+        } finally {
+          fs.closeSync(fd)
+        }
+        const chunkText = state.partial + buf.toString('utf8')
+        const lines = chunkText.split('\n')
+        // Keep trailing incomplete line until the next newline arrives.
+        state.partial = lines.pop() ?? ''
+        for (const line of lines) {
+          if (!line.trim()) continue
+          try {
+            const ev = JSON.parse(line)
+            if (!ev) continue
+            state.completed++
+            if (ev.outcome === 'passed') state.passed++
+            else if (ev.outcome === 'failing') state.failed++
+            if (ev.file) state.currentFile = path.basename(String(ev.file))
+          } catch {}
+        }
+        state.offset = st.size
+      }
+      if (casesTailCache.size >= MAX_TAIL_CACHE && !casesTailCache.has(data.casesFile)) {
+        const oldest = casesTailCache.keys().next().value
+        if (oldest !== undefined) casesTailCache.delete(oldest)
+      }
+      casesTailCache.set(data.casesFile, state)
+      completed = state.completed
+      passed = state.passed
+      failed = state.failed
+      currentFile = state.currentFile
     } catch {}
   }
   const total = Number.isFinite(data.expectedTotal) && data.expectedTotal > 0 ? data.expectedTotal : null

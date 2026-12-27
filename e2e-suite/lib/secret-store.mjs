@@ -34,6 +34,12 @@ export function secretBackendLabel(backend) {
   return BACKEND_LABELS[backend] || '未保存'
 }
 
+export function maskKeyPreview(key) {
+  if (typeof key !== 'string' || !key.length) return null
+  if (key.length < 12) return '***'
+  return key.slice(0, 3) + '***' + key.slice(-4)
+}
+
 export function clearSecretCache() {
   cache.clear()
 }
@@ -154,6 +160,7 @@ export function writeSecret(secretPath, apiKey, opts = {}) {
   const { platform, env, exec } = resolveOpts(opts)
   const key = path.resolve(secretPath)
   const value = String(apiKey || '')
+  const preview = maskKeyPreview(value)
   const updatedAt = new Date().toISOString()
   const forced = env?.E2E_SUITE_SECRET_BACKEND
   let record = null
@@ -162,30 +169,63 @@ export function writeSecret(secretPath, apiKey, opts = {}) {
     if (platform === 'win32') {
       try {
         const ciphertext = dpapiProtect(value, { exec, env })
-        record = { schemaVersion: 2, backend: 'win-dpapi', ciphertext, updatedAt }
+        record = { schemaVersion: 2, backend: 'win-dpapi', ciphertext, preview, updatedAt }
       } catch {}
     } else if (platform === 'darwin') {
       try {
         const account = accountIdFor(key)
         macKeychainWrite(account, value, { exec })
-        record = { schemaVersion: 2, backend: 'macos-keychain', service: KEYCHAIN_SERVICE, account, updatedAt }
+        record = { schemaVersion: 2, backend: 'macos-keychain', service: KEYCHAIN_SERVICE, account, preview, updatedAt }
       } catch {}
     } else if (platform === 'linux' && env?.DBUS_SESSION_BUS_ADDRESS) {
       try {
         const account = accountIdFor(key)
         linuxSecretWrite(account, value, { exec })
-        record = { schemaVersion: 2, backend: 'linux-secret-service', service: KEYCHAIN_SERVICE, account, updatedAt }
+        record = { schemaVersion: 2, backend: 'linux-secret-service', service: KEYCHAIN_SERVICE, account, preview, updatedAt }
       } catch {}
     }
   }
 
   if (!record) {
-    record = { schemaVersion: 2, backend: 'file-0600', apiKey: value, updatedAt }
+    record = { schemaVersion: 2, backend: 'file-0600', apiKey: value, preview, updatedAt }
   }
   const raw = JSON.stringify(record, null, 2)
   atomicWriteFile(key, raw, { mode: 0o600 })
   cache.set(key, { raw, apiKey: value, backend: record.backend, updatedAt })
-  return { backend: record.backend, updatedAt }
+  return { backend: record.backend, preview, updatedAt }
+}
+
+export function readSecretMeta(secretPath, opts = {}) {
+  const key = path.resolve(secretPath)
+  let raw
+  try { raw = fs.readFileSync(key, 'utf8') }
+  catch (e) {
+    if (e.code === 'ENOENT') { cache.delete(key); return null }
+    throw Error('无法读取密钥文件，请检查格式或文件权限')
+  }
+  let data
+  try { data = JSON.parse(raw.replace(/^\uFEFF/, '')) }
+  catch { return null }
+  if (!data || typeof data !== 'object') return null
+  if (data.schemaVersion === 2 && data.backend && typeof data.preview === 'string') {
+    return {
+      hasApiKey: Boolean(data.preview),
+      apiKeyPreview: data.preview,
+      backend: data.backend,
+      updatedAt: data.updatedAt || null,
+    }
+  }
+  const sec = readSecret(secretPath, opts)
+  if (!sec?.apiKey) return null
+  const preview = maskKeyPreview(sec.apiKey)
+  if (data.schemaVersion === 2 && data.backend && typeof data.preview !== 'string') {
+    try {
+      const upgraded = JSON.stringify({ ...data, preview }, null, 2)
+      atomicWriteFile(key, upgraded, { mode: 0o600 })
+      cache.set(key, { raw: upgraded, apiKey: sec.apiKey, backend: sec.backend, updatedAt: sec.updatedAt })
+    } catch {}
+  }
+  return { hasApiKey: true, apiKeyPreview: preview, backend: sec.backend, updatedAt: sec.updatedAt }
 }
 
 export function readSecret(secretPath, opts = {}) {

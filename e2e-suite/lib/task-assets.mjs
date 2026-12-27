@@ -32,7 +32,7 @@ export function ignoredFiles(root, paths) {
 
 // 所有写入限定在项目真实目录内，不跟随链接，不原地改写硬链接。
 const WIN_RESERVED = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i
-export function localFile(root, file, create = false) {
+function localFileChecked(root, file, create = false, verifiedDirs = null) {
   if (typeof file !== 'string' || !source.test(file) || /[\\:\0\r\n]/.test(file) ||
       file.split('/').some(part => !part || part.startsWith('.') || part === 'node_modules' || /[. ]$/.test(part) || WIN_RESERVED.test(part))) {
     throw Error('需要项目内的相对源文件路径')
@@ -41,15 +41,21 @@ export function localFile(root, file, create = false) {
   const parts = file.split('/')
   for (const [i, part] of parts.entries()) {
     target = path.join(target, part)
-    const stat = fs.lstatSync(target, { throwIfNoEntry: false })
     const last = i === parts.length - 1
+    if (!last && verifiedDirs?.has(target)) continue
+    const stat = fs.lstatSync(target, { throwIfNoEntry: false })
     if (!stat && create) continue
     if (!stat || stat.isSymbolicLink() || (last ? !stat.isFile() || stat.nlink !== 1 : !stat.isDirectory())) {
       throw Error('文件不可用或包含链接：' + file)
     }
+    if (!last && verifiedDirs) verifiedDirs.add(target)
     if (last && stat.size > 1024 * 1024) throw Error('源文件超过 1 MiB：' + file)
   }
   return target
+}
+
+export function localFile(root, file, create = false) {
+  return localFileChecked(root, file, create, null)
 }
 
 export function testNames(file, text) {
@@ -139,10 +145,10 @@ function indexFiles(root, files, graph, testsOnly=false) {
   if (files.length > 5000) throw Error('源文件过多，请在具体模块内建立任务')
   return measure('indexMs', () => {
     const tests = [], methods = [], hashes = Object.create(null)
-    const refs = new Map(), next = new Map()
+    const refs = new Map(), next = new Map(), verifiedDirs = new Set()
     let bytes = 0
     for (const file of files.sort()) {
-      const raw = fs.readFileSync(localFile(root, file))
+      const raw = fs.readFileSync(localFileChecked(root, file, false, verifiedDirs))
       bytes += raw.length
       if (bytes > 64 * 1024 * 1024) throw Error('索引超过 64 MiB，请选择更小的模块')
       const digest = hashes[file] = hash(raw)

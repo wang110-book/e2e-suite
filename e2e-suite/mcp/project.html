@@ -1233,7 +1233,7 @@
   let gateModelDrafts = { project: null, global: null }, lastModelTestResult = null, snapshotGateModelDraft = null
   let toolPacksScope = 'project', designGoalsScope = 'project'
   let listing, browsing = false, trail = [], folderPage, clientName = '', previousProject = null
-  let toastTimer = null, toastPaused = false, statusOwner = null, lastL5Sig = '', lastDiagSig = '', lastFamilySig = ''
+  let toastTimer = null, toastPaused = false, statusOwner = null, lastL5Sig = '', lastDiagSig = '', lastFamilySig = '', lastQualitySig = '', lastQaSig = '', lastModelSig = ''
   let activeRun = null, runProgressTimer = null, liveProgressData = null, liveProgressTimer = null, runInFlight = false
   let viewEpoch = 0, pendingRun = null, progressEpoch = 0
   function leaveProject() {
@@ -3157,7 +3157,7 @@
       toolPacksScope = 'project'
       designGoalsScope = 'project'
       pinnedTask = null
-      lastL5Sig = lastDiagSig = lastFamilySig = ''
+      lastL5Sig = lastDiagSig = lastFamilySig = lastQualitySig = lastQaSig = lastModelSig = ''
       hideTaskList()
       closeTaskForm()
       closeProposal()
@@ -3276,34 +3276,38 @@
     if (!fromPoll || diagSig !== lastDiagSig) { lastDiagSig = diagSig; renderGateDiag(gs) }
 
     if (q) {
-      const qNodes = [
-        stat('收工等待 P95', q.p95Ms == null ? '暂无数据' : formatDuration(q.p95Ms) + ' · ' + q.stopSamples + ' 次'),
-        stat('人工误拦 / 人工复核', q.reviewed ? q.falseBlocks + ' / ' + q.reviewed + ' · ' + (100 * q.falseBlockRate).toFixed(1) + '%' : '暂无人工样本'),
-        stat('模型误拦 / 模型复核', q.modelReviewed ? q.modelFalseBlocks + ' / ' + q.modelReviewed : '暂无模型样本'),
-        stat('未复核拦截', q.samples ? q.unreviewed : '暂无数据'),
-        stat('已报告漏测 / 假绿', q.missed + q.falseGreen ? q.missed + ' / ' + q.falseGreen : '暂无数据'),
-      ]
-      qNodes[0].title = '最近 50 次自动收工检查中，95% 的检查等待时长不超过这个时间'
-      qNodes[1].title = '人工确认为误拦的次数占已复核拦截的比例'
-      qNodes[2].title = '被门禁拦截但还没人工确认原因的运行次数'
-      if (value.reasonBreakdown?.length) {
-        const label = el('p', '近期未一次通过的常见原因（点击可查看对应记录）：')
-        label.className = 'section-sub'
-        label.style.marginTop = '8px'
-        const list = el('div'); list.className = 'reason-list'; list.id = 'reasonBreakdown'
-        for (const item of value.reasonBreakdown.slice(0, 8)) {
-          const b = el('button', `${reasons[item.reason] || item.reason} · ${item.count}`)
-          b.type = 'button'; b.className = 'sm'
-          b.title = '筛选运行记录里这条原因的历史记录'
-          b.onclick = () => {
-            $('filter').value = ''
-            reviewFilterByReason(item.reason, reasons[item.reason] || item.reason)
+      const qualSig = JSON.stringify([q, value.reasonBreakdown || null])
+      if (!fromPoll || qualSig !== lastQualitySig) {
+        lastQualitySig = qualSig
+        const qNodes = [
+          stat('收工等待 P95', q.p95Ms == null ? '暂无数据' : formatDuration(q.p95Ms) + ' · ' + q.stopSamples + ' 次'),
+          stat('人工误拦 / 人工复核', q.reviewed ? q.falseBlocks + ' / ' + q.reviewed + ' · ' + (100 * q.falseBlockRate).toFixed(1) + '%' : '暂无人工样本'),
+          stat('模型误拦 / 模型复核', q.modelReviewed ? q.modelFalseBlocks + ' / ' + q.modelReviewed : '暂无模型样本'),
+          stat('未复核拦截', q.samples ? q.unreviewed : '暂无数据'),
+          stat('已报告漏测 / 假绿', q.missed + q.falseGreen ? q.missed + ' / ' + q.falseGreen : '暂无数据'),
+        ]
+        qNodes[0].title = '最近 50 次自动收工检查中，95% 的检查等待时长不超过这个时间'
+        qNodes[1].title = '人工确认为误拦的次数占已复核拦截的比例'
+        qNodes[2].title = '被门禁拦截但还没人工确认原因的运行次数'
+        if (value.reasonBreakdown?.length) {
+          const label = el('p', '近期未一次通过的常见原因（点击可查看对应记录）：')
+          label.className = 'section-sub'
+          label.style.marginTop = '8px'
+          const list = el('div'); list.className = 'reason-list'; list.id = 'reasonBreakdown'
+          for (const item of value.reasonBreakdown.slice(0, 8)) {
+            const b = el('button', `${reasons[item.reason] || item.reason} · ${item.count}`)
+            b.type = 'button'; b.className = 'sm'
+            b.title = '筛选运行记录里这条原因的历史记录'
+            b.onclick = () => {
+              $('filter').value = ''
+              reviewFilterByReason(item.reason, reasons[item.reason] || item.reason)
+            }
+            list.append(b)
           }
-          list.append(b)
+          qNodes.push(label, list)
         }
-        qNodes.push(label, list)
+        $('quality').replaceChildren(...qNodes)
       }
-      $('quality').replaceChildren(...qNodes)
     }
 
     const isWorkspaceRoot = value.project.workspaceBound === true
@@ -3402,8 +3406,13 @@
     if (!fromPoll || !document.activeElement?.closest?.('#toolPacksPanel')) renderToolPacks(value.modules)
     syncTaskModuleState()
     if (!fromPoll || (!document.activeElement?.closest?.('#designGoalsPanel') && !$('designGoalsPanel')?.querySelector?.('input')?.value?.trim())) renderDesignGoals(value.modules)
-    renderQaPanels(value.qa)
-        if (!modelDirty && (!fromPoll || !document.activeElement?.closest?.('#gateModelPanel'))) renderGateModel(value.gateModel)
+    const qaSig = JSON.stringify(value.qa || null)
+    if (!fromPoll || qaSig !== lastQaSig) { lastQaSig = qaSig; renderQaPanels(value.qa) }
+    const modelSig = JSON.stringify(value.gateModel || null)
+    if (!modelDirty && (!fromPoll || (modelSig !== lastModelSig && !document.activeElement?.closest?.('#gateModelPanel')))) {
+      lastModelSig = modelSig
+      renderGateModel(value.gateModel)
+    }
     editor(switchingProject)
     updateTabIndicators()
     if (!fromPoll) tab(selectedTab)
