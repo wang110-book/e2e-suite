@@ -13,7 +13,7 @@ export function nodeTargets(root, dirty, gitSnap = null) {
     if (!snap.ok || !snap.isRepo) return
     if (snap.entries.some(e => !e.exactPrefixMatch || !dirty.includes(e.relPath))) return
     const graph = new Map()
-    const {tests} = inventory(root,graph)
+    const {tests} = inventory(root, graph, snap)
     const testFiles = new Set(tests.map(t=>t.file))
     const targets = new Set()
     for (const [file,info] of graph) {

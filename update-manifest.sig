@@ -2,5 +2,5 @@
   "schemaVersion": 1,
   "algorithm": "ed25519",
   "keyId": "primary",
-  "signature": "vMojqScJRCWoAc8zqomQdRMwBFahKa7u42DYD72KhgC8hkz3scSdGyXUS22ysDmW8TRKpr0tPip1YF83tccMCw=="
+  "signature": "2vqGBLsPU2XKYUFvMnqGHqK7QW5fj1zaOAIJcTzk5G17+1LCNEXX/hDCGTPrtvbXlzTMQsZWRy7DyuECPhVUCQ=="
 }

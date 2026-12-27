@@ -304,7 +304,7 @@ export function collectSmartNodeTargets(projectRoot, dirtyFiles, opts = {}) {
   let assets
   const graph = new Map()
   try {
-    assets = inventory(projectRoot, graph)
+    assets = inventory(projectRoot, graph, opts.gitSnap || null)
   } catch {
     return null
   }

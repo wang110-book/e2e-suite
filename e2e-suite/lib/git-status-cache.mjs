@@ -195,14 +195,6 @@ export function readGitIndexSignature(root) {
   return statSignature(path.join(gitDirs.gitDir, 'index'))
 }
 
-export function peekValidGitStatus(root, opts = {}) {
-  if (process.env.TEST_GATE_GIT_CHECK === '0') return null
-  const key = normalizeRootKey(root)
-  const curEpoch = currentEpoch(key)
-  const ttlMs = resolveTtlMs(opts.ttlMs)
-  return tryCacheHit(key, opts, curEpoch, ttlMs)
-}
-
 function readGitFingerprint(gitDirs) {
   if (!gitDirs) return null
   try {

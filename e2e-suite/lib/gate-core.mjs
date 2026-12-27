@@ -568,7 +568,7 @@ function selectNode(projectRoot) {
         note: `${mapped.length} 个映射目标`,
       }
     }
-    const transitive = collectSmartNodeTargets(projectRoot, dirtyFiles, { mode: 'transitive', maxRatio: 0.6 })
+    const transitive = collectSmartNodeTargets(projectRoot, dirtyFiles, { mode: 'transitive', maxRatio: 0.6, gitSnap })
     if (transitive?.targets?.length) return transitive
     if (dirtyFiles.every(f => {
       const base = f.split('/').pop() || ''
@@ -1327,7 +1327,7 @@ function evaluateGate(projectRoot, context) {
       Boolean(protection || fs.existsSync(st.everGreenPath)) &&
       (!context.delivery || (context.check?.issue && context.check.issue !== 'frozen-test' && context.check.issue !== 'new-test-required'))) {
     const baseDirect = plan.runner === 'node-test'
-      ? collectSmartNodeTargets(projectRoot, activeSeedFiles, { mode: 'direct', maxRatio: 0.45, requireAllCovered: true })
+      ? collectSmartNodeTargets(projectRoot, activeSeedFiles, { mode: 'direct', maxRatio: 0.45, requireAllCovered: true, gitSnap: context.gitSnap })
       : plan.runner === 'pytest' ? plan.select?.(projectRoot, activeSeedFiles) : null
     const smartDirect = applyL5SelectionRules(projectRoot, activeSeedFiles, plan, baseDirect)
     if (smartDirect?.args) {
@@ -1510,7 +1510,7 @@ function estimateExpectedTotal(projectRoot, workspace, protection, selection, ex
   // Pillar 4B：慢套件需要跑全量时，先跑直接关联测试快筛；若命中真实失败立即拦截，避免白等全量
   let run = null
   if (!selection && !context.prepare && !ci && !context.feedbackOnly && !injectedPlan && isSlowSuite && plan.runner === 'node-test') {
-    const ff = collectSmartNodeTargets(projectRoot, activeSeedFiles, { mode: 'direct', maxRatio: 0.35, maxTargets: 12, requireAllCovered: false })
+    const ff = collectSmartNodeTargets(projectRoot, activeSeedFiles, { mode: 'direct', maxRatio: 0.35, maxTargets: 12, requireAllCovered: false, gitSnap: context.gitSnap })
     if (ff?.targets?.length) {
       const ffStep = { ...plan.test, ...(ff.cmd ? { cmd: ff.cmd } : {}), args: ff.args }
       let phase1

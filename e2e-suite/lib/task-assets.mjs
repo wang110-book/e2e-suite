@@ -4,7 +4,7 @@ import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import { peekValidGitStatus, readGitIndexSignature } from './git-status-cache.mjs'
+import { readGitIndexSignature } from './git-status-cache.mjs'
 
 export const hash = value => createHash('sha256').update(value).digest('hex')
 export const isTest = file => /(?:^|\/)(?:test_[^/]+\.py|[^/]+_test\.py|test\.[cm]?js|[^/]+\.(test|spec)\.[cm]?js)$/.test(file)
@@ -147,13 +147,16 @@ export function handoffInventory(root, initial, paths) {
 
 export const taskEntries=['package.json','pytest.ini','pyproject.toml','setup.cfg','tox.ini']
 
-export function inventory(root, graph) {
+export function inventory(root, graph, gitSnap = null) {
   let files
-  const snap = peekValidGitStatus(root, { needPrefix: true })
-  const indexSig = snap?.ok && snap.isRepo && !snap.unparsed ? readGitIndexSignature(root) : null
-  if (snap && indexSig) {
+  const canReuseSnap = Boolean(
+    gitSnap?.ok && gitSnap.isRepo && !gitSnap.unparsed && gitSnap.hasPrefix &&
+    gitSnap.entries.every(e => e.xy !== '??' || e.exactPrefixMatch)
+  )
+  const indexSig = canReuseSnap ? readGitIndexSignature(root) : null
+  if (canReuseSnap && indexSig) {
     const tracked = trackedFilesCached(root, indexSig)
-    const untracked = snap.entries.filter(e => e.xy === '??' && e.exactPrefixMatch).map(e => e.relPath)
+    const untracked = gitSnap.entries.filter(e => e.xy === '??').map(e => e.relPath)
     files = [...new Set([...tracked, ...untracked])]
   } else {
     files = [...new Set(git(root, '--no-optional-locks', 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '.')

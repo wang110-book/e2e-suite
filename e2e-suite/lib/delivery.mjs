@@ -47,7 +47,7 @@ function snapshot(root, baseline, head, risk, gitSnap = null) {
   if (risk || entries.some(s=>!/^(\?\?| M|M |MM|A |AM)/.test(s)) ||
       changed.some(f=>!/\.[cm]?js$/.test(f) || sensitive.test(f))) return { issue:risk || 'sensitive-change' }
   const graph = new Map()
-  const assets = inventory(root,graph)
+  const assets = inventory(root, graph, snap)
   const tests = new Set(assets.tests.map(t=>t.file))
   if (changed.some(f=>!graph.has(f) || graph.get(f).uncertain || graph.get(f).imports.some(p=>!graph.has(p)))) return { issue:'unknown-dependency' }
   if (changed.some(f=>tests.has(f) && tracked.has(f))) return {issue:'frozen-test'}

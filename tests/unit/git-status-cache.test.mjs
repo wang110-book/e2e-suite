@@ -205,20 +205,27 @@ test('inventory reuses cached tracked ls-files with valid git-status-cache and s
 
   const snap1 = getGitStatusSync(root, { needPrefix: true })
   assert.equal(snap1.ok, true)
-  const inv1 = inventory(root, new Map())
+  const inv1 = inventory(root, new Map(), snap1)
   assert.ok(Object.hasOwn(inv1.hashes, 'a.mjs'))
   assert.ok(Object.hasOwn(inv1.hashes, 'tests/a.test.mjs'))
 
-  // Add untracked file and refresh git-status-cache -> inventory includes it via snap.entries
+  // Write a new untracked file WITHOUT invalidating git-status-cache ->
+  // standalone inventory() MUST immediately observe it (no stale TTL cache).
   fs.writeFileSync(path.join(root, 'b.mjs'), 'export const b = 2\n')
-  invalidateGitStatusCache(root)
-  getGitStatusSync(root, { fresh: true, needPrefix: true })
-  const inv2 = inventory(root, new Map())
+  const invLive = inventory(root, new Map())
+  assert.ok(Object.hasOwn(invLive.hashes, 'b.mjs'))
+
+  // Refresh git-status-cache and pass snap2 explicitly -> inventory includes b.mjs
+  const snap2 = getGitStatusSync(root, { fresh: true, needPrefix: true })
+  assert.equal(snap2.ok, true)
+  const inv2 = inventory(root, new Map(), snap2)
   assert.ok(Object.hasOwn(inv2.hashes, 'b.mjs'))
 
-  // Delete a tracked file -> inventory must still throw
+  // Delete a tracked file -> both standalone and explicit-snap inventory must still throw
   fs.unlinkSync(path.join(root, 'a.mjs'))
+  const snap3 = getGitStatusSync(root, { fresh: true, needPrefix: true })
   assert.throws(() => inventory(root, new Map()))
+  assert.throws(() => inventory(root, new Map(), snap3))
 })
 
 test('antigravity.mjs lazy fast-path handles non-write PostToolUse and non-idle Stop cleanly', () => {
