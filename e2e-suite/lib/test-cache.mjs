@@ -247,6 +247,8 @@ export function importFileCache(projectRoot, runner, snapshot, opts = {}) {
   }
 }
 
+const MAX_PASSED_CASES_PER_FILE = 5000
+
 function buildCaseStats(projectRoot, caseEvents) {
   const stats = new Map()
   if (!Array.isArray(caseEvents)) return stats
@@ -256,12 +258,19 @@ function buildCaseStats(projectRoot, caseEvents) {
     if (!rel) continue
     let s = stats.get(rel)
     if (!s) {
-      s = { total: 0, passed: 0, failing: 0, skipped: 0, failingCases: [] }
+      s = { total: 0, passed: 0, failing: 0, skipped: 0, failingCases: [], passedCases: new Set(), passedCasesOverflow: false }
       stats.set(rel, s)
     }
     s.total += 1
-    if (ev.outcome === 'passed') s.passed += 1
-    else if (ev.outcome === 'skipped') s.skipped += 1
+    if (ev.outcome === 'passed') {
+      s.passed += 1
+      if (typeof ev.name === 'string' && ev.name) {
+        if (!s.passedCases.has(ev.name)) {
+          if (s.passedCases.size >= MAX_PASSED_CASES_PER_FILE) s.passedCasesOverflow = true
+          else s.passedCases.add(ev.name)
+        }
+      }
+    } else if (ev.outcome === 'skipped') s.skipped += 1
     else if (ev.outcome === 'failing') {
       s.failing += 1
       if (typeof ev.name === 'string' && ev.name && s.failingCases.length < 20) {
@@ -332,7 +341,7 @@ export function updateFileCache(projectRoot, runner, opts = {}) {
   let updated = 0
   for (const rel of touched) {
     const prev = cache.files[rel] || null
-    const stats = caseStats.get(rel) || { total: 0, passed: 0, failing: 0, skipped: 0, failingCases: [] }
+    const stats = caseStats.get(rel) || { total: 0, passed: 0, failing: 0, skipped: 0, failingCases: [], passedCases: new Set(), passedCasesOverflow: false }
     const depsSet = normDepsByFile.get(rel)
     const rawDur = fileDurations && typeof fileDurations[rel] === 'number' && Number.isFinite(fileDurations[rel]) && fileDurations[rel] >= 0
       ? Math.round(fileDurations[rel])
@@ -409,8 +418,10 @@ export function updateFileCache(projectRoot, runner, opts = {}) {
         cache.files[rel] = {
           outcome: 'passed',
           cases: stats.total,
+          skipped: stats.skipped,
           failing: 0,
           failingCases: [],
+          passedCases: stats.passedCasesOverflow ? null : [...stats.passedCases].sort(),
           durationMs,
           deps,
           depHashes,

@@ -3,7 +3,7 @@
   "root": "e2e-suite",
   "version": "1.4.9",
   "tag": "v1.4.9",
-  "generatedAt": "2026-12-28T06:07:07.223Z",
+  "generatedAt": "2026-12-28T06:39:26.770Z",
   "notes": "### 安全与权限收敛\n- **封堵 `gate_model` 三条凭据/环境变量外泄链**：`env` 仅允许安全白名单环境变量；修改 `baseUrl` 且未传新 `apiKey` 时清除旧密钥；禁止跨 `baseUrl` 的 `copySecretFrom`；HTTP 通道拒绝草稿级 `env`/`copySecretFrom` 探测。\n- **强化本地 HTTP 服务（`mcp-http`）与文件读取边界**：`safeProjectRel` 校验真实路径（`realpathSync.native`），`testCaseDetail` 仅允许读取测试文件并对输出脱敏；HTTP 模式拦截插件更新（`check_update`/`apply_update`/`channel_info`）及全局配置/技能写入。\n- **强化 L5 候选与重放安全边界**：收紧危险代码静态拦截规则；`level < 2` 或 `assisted` 模式下拦截 `verify`/`propose_and_verify`；隔离门禁支持子目录工作区自动定位仓库根与 `node_modules` 链接；新生成测试文件采用 `0o644` 权限；缺陷计数排除已忽略项；扩展 `git-write-guard.cjs` 覆盖 `--git-dir`、`GIT_DIR` 与 `cp.exec`，补强日志与诊断脱敏。\n\n### 双通道升级与工具链修复\n- **修复 `applyChannelUpdate('dev')` 误删与并发竞态**：新增 `source`/`unknown` 布局守卫与并发互斥锁；`planDevUpdate` 校验 `layout` 一致性与旧文件 `sha256`（本地已修改文件保留至 `keptLocal`）；正式版与开发版更新均强制轨道亲和并保留本地 `plugin.json` 的 `name`；修复大小写重命名顺序与 Codex 布局过滤；增加 `buildHash` 校验、二进制文件检测、20 秒下载超时与 tag 分页。\n- **修复工具链脚本**：`install-dev.mjs --antigravity-only` 正确写入 `source-repo.json` 与初始安装清单并移除硬编码路径；`update-manifest.mjs` 改用 `git ls-files` 并校验 `notes`/`root`/`tag`；`bump.mjs` 增加写回校验；`sync.mjs` 改用 semver 排序且非写入模式不建目录；`install.mjs` 清理残留 `hooks`/`catalog`。\n\n### 门禁引擎、证据采集与面板修复\n- **修复门禁引擎与证据采集**：修复 `e2eSuite.runner: \"pytest\"` 解析崩溃与 `observedFailureNames` 兜底返回结构错误；修复 `node-evidence.cjs` 在 `execFile(..., opts, cb)` / `exec(cmd, cb)` 重载下漏剥 `NODE_TEST_CONTEXT`；补齐 `auto-baseline.mjs` 1 小时预算上限、Stop Hook 超时（1320s）与失败工具调用过滤。\n- **修复控制面板与 MCP Schema 缺口**：`modules_manage` 补齐 `id` 参数、`gate_model` 补齐 `maxInputChars` 参数（同时保持 `projectTools` 字节预算 `< 13,500 B`）、HTTP/wire Schema 支持不限时预算值；修复 Antigravity 无 `roots` 模式下 `project_pick_folder` / `project_recent` 被 `isToolVisibleInCatalog` 误拦的问题（`tools/list` 与 `callTool` 共享 `hostExtraTools()` 单一清单）；修复面板历史基线点击报错处理、`[object HTMLSpanElement]` 渲染、多处 `el()` 传参错误、`preview.ontoggle` 忙碌态等待与升级完成刷新提示；修复项目级 `enabledSkills` 启用状态覆盖全局禁用且不污染全局配置。",
   "files": {
     ".antigravity-plugin/plugin.json": {
@@ -182,6 +182,10 @@
       "sha256": "eec157d52c9a7e22552e31b0649fef8c487c300f3ece1e827db316a0eaf9f26c",
       "size": 434
     },
+    "lib/baseline-advance.mjs": {
+      "sha256": "3e6a1462141fb56f794e78e341a685ad3bc17b5617a4010a411d21464ee250c3",
+      "size": 24180
+    },
     "lib/behavior-plan.mjs": {
       "sha256": "9d57cf8291d9151c848fefe1caab3f6fadb5fbdc6a4b67320d3bcca4b6fcb91e",
       "size": 20080
@@ -211,12 +215,12 @@
       "size": 8967
     },
     "lib/continuity.mjs": {
-      "sha256": "bcf93335201e0bf0a502e9dc4122e907fdda7a101069015df39f44698bce3100",
-      "size": 8588
+      "sha256": "3b29542bc7be9f7ed6f8bc30f27a774ff3b2e0333d5aedb331d0c9dd2a5f3b81",
+      "size": 10956
     },
     "lib/delivery.mjs": {
-      "sha256": "758d80a1211f03c9ad6b1fcab8b5efb99cf5d4198cbd32a896ffae61dc646eac",
-      "size": 5510
+      "sha256": "456298230043fc15a3f5904ff721667cc2d133c524c3cf4f0827e84f53b18f74",
+      "size": 5981
     },
     "lib/diagnostics.mjs": {
       "sha256": "deab7fd64f7e7f6e9881b60ab5f856579d6ccb03ad7ecc8b713ff2f0cbcf142d",
@@ -267,12 +271,12 @@
       "size": 1649
     },
     "lib/gate-cli.mjs": {
-      "sha256": "5a0da62955a9b6a747ddaff1144932bea8cbb8c37bc3d0a9d7cae363af6032ce",
-      "size": 10559
+      "sha256": "d5152e509565f9226fe91d2cf861b35a58b5198ebc67cc2d927e411c38d9c0de",
+      "size": 11804
     },
     "lib/gate-core.mjs": {
-      "sha256": "291b36136688805d253406044b562b332268ddd80039d7e472baed09940edc1f",
-      "size": 137648
+      "sha256": "2eb993ebd57e019e88c64f211678b22c23b4a9dbfca51c54dc807babb486f23a",
+      "size": 138516
     },
     "lib/gate-model.mjs": {
       "sha256": "adff162b900d21dae6080020b11c063b0bae8e3ff717fb7683dd5081111e2649",
@@ -387,8 +391,8 @@
       "size": 62501
     },
     "lib/test-cache.mjs": {
-      "sha256": "c3cf53001fd614a5d635081c1f99a7a8d4cd7d458b0a1eaffd5e006a303a5a14",
-      "size": 20135
+      "sha256": "2c130395cbd836642f263d6653f7a7e805f464e78ab1c638537d33e8586e8cd1",
+      "size": 20659
     },
     "lib/test-safety.mjs": {
       "sha256": "7ebc71484ee6d84ae8e5482dd4258eea66e7e4f19016c9995c6e34274b520564",
@@ -415,8 +419,8 @@
       "size": 356833
     },
     "mcp/project.mjs": {
-      "sha256": "cf3fbbfd508530d7bcab0683e931165a61cf2c1a956a264395cf7eddcd927f24",
-      "size": 49958
+      "sha256": "7e3c44f443039c06e924f4fcf828d2ea9fc329510681739b5bded75758e6b5f6",
+      "size": 50640
     },
     "mcp/runtime.mjs": {
       "sha256": "7fc9945bafdb7addb98bcdaf832eb5e6e42a0cf62b47a542d01a0e12abc91655",
@@ -443,8 +447,8 @@
       "size": 7148
     },
     "skills/gate-guide/SKILL.md": {
-      "sha256": "06d0c6cbfba3ffa53f18736164523f1bb91002912a143c353b964e9341458db5",
-      "size": 21523
+      "sha256": "8a8dab77bb1560f279cc77761903787ff8f8b4f54290f0b3dc75001e66a0ccd4",
+      "size": 21970
     },
     "skills/test-namespace/SKILL.md": {
       "sha256": "533e39529050dc47c840730674943cfb03621fb29a460209f19abf00924718b6",

@@ -28,7 +28,7 @@ import { inspectDelivery, deliveryResult } from './delivery.mjs'
 import { count, measure } from './task-cost.mjs'
 import {baselineAssertions,changedAssertions} from './assertion-history.mjs'
 import {redactDiagnostic} from './diagnostics.mjs'
-import { inheritedCoverage } from './continuity.mjs'
+import { inheritedCoverage, stageSubsetCoverage } from './continuity.mjs'
 import { activeSelectionRules } from './l5-assets.mjs'
 import { testNames } from './task-assets.mjs'
 import { getGitStatusSync, invalidateGitStatusCache, readGitHeadFast } from './git-status-cache.mjs'
@@ -1184,6 +1184,13 @@ export function runGate(projectRoot, options = {}) {
           })
         } catch {}
       }
+      if (!options.ci && !options.plan && !options.taskId && !context.feedbackOnly && !context.runnerChangedBypass &&
+          result.decision === 'pass' && result.testResult === 'passed' && result.scope === 'subset' &&
+          context.protection && context.commit && context.lastCaseEvents?.length && result.runId) {
+        try {
+          stageSubsetCoverage(projectRoot, context.protection, context.commit, context.lastCaseEvents, result.runId)
+        } catch {}
+      }
       if (context.clearMarker) {
         context.clearMarker()
         invalidateGitStatusCache(projectRoot)
@@ -2190,9 +2197,17 @@ function estimateExpectedTotal(projectRoot, workspace, protection, selection, ex
     if (!selection) {
       required = all
     } else if (plan.runner === 'node-test' && !all.some(n => String(n).includes('::')) && protection?.commit) {
-      // 从基线提交中按所选测试文件提取当时存在的受保护用例名，既支持 L5 子集选测，又能抓出删除/重命名受保护用例
+      // 优先使用 protection.caseFiles 精确映射（含 Carryforward/定向批准推进的基线），未覆盖的文件回退 git show。
+      const cf = protection.caseFiles && typeof protection.caseFiles === 'object' ? protection.caseFiles : null
+      const cfOwnedFiles = new Set(cf ? Object.values(cf) : [])
       const selectedCases = new Set()
       for (const file of selectedFiles) {
+        if (cf && cfOwnedFiles.has(file)) {
+          for (const [caseName, owner] of Object.entries(cf)) {
+            if (owner === file) selectedCases.add(caseName)
+          }
+          continue
+        }
         const show = spawnSync('git', ['show', `${protection.commit}:${file}`], {
           cwd: projectRoot, encoding: 'utf8', timeout: 5000, windowsHide: true,
         })

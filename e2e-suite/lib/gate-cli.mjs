@@ -27,6 +27,7 @@ import { diagnose } from './test-safety.mjs'
 import { inventory } from './task-assets.mjs'
 import { methodTargets } from './method-evidence.mjs'
 import { findRoot, runGate, status, reset, detect } from './gate-core.mjs'
+import { advanceBaseline, approveBaselineFiles } from './baseline-advance.mjs'
 import { ensureAutoBaseline, prepareBaselineFromHead } from './auto-baseline.mjs'
 import { detectHost, hostCompatibilityMatrix } from './host-compat.mjs'
 import { settingsFor, protectionFor, capabilities, writeRunningProgress, readRunningProgress, clearRunningProgress, killProcessTree } from './project-store.mjs'
@@ -37,17 +38,38 @@ const SELF_PATH = fileURLToPath(import.meta.url)
 
 const rawArgs = process.argv.slice(2)
 let ci = /^(true|1)$/i.test(process.env.CI || '')
-let fromHead = false, bgPrepare = false, fullFlag = false, streamFlag = false, streamWorker = false
-let replayFile, replayMethod
+let fromHead = false, bgPrepare = false, advanceFlag = false, fullFlag = false, streamFlag = false, streamWorker = false
+let replayFile, replayMethod, reasonArg
+const approveFiles = []
 const positional = []
 for (let i = 0; i < rawArgs.length; i++) {
   const arg = rawArgs[i]
   if (arg === '--ci') { ci = true; continue }
   if (arg === '--from-head') { fromHead = true; continue }
   if (arg === '--background') { bgPrepare = true; continue }
+  if (arg === '--advance') { advanceFlag = true; continue }
   if (arg === '--full') { fullFlag = true; continue }
   if (arg === '--stream') { streamFlag = true; continue }
   if (arg === '--stream-worker') { streamWorker = true; continue }
+  if (arg === '--reason') { reasonArg = rawArgs[++i]; continue }
+  if (arg === '--file') {
+    if (i + 1 >= rawArgs.length) {
+      console.error('error: --file requires a path')
+      process.exitCode = 2
+      process.exit()
+    }
+    approveFiles.push(rawArgs[++i])
+    continue
+  }
+  if (arg === '--files') {
+    if (i + 1 >= rawArgs.length) {
+      console.error('error: --files requires a comma-separated list of paths')
+      process.exitCode = 2
+      process.exit()
+    }
+    for (const f of String(rawArgs[++i]).split(',').map(s => s.trim()).filter(Boolean)) approveFiles.push(f)
+    continue
+  }
   if (arg === '--replay-method') { replayMethod = rawArgs[++i]; continue }
   if (arg === '--replay-file') {
     if (i + 1 >= rawArgs.length) {
@@ -167,7 +189,13 @@ if (!['run', 'prepare', 'status', 'reset', 'doctor', 'diagnose', 'review-expecta
         process.exitCode = exitCode
         process.exit(exitCode)
       } else if (cmd === 'run' || cmd === 'prepare') {
-        if (cmd === 'prepare' && bgPrepare) {
+        if (cmd === 'prepare' && approveFiles.length > 0) {
+          out = approveBaselineFiles(root, { files: approveFiles, reason: reasonArg })
+          code = out.decision === 'pass' ? 0 : out.decision === 'block' ? 1 : 3
+        } else if (cmd === 'prepare' && advanceFlag) {
+          out = advanceBaseline(root, { requirement, reason: reasonArg })
+          code = out.decision === 'pass' ? 0 : out.decision === 'block' ? 1 : 3
+        } else if (cmd === 'prepare' && bgPrepare) {
           out = ensureAutoBaseline(root, { requirement, force: true })
           code = out.status === 'ready' || out.triggered || out.status === 'running' ? 0 : 3
         } else if (cmd === 'prepare' && fromHead) {

@@ -9,6 +9,7 @@ import { Worker } from 'node:worker_threads'
 import { callTask, recentTask, recentTaskList, implicitTask } from '../lib/tasks.mjs'
 import { implicitWrite } from '../lib/tasks.mjs'
 import { runGate, stateFor, detect, isProjectAnchor, status, reset } from '../lib/gate-core.mjs'
+import { advanceBaseline, approveBaselineFiles } from '../lib/baseline-advance.mjs'
 import { ensureAutoBaseline, prepareBaselineFromHead, readAutoBaselineState, PROTECTED_RUNNERS } from '../lib/auto-baseline.mjs'
 import { discoverFamily, buildPlan, importSkill, enableSkill, disableSkill, uninstallSkill, applySkillPreset } from '../lib/family.mjs'
 import { modulesConfig, updateModulesConfig } from '../lib/modules-store.mjs'
@@ -128,7 +129,7 @@ export const projectTools = [
   tool('project_run', '运行',
     { binding, requestId:text, once: object(onceFields), feedbackOnly:{type:'boolean'}, delivery:{type:'boolean'} }, ['binding']),
   tool('baseline_prepare', '建基线',
-    { binding, requestId:text, requirement: { type: 'string', maxLength: 500 }, fromHead: { type: 'boolean' }, background: { type: 'boolean' } }, ['binding']),
+    { binding, requestId:text, requirement: { type: 'string', maxLength: 500 }, fromHead: { type: 'boolean' }, background: { type: 'boolean' }, advance: { type: 'boolean' }, files: strings, reason: text }, ['binding']),
   tool('run_review', '复核结果',
     { binding, id: { type: 'string' }, verdict: { enum: ['confirmed', 'false-block', 'missed', 'false-green'] },
       note: { type: 'string', maxLength: 500 } }, ['binding', 'id', 'verdict']),
@@ -688,6 +689,22 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
       return { project, removed, ...(page ? { page } : {}) }
     }
     if (name === 'baseline_prepare') {
+      if (Array.isArray(args.files) && args.files.length > 0) {
+        return approveBaselineFiles(root, {
+          session,
+          files: args.files,
+          reason: args.reason,
+          budgetMs: settingsFor(root, session).values.foregroundBudgetMs,
+        })
+      }
+      if (args.advance === true) {
+        return advanceBaseline(root, {
+          session,
+          requirement: args.requirement,
+          reason: args.reason,
+          budgetMs: settingsFor(root, session).values.foregroundBudgetMs,
+        })
+      }
       if (args.background === true) {
         const res = ensureAutoBaseline(root, { session, requirement: args.requirement, force: true })
         const ab = readAutoBaselineState(root)

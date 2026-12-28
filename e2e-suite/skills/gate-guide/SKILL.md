@@ -74,7 +74,7 @@ description: 测试门禁和任务验收。当用户要求开发功能并保护�
 - `project_resume` — 用户要求后台复验时，传入最新超时或待复验记录的 ID。查看新记录后再报告结果。
 - `run_review` — 仅根据用户明确反馈记录确认、误拦、漏测或假绿。
 - `test_gate_reset` — 清除保护基线、观察基线、绿史、隔离区和脏标记。旧保护基线会先自动归档到 `~/.e2e-suite/projects/<项目>/protection-history/`（最多保留 20 份），不会真丢。仅在用户明确要求时使用。
-- `baseline_prepare` — 在**当前没有保护基线**时基于干净提交或 HEAD 建立保护基线（已有基线时不会覆盖；需要换基线时先经用户同意后调用 `test_gate_reset`）。
+- `baseline_prepare` — 在**当前没有保护基线**时基于干净提交或 HEAD 建立保护基线（已有基线时不会覆盖）；**已有基线增量推进**用 `baseline_prepare({ binding, advance: true, reason: "..." })`（CLI: `gate-cli.mjs prepare --advance`），基于 `file-cache-v1.json` 结转未变测试文件、只重跑受影响/新增文件并归档旧基线；**单文件定向批准**（仅限用户确认合法改写的 `frozen-test`）用 `baseline_prepare({ binding, files: ["tests/..."], reason: "..." })`（CLI: `gate-cli.mjs prepare --files tests/... --reason "..."`），仅重跑并更新目标文件的基线分片。
 
 ### 合法改名或运行器升级时如何重建保护基线（主模型流程）
 

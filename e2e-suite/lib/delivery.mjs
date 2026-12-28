@@ -25,6 +25,16 @@ function pathsAt(root,commit) {
   return paths
 }
 
+function isApprovedFrozenFile(root, baseline, rel) {
+  if (!baseline?.approvedFiles || typeof baseline.approvedFiles !== 'object') return false
+  if (!Object.hasOwn(baseline.approvedFiles, rel)) return false
+  try {
+    return hash(fs.readFileSync(localFile(root, rel))) === baseline.approvedFiles[rel]
+  } catch {
+    return false
+  }
+}
+
 export function clearDeliveryCache() { trees.clear(); invalidateGitStatusCache() }
 
 function snapshot(root, baseline, head, risk, gitSnap = null) {
@@ -43,8 +53,8 @@ function snapshot(root, baseline, head, risk, gitSnap = null) {
   const tracked = pathsAt(root,head)
   const original = split(git(root,'diff','--name-only','--relative','--no-renames','-z',baseline.commit,'--','.'))
   const originalFiles = pathsAt(root,baseline.commit)
-  const frozen = changed.find(f => isProtectedTestFile(f) && tracked.has(f)) ||
-    original.find(f => isProtectedTestFile(f) && originalFiles.has(f))
+  const frozen = changed.find(f => isProtectedTestFile(f) && tracked.has(f) && !isApprovedFrozenFile(root, baseline, f)) ||
+    original.find(f => isProtectedTestFile(f) && originalFiles.has(f) && !isApprovedFrozenFile(root, baseline, f))
   if (frozen) return { issue:'frozen-test', file:frozen }
   if (risk || entries.some(s=>!/^(\?\?| M|M |MM|A |AM)/.test(s)) ||
       changed.some(f=>!/\.[cm]?js$/.test(f) || sensitive.test(f))) return { issue:risk || 'sensitive-change' }
@@ -52,7 +62,7 @@ function snapshot(root, baseline, head, risk, gitSnap = null) {
   const assets = inventory(root, graph, snap)
   const tests = new Set(assets.tests.map(t=>t.file))
   if (changed.some(f=>!graph.has(f) || graph.get(f).uncertain || graph.get(f).imports.some(p=>!graph.has(p)))) return { issue:'unknown-dependency' }
-  if (changed.some(f=>tests.has(f) && tracked.has(f))) return {issue:'frozen-test'}
+  if (changed.some(f=>tests.has(f) && tracked.has(f) && !isApprovedFrozenFile(root, baseline, f))) return {issue:'frozen-test'}
   const implementation = changed.filter(f=>!tests.has(f))
   if (implementation.length !== 1 || inTests(implementation[0])) return { issue:'complex-scope' }
   const file = implementation[0]

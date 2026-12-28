@@ -77,6 +77,51 @@ export function stageCoverage(root,task,assets,passed,runId) {
   return staged
 }
 
+// 快路径子集（new-tests-only / file-cache-affected）验证通过的新用例也按 commit+blob 登记为待继承覆盖，
+// 提交后自动并入 inheritedCoverage()，不必等 strict 全量 run 才受保护。
+export function stageSubsetCoverage(root, baseline, commit, caseEvents, runId) {
+  if (!baseline?.id || !revision.test(commit) || !Array.isArray(caseEvents) || !caseEvents.length || !runId) return 0
+  let rootReal = path.resolve(root)
+  try { rootReal = fs.realpathSync.native(rootReal) } catch {}
+  const rootCmp = (process.platform === 'win32' ? rootReal.toLowerCase() : rootReal).replace(/[\\/]+$/, '')
+  const existing = new Set(baseline.cases || [])
+  const byFile = new Map()
+  for (const ev of caseEvents) {
+    if (!ev || ev.outcome !== 'passed' || typeof ev.name !== 'string' || !ev.name || !ev.file) continue
+    if (existing.has(ev.name)) continue
+    let abs = path.isAbsolute(ev.file) ? path.resolve(ev.file) : path.resolve(rootReal, ev.file)
+    try { abs = fs.realpathSync.native(abs) } catch {}
+    const absCmp = process.platform === 'win32' ? abs.toLowerCase() : abs
+    if (!absCmp.startsWith(rootCmp + path.sep)) continue
+    const rel = abs.slice(rootReal.length + 1).replaceAll('\\', '/')
+    if (!rel) continue
+    let set = byFile.get(rel)
+    if (!set) { set = new Set(); byFile.set(rel, set) }
+    set.add(ev.name)
+  }
+  if (!byFile.size) return 0
+  const dir = directory(root, baseline)
+  let count = 0
+  for (const [file, caseSet] of byFile) {
+    let raw
+    try { raw = fs.readFileSync(localFile(root, file)) } catch { continue }
+    const cases = [...caseSet].sort()
+    const blob = bytes => createHash(commit.length === 64 ? 'sha256' : 'sha1')
+      .update('blob ' + bytes.length + '\0').update(bytes).digest('hex')
+    const blobs = [blob(raw)]
+    if (raw.includes('\r\n')) blobs.push(blob(Buffer.from(raw.toString('utf8').replaceAll('\r\n', '\n'))))
+    const assertion = fingerprint(file, raw, caseSet, true)
+    const data = { commit, file, cases, blobs, ...(assertion !== undefined ? { assertion } : {}) }
+    const name = commit + '-' + hash(JSON.stringify(data)) + '.pending'
+    const dest = path.join(dir, name)
+    if (!fs.existsSync(dest)) {
+      try { publish(dir, name, { ...data, runId }); count += cases.length }
+      catch (e) { if (!fs.existsSync(dest)) throw e }
+    }
+  }
+  return count
+}
+
 // 仅继承当前提交的祖先，合并提交取并集。同目录切换到兄弟分支时不串用。
 export function inheritedCoverage(root,baseline,head,assertions=[],recovered=undefined) {
   const dir=directory(root,baseline)
