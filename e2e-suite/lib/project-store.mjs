@@ -385,6 +385,8 @@ function readCachedRunFile(file) {
   const st = fs.statSync(file)
   const cached = runRecordCache.get(file)
   if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+    runRecordCache.delete(file)
+    runRecordCache.set(file, cached)
     return cached.record
   }
   const record = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''))
@@ -450,6 +452,10 @@ export function listRuns(root, { session, offset = 0, limit = 10, decision, modu
   while (index < files.length && items.length < limit) {
     const fname = files[index++]
     const runId = fname.slice(0, -5)
+    // Pre-filter by 13-digit ms timestamp in filename before reading/parsing JSON.
+    const fileTs = Number(fname.slice(0, 13))
+    if (until !== undefined && Number.isFinite(fileTs) && fileTs >= until) continue
+    if (from !== undefined && Number.isFinite(fileTs) && fileTs < from) break
     let baseRecord
     try {
       baseRecord = readCachedRunFile(path.join(runsDir, fname))

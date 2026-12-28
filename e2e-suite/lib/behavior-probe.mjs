@@ -5,6 +5,7 @@ import {spawnSync} from 'node:child_process'
 import {hash,localFile} from './task-assets.mjs'
 import {passedNames,nodeFailures} from './evidence.mjs'
 import {refuse} from './task-guidance.mjs'
+import {maskJsCode} from './code-ast.mjs'
 
 // 只替换白名单运算符；不接受调用方提供任意补丁。限制为单个独立实现文件中的声明。
 const swaps=new Map([['>=','>'],['<=','<'],['>','>='],['<','<='],['===','!=='],['!==','==='],
@@ -12,8 +13,15 @@ const swaps=new Map([['>=','>'],['<=','<'],['>','>='],['<','<='],['===','!=='],[
   ['Math.min','Math.max'],['Math.max','Math.min'],['+','-'],['-','+']])
 
 // 将注释与字符串字面量替换成等长空格，保留后续代码及精确行列位置。
+export function maskSource(source, py) {
+  if (!py) return maskJsCode(source)
+  const state = { inBlockComment: false }
+  return source.split('\n').map(line => maskNonCode(line, true, state)).join('\n')
+}
+
 export function maskNonCode(line,py,state={inBlockComment:false}) {
   const out=line.split('')
+  let prevNonSpace=''
   for (let i=0;i<line.length;i++) {
     const ch=line[i], next=line[i+1]
     if (state.quote) {
@@ -41,8 +49,27 @@ export function maskNonCode(line,py,state={inBlockComment:false}) {
       state.quote=py && line.startsWith(ch.repeat(3),i) ? ch.repeat(3) : ch
       out[i]=' '
       for (let j=1;j<state.quote.length;j++) out[++i]=' '
+      continue
     }
+    if (!py && ch==='/' && (!prevNonSpace || '(=,[!:;&|?{}+-*%^~<>'.includes(prevNonSpace))) {
+      // Skip JS regex literals so /\/\*/ or /'/ cannot corrupt subsequent lines.
+      i++
+      let inClass=false
+      while (i<line.length) {
+        const rc=line[i]
+        if (rc==='\\' && i+1<line.length) { i+=2; continue }
+        if (rc==='[') inClass=true
+        else if (rc===']') inClass=false
+        else if (rc==='/' && !inClass) break
+        i++
+      }
+      prevNonSpace='/'
+      continue
+    }
+    if (ch!==' ' && ch!=='\t') prevNonSpace=ch
   }
+  // Single-line quotes must not leak across EOL.
+  if (state.quote && (state.quote === "'" || state.quote === '"')) delete state.quote
   return out.join('')
 }
 
@@ -153,7 +180,7 @@ export function probeBehavior(root,task,args,assets,config) {
       if (p.status===0 && passedNames(task.runner,out).has(added.test)) return 'pass'
       const failed=py ? out.includes('FAILED '+added.test+' ') || out.includes(added.test+' FAILED')
         : nodeFailures(out).some(f=>f.name===added.test)
-      const assertion=py ? /^E\s+(?:assert |AssertionError)/m.test(out) : /\bERR_ASSERTION\b/.test(out)
+      const assertion=py ? /^E\s+(?:assert |AssertionError|Failed: DID NOT RAISE)/m.test(out) : /\bERR_ASSERTION\b/.test(out)
       return p.status===1 && failed && assertion ? 'assertion' : 'unknown'
     } finally {fs.rmSync(dir,{force:true,recursive:true})}
   }

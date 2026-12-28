@@ -11,16 +11,20 @@ const skipped = new Set(['node_modules','.git','.venv','__pycache__','.e2e-suite
 const guard = fileURLToPath(new URL('./git-write-guard.cjs',import.meta.url)).replaceAll('\\','/')
 
 const GIT_PATH_RE = /(?:^|[\\/])\.git(?:[\\/]|$)/i
-const UNSAFE_IO = new Set([
+const JS_UNSAFE_IO = new Set([
   'readFile','readFileSync','writeFile','writeFileSync','appendFile','appendFileSync',
   'open','openSync','readdir','readdirSync','unlink','unlinkSync','rm','rmSync',
   'rmdir','rmdirSync','mkdir','mkdirSync','rename','renameSync','copyFile','copyFileSync',
   'cp','cpSync','truncate','truncateSync','link','linkSync','symlink','symlinkSync',
   'createReadStream','createWriteStream','chmod','chmodSync','chown','chownSync',
   'utimes','utimesSync',
-  'read_text','read_bytes','write_text','write_bytes','replace','iterdir','glob','rglob',
-  'rmtree','copy','copy2','copyfile','copytree','move','remove','removedirs','makedirs',
 ])
+const PY_UNSAFE_IO = new Set([
+  'open','read_text','read_bytes','write_text','write_bytes','replace','iterdir','glob','rglob',
+  'rmtree','copy','copy2','copyfile','copytree','move','remove','removedirs','makedirs',
+  'unlink','rmdir','mkdir','rename','listdir','walk','scandir',
+])
+const UNSAFE_IO = new Set([...JS_UNSAFE_IO, ...PY_UNSAFE_IO])
 const JS_IO_SIGNALS = new Set([
   'fs','readFile','readFileSync','writeFile','writeFileSync','appendFile','appendFileSync',
   'open','openSync','readdir','readdirSync','unlink','unlinkSync','rm','rmSync',
@@ -54,8 +58,15 @@ function tokenize(text, isPy) {
   const tokens = []
   const templateBraceDepths = []
   let braceDepth = 0
+  let lineStart = 0
   let i = 0
   const len = text.length
+  const push = tok => {
+    if (isPy && tok.type === 'id' && (tok.value === 'def' || tok.value === 'class')) {
+      tok.col = i - lineStart
+    }
+    tokens.push(tok)
+  }
 
   function canStartRegex() {
     if (!tokens.length) return true
@@ -98,6 +109,7 @@ function tokenize(text, isPy) {
     if (ch === '\n' || ch === '\r') {
       if (ch === '\r' && text[i + 1] === '\n') i++
       i++
+      lineStart = i
       tokens.push({ type: 'nl', value: '\n' })
       continue
     }
@@ -222,7 +234,11 @@ function tokenize(text, isPy) {
     if (/[A-Za-z_$]/.test(ch)) {
       let j = i + 1
       while (j < len && /[\w$]/.test(text[j])) j++
-      tokens.push({ type: 'id', value: text.slice(i, j) })
+      const val = text.slice(i, j)
+      const tok = { type: 'id', value: val }
+      if (isPy && (val === 'def' || val === 'class')) tok.col = i - lineStart
+      if (isPy && (!tokens.length || tokens[tokens.length - 1].type === 'nl')) tok.col = i - lineStart
+      tokens.push(tok)
       i = j
       continue
     }
@@ -318,18 +334,60 @@ function rhsBuildsGitPath(rhs, rhsStart, bindings) {
 function computeEnclosingEnds(tokens, isPy) {
   const ends = new Int32Array(tokens.length)
   ends.fill(tokens.length)
-  if (isPy) return ends
+  if (isPy) {
+    // Indentation-scoped def/class block ends so taint in test_a() does not leak to test_b().
+    const scopeStack = []
+    let atLineStart = true
+    let indent = 0
+    for (let i = 0; i < tokens.length; i++) {
+      const t = tokens[i]
+      if (t.type === 'nl') {
+        atLineStart = true
+        indent = 0
+        continue
+      }
+      if (atLineStart) {
+        indent = t.col ?? 0
+        atLineStart = false
+        while (scopeStack.length && indent <= scopeStack[scopeStack.length - 1].indent) {
+          const s = scopeStack.pop()
+          ends[s.idx] = i
+        }
+        if (t.type === 'id' && (t.value === 'def' || t.value === 'class')) {
+          scopeStack.push({ idx: i, indent })
+        }
+      }
+    }
+    while (scopeStack.length) {
+      const s = scopeStack.pop()
+      ends[s.idx] = tokens.length
+    }
+    // Propagate active def/class end to every token inside its block (linear pass).
+    const active = []
+    for (let i = 0; i < tokens.length; i++) {
+      while (active.length && i >= active[active.length - 1]) active.pop()
+      if (ends[i] < tokens.length) active.push(ends[i])
+      if (active.length) ends[i] = active[active.length - 1]
+    }
+    return ends
+  }
+  // Two-pass linear O(N) brace matching (replaces worst-case O(N^2) inner fill).
+  const matchCloseIdx = new Int32Array(tokens.length)
+  matchCloseIdx.fill(-1)
   const stack = []
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i]
     if (t.type === 'op' && t.value === '{') {
       stack.push(i)
     } else if (t.type === 'op' && t.value === '}' && stack.length) {
-      const openIdx = stack.pop()
-      for (let j = openIdx; j <= i; j++) {
-        if (ends[j] === tokens.length) ends[j] = i
-      }
+      matchCloseIdx[stack.pop()] = i
     }
+  }
+  const closeStack = []
+  for (let i = 0; i < tokens.length; i++) {
+    if (matchCloseIdx[i] !== -1) closeStack.push(matchCloseIdx[i])
+    if (closeStack.length) ends[i] = closeStack[closeStack.length - 1]
+    while (closeStack.length && i >= closeStack[closeStack.length - 1]) closeStack.pop()
   }
   return ends
 }
@@ -413,9 +471,10 @@ function hasGitInternalIo(text, isPy) {
   }
 
   // Pass 2: detect unsafe I/O calls referencing .git paths in arguments or receiver
+  const langUnsafeIo = isPy ? PY_UNSAFE_IO : JS_UNSAFE_IO
   for (let i = 0; i < tokens.length - 1; i++) {
     const t = tokens[i]
-    if (t.type !== 'id' || !UNSAFE_IO.has(t.value)) continue
+    if (t.type !== 'id' || !langUnsafeIo.has(t.value)) continue
     if (tokens[i + 1]?.type !== 'op' || tokens[i + 1].value !== '(') continue
     const endIdx = matchClose(tokens, i + 1, '(', ')')
     if (tokensRefGit(tokens.slice(i + 2, endIdx), i + 2, bindings)) return true
@@ -431,10 +490,12 @@ function hasGitInternalIo(text, isPy) {
 export function inspectTests(root) {
   const findings = []
   function walk(folder) {
+    if (findings.length >= 8) return
     for (const e of fs.readdirSync(folder,{withFileTypes:true})) {
+      if (findings.length >= 8) return
       if (skipped.has(e.name) || e.isSymbolicLink()) continue
       const file=path.join(folder,e.name)
-      if (e.isDirectory()) { walk(file); continue }
+      if (e.isDirectory()) { walk(file); if (findings.length >= 8) return; continue }
       const rel=path.relative(root,file).replaceAll('\\','/')
       if (!e.isFile() || !/\.(?:[cm]?[jt]sx?|py)$/i.test(rel) || !isTest.test(rel)) continue
       const st = fs.statSync(file)

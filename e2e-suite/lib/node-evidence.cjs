@@ -2,15 +2,18 @@
 if (process.env.NODE_TEST_CONTEXT === 'child-v8' && process.env.E2E_GATE_TRACE && process.argv[1]) {
   const fs = require('node:fs')
   const path = require('node:path')
+  const util = require('node:util')
+  const crypto = require('node:crypto')
   const { fileURLToPath } = require('node:url')
   const startAt = Date.now()
+  const workerId = `${process.pid}-${crypto.randomUUID()}`
   const trace = process.env.E2E_GATE_TRACE
   const testFile = fs.realpathSync(process.argv[1])
   const covDir = process.env.E2E_GATE_COV_DIR || ''
   const depsDir = process.env.E2E_GATE_DEPS_DIR || ''
   const projectRoot = process.env.E2E_GATE_PROJECT_ROOT || ''
 
-  fs.appendFileSync(trace, JSON.stringify({ file: testFile, pid: process.pid, at: startAt }) + '\n')
+  fs.appendFileSync(trace, JSON.stringify({ file: testFile, pid: process.pid, workerId, at: startAt }) + '\n')
 
   // Immediately strip gate-injected tracing/coverage env vars so nested processes
   // (including tests that clone process.env) never pollute this worker's trace or covDir.
@@ -33,6 +36,7 @@ if (process.env.NODE_TEST_CONTEXT === 'child-v8' && process.env.E2E_GATE_TRACE &
   const origMkdirSync = fs.mkdirSync
   const origRealpathNative = fs.realpathSync.native || fs.realpathSync
   const MAX_READ_FILES = 500
+  const MAX_NORM_CACHE = 2000
   const readFiles = new Set()
   let truncated = false
   const normCache = new Map()
@@ -56,21 +60,31 @@ if (process.env.NODE_TEST_CONTEXT === 'child-v8' && process.env.E2E_GATE_TRACE &
         } else return null
       } catch { return null }
       if (!raw || raw.includes('\0')) return null
-      if (normCache.has(raw)) return normCache.get(raw)
+      const cacheKey = path.isAbsolute(raw) ? raw : `${process.cwd()}\0${raw}`
+      if (normCache.has(cacheKey)) {
+        const val = normCache.get(cacheKey)
+        normCache.delete(cacheKey)
+        normCache.set(cacheKey, val)
+        return val
+      }
       let res = null
       try {
         let resolved = path.resolve(raw)
         try { resolved = origRealpathNative(resolved) } catch {}
         const cmp = isWin ? resolved.toLowerCase() : resolved
         if (cmp.startsWith(rootCmp + sep)) {
-          const rel = resolved.slice(rootCmp.length + 1).replace(/\\/g, '/')
+          const rel = path.relative(rootReal, resolved).replace(/\\/g, '/')
           const base = path.posix.basename(rel)
           if (rel && !/^\[.+\]$/.test(base) && rel !== '.git' && !rel.startsWith('.git/') && !rel.startsWith('node_modules/') && !rel.includes('/node_modules/')) {
             res = rel
           }
         }
       } catch { res = null }
-      if (normCache.size < 1000) normCache.set(raw, res)
+      if (normCache.size >= MAX_NORM_CACHE) {
+        const oldest = normCache.keys().next().value
+        if (oldest !== undefined) normCache.delete(oldest)
+      }
+      normCache.set(cacheKey, res)
       return res
     }
     const recordRead = input => {
@@ -84,21 +98,20 @@ if (process.env.NODE_TEST_CONTEXT === 'child-v8' && process.env.E2E_GATE_TRACE &
       readFiles.add(rel)
     }
 
-    const origReadFileSync = fs.readFileSync
-    fs.readFileSync = function(p, ...rest) {
-      recordRead(p)
-      return origReadFileSync.call(this, p, ...rest)
-    }
-    const origReadFile = fs.readFile
-    fs.readFile = function(p, ...rest) {
-      recordRead(p)
-      return origReadFile.call(this, p, ...rest)
-    }
-    if (fs.promises && typeof fs.promises.readFile === 'function') {
-      const origPromisesReadFile = fs.promises.readFile
-      fs.promises.readFile = function(p, ...rest) {
+    const wrapFirstArg = (obj, method) => {
+      const origFn = obj && obj[method]
+      if (typeof origFn !== 'function') return
+      obj[method] = function(p, ...rest) {
         recordRead(p)
-        return origPromisesReadFile.call(this, p, ...rest)
+        return origFn.call(this, p, ...rest)
+      }
+    }
+    for (const method of ['readFileSync', 'readFile', 'createReadStream', 'openSync', 'open', 'readdirSync', 'readdir']) {
+      wrapFirstArg(fs, method)
+    }
+    if (fs.promises) {
+      for (const method of ['readFile', 'open', 'readdir']) {
+        wrapFirstArg(fs.promises, method)
       }
     }
   }
@@ -109,44 +122,72 @@ if (process.env.NODE_TEST_CONTEXT === 'child-v8' && process.env.E2E_GATE_TRACE &
     if (depsDir && projectRoot) {
       try {
         origMkdirSync.call(fs, depsDir, { recursive: true })
-        origWriteFileSync.call(fs, path.join(depsDir, `${process.pid}.json`), JSON.stringify({
+        origWriteFileSync.call(fs, path.join(depsDir, `${workerId}.json`), JSON.stringify({
           pid: process.pid,
+          workerId,
           file: testFile,
           durationMs: Math.max(0, endAt - startAt),
           readFiles: [...readFiles],
           truncated,
-        }))
+        }), { flag: 'wx' })
       } catch {}
     }
   })
 
-  // 对孙进程派生：仅当调用方未显式指定 env 时，兜底删除继承来的 NODE_TEST_CONTEXT（防止内层 node --test 被判递归而跳过）。
-  // 若开启了 V8 覆盖率采集，仅为未显式传入 env 的直接子进程分配独立 children/<pid>/ 目录，避免污染外层目录或嵌套门禁。
-  // 若调用方显式传了 opts.env（例如内层门禁 runGate/observeNode 自己构造的 env），完全尊重其配置，绝不改写。
-  const childCovDir = covDir ? path.join(covDir, 'children', String(process.pid)) : ''
+  // 对孙进程派生：
+  // - 未显式指定 env 时，继承 process.env，删除 NODE_TEST_CONTEXT 并注入独立 children/<workerId>/。
+  // - 显式指定 env 时，若未设置 NODE_V8_COVERAGE 且非内层门禁(E2E_GATE_TRACE)，浅拷贝注入覆盖率并清除 child-v8。
+  const childCovDir = covDir ? path.join(covDir, 'children', workerId) : ''
+  const ensureChildCovDir = () => {
+    if (!childCovDir) return ''
+    try { origMkdirSync.call(fs, childCovDir, { recursive: true }) } catch {}
+    return childCovDir
+  }
   const inheritedEnv = extra => {
     const out = { ...process.env, ...(extra || {}) }
     if ('NODE_TEST_CONTEXT' in out) delete out.NODE_TEST_CONTEXT
     if (childCovDir && !(extra && 'NODE_V8_COVERAGE' in extra)) {
-      try { origMkdirSync.call(fs, childCovDir, { recursive: true }) } catch {}
-      out.NODE_V8_COVERAGE = childCovDir
+      out.NODE_V8_COVERAGE = ensureChildCovDir()
     }
     return out
   }
+  const mergeExplicitEnv = envObj => {
+    if (!envObj || typeof envObj !== 'object') return inheritedEnv()
+    if ('NODE_V8_COVERAGE' in envObj || 'E2E_GATE_TRACE' in envObj) return envObj
+    const copy = { ...envObj }
+    if (copy.NODE_TEST_CONTEXT === 'child-v8') delete copy.NODE_TEST_CONTEXT
+    if (childCovDir) copy.NODE_V8_COVERAGE = ensureChildCovDir()
+    return copy
+  }
+  const cp = require('node:child_process')
   const wrapWithEnv = (fn, buildArgs) => {
-    const origFn = require('node:child_process')[fn]
+    const origFn = cp[fn]
     if (typeof origFn !== 'function') return
-    require('node:child_process')[fn] = function(...args) {
+    const wrapped = function(...args) {
       const res = buildArgs(args)
       return origFn.apply(this, res)
     }
+    // Preserve [util.promisify.custom] (critical for util.promisify(exec/execFile) returning { stdout, stderr }).
+    const custom = origFn[util.promisify.custom]
+    if (typeof custom === 'function') {
+      wrapped[util.promisify.custom] = function(...args) {
+        const res = buildArgs(args)
+        return custom.apply(this, res)
+      }
+    }
+    cp[fn] = wrapped
   }
   const isOptsObj = v => v && typeof v === 'object' && !Array.isArray(v) && typeof v !== 'function'
-  const injectOptions = (args, hasTrailingCallback) => {
+  const injectOptions = (args, optsIdx, hasTrailingCallback) => {
     const end = hasTrailingCallback && typeof args[args.length - 1] === 'function' ? args.length - 1 : args.length
-    if (end > 0 && isOptsObj(args[end - 1])) {
+    if (end > optsIdx && isOptsObj(args[optsIdx])) {
+      const o = args[optsIdx]
+      args[optsIdx] = { ...o, env: o.env === undefined ? inheritedEnv() : mergeExplicitEnv(o.env) }
+    } else if (end > optsIdx && args[optsIdx] == null) {
+      args[optsIdx] = { env: inheritedEnv() }
+    } else if (end > 0 && isOptsObj(args[end - 1])) {
       const o = args[end - 1]
-      args[end - 1] = { ...o, env: o.env === undefined ? inheritedEnv() : o.env }
+      args[end - 1] = { ...o, env: o.env === undefined ? inheritedEnv() : mergeExplicitEnv(o.env) }
     } else if (end < args.length) {
       args.splice(end, 0, { env: inheritedEnv() })
     } else {
@@ -155,15 +196,15 @@ if (process.env.NODE_TEST_CONTEXT === 'child-v8' && process.env.E2E_GATE_TRACE &
     return args
   }
   for (const fn of ['spawn', 'spawnSync', 'execFileSync', 'fork']) {
-    wrapWithEnv(fn, args => injectOptions(args, false))
+    wrapWithEnv(fn, args => injectOptions(args, 2, false))
   }
-  wrapWithEnv('execFile', args => injectOptions(args, true))
+  wrapWithEnv('execFile', args => injectOptions(args, 2, true))
   for (const fn of ['exec', 'execSync']) {
     wrapWithEnv(fn, args => {
       if (typeof args[1] === 'function') return [args[0], { env: inheritedEnv() }, args[1], ...args.slice(2)]
-      if (args[1] === undefined) return [args[0], { env: inheritedEnv() }, ...args.slice(2)]
+      if (args[1] == null) return [args[0], { env: inheritedEnv() }, ...args.slice(2)]
       const o = args[1]
-      args[1] = { ...o, env: o.env === undefined ? inheritedEnv() : o.env }
+      args[1] = { ...o, env: o.env === undefined ? inheritedEnv() : mergeExplicitEnv(o.env) }
       return args
     })
   }

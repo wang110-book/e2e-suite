@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import {git,hash,isTest,localFile} from './task-assets.mjs'
+import {analyzeJsFile,analyzePyFile} from './code-ast.mjs'
 
 const tsTestFile = /\.(?:[cm]?ts|[jt]sx)$/
 const isAssertionTest = file =>
@@ -49,19 +50,43 @@ function tokensFor(file,text) {
 }
 function signatures(file,text) {
   const py=file.endsWith('.py')
+  if (py) {
+    const ast=analyzePyFile(file,text)
+    if (ast?.ok && ast.assertionsByTest) {
+      const result=new Map()
+      for (const [id,sigs] of Object.entries(ast.assertionsByTest)) {
+        if (!sigs.length) continue
+        result.set(id,[...sigs])
+        // Also alias ClassName::test_foo -> file::test_foo if unique? Keep exact IDs for precision.
+      }
+      return result
+    }
+  } else {
+    const ast=analyzeJsFile(file,text)
+    if (ast?.ok && ast.assertionsByTest) {
+      const result=new Map()
+      for (const [name,sigs] of Object.entries(ast.assertionsByTest)) {
+        if (sigs.length) result.set(name,[...sigs])
+      }
+      return result
+    }
+  }
   const tokens=tokensFor(file,text).filter(t=>py || t!=='\n')
   const result=new Map()
   let test
   for(let i=0;i<tokens.length;i++){
     const token=tokens[i]
-    if(py && token==='def') test=tokens[i+1]?.startsWith('test_')?file+'::'+tokens[i+1]:undefined
-    if(!py && (token==='test'||token==='it') && tokens[i+1]==='('){
+    if(py && token==='def') test=tokens[i+1]?.startsWith('test_')?file+'::'+tokens[i+1]:test
+    if(!py && (token==='test'||token==='it') && tokens[i-1]!=='.' && tokens[i+1]==='('){
       const name=tokens[i+2]
       test=/^['"\x60]/.test(name)?name.slice(1,-1):undefined
     }
     if(!test) continue
-    if(!py && token==='expect' && tokens[i+1]==='('){
-      let j=consumeBalanced(tokens,i+1)
+    if(!py && token==='expect' && (tokens[i+1]==='(' || tokens[i+1]==='.')){
+      let j=i+1
+      while(tokens[j]==='.' && /^[a-zA-Z_$][\w$]*$/.test(tokens[j+1]||'')) j+=2
+      if(tokens[j]!=='(') continue
+      j=consumeBalanced(tokens,j)
       let matched=false
       while(tokens[j]==='.' && /^[a-zA-Z_$][\w$]*$/.test(tokens[j+1]||'')){
         matched=true
@@ -77,7 +102,7 @@ function signatures(file,text) {
     if(token!=='assert') continue
     let j=i+1, depth=0
     if(!py){
-      if(tokens[j]==='.') j+=2
+      while(tokens[j]==='.') j+=2
       if(tokens[j]!=='(') continue
     }
     for(;j<tokens.length;j++){
@@ -170,7 +195,12 @@ function preserves(now,old) {
 
 export function fingerprint(file,raw,names,gitBacked=false) {
   const text=raw.toString('utf8')
-  const marks=[...signatures(file,text)].filter(([name])=>names.has(name))
+  const baseNames=new Set()
+  for (const n of names) {
+    baseNames.add(n)
+    if (typeof n==='string' && n.includes('[')) baseNames.add(n.slice(0,n.indexOf('[')))
+  }
+  const marks=[...signatures(file,text)].filter(([name])=>baseNames.has(name))
   // 已提交的矩阵按需从 Git 还原，不在每轮记录里复制数千条行摘要。
   if(marks.length) return {file,digest:hash(raw),marks,
     template:gitBacked && generated(text)?'git':template(file,text)??null}
@@ -202,7 +232,7 @@ function historicalTemplate(root,record,commit) {
   const {file,digest,sourceBlob,sourceCommit=commit}=record
   if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sourceBlob||sourceCommit)) throw Error('无法定位历史测试')
   const text=git(root,'--no-replace-objects','cat-file','blob',sourceBlob||sourceCommit+':./'+file)
-  if (hash(text)!==digest && hash(text.replace(/\r?\n/g,'\r\n'))!==digest) throw Error('旧测试摘要不符')
+  if (hash(text)!==digest && hash(text.replace(/\r?\n/g,'\r\n'))!==digest && hash(text.replace(/\r\n/g,'\n'))!==digest) throw Error('旧测试摘要不符')
   return template(file,text)
 }
 

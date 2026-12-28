@@ -93,7 +93,7 @@ export function stageSubsetCoverage(root, baseline, commit, caseEvents, runId) {
     try { abs = fs.realpathSync.native(abs) } catch {}
     const absCmp = process.platform === 'win32' ? abs.toLowerCase() : abs
     if (!absCmp.startsWith(rootCmp + path.sep)) continue
-    const rel = abs.slice(rootReal.length + 1).replaceAll('\\', '/')
+    const rel = path.relative(rootReal, abs).replaceAll('\\', '/')
     if (!rel) continue
     let set = byFile.get(rel)
     if (!set) { set = new Set(); byFile.set(rel, set) }
@@ -115,6 +115,19 @@ export function stageSubsetCoverage(root, baseline, commit, caseEvents, runId) {
     const name = commit + '-' + hash(JSON.stringify(data)) + '.pending'
     const dest = path.join(dir, name)
     if (!fs.existsSync(dest)) {
+      // Supersede prior non-recovered draft .pending files for the same (commit, file)
+      // to avoid unbounded zombie files triggering O(P) git rev-list calls.
+      try {
+        for (const oldFile of fs.readdirSync(dir)) {
+          if (!oldFile.endsWith('.pending') || !oldFile.startsWith(commit + '-') || oldFile === name) continue
+          try {
+            const oldObj = JSON.parse(fs.readFileSync(path.join(dir, oldFile), 'utf8'))
+            if (oldObj?.commit === commit && oldObj?.file === file && !oldObj?.recovered) {
+              fs.rmSync(path.join(dir, oldFile), { force: true })
+            }
+          } catch {}
+        }
+      } catch {}
       try { publish(dir, name, { ...data, runId }); count += cases.length }
       catch (e) { if (!fs.existsSync(dest)) throw e }
     }
@@ -150,7 +163,9 @@ export function inheritedCoverage(root,baseline,head,assertions=[],recovered=und
     for (const name of data.cases) names.add(name)
     for (const record of data.assertions||[]) assertions.push({...record,sourceCommit:commit})
   }
-  // 已由干净开工记录覆盖的用例无需再查 Git。检索整个区间以捕获先提交后删测。
+  // 已由干净开工记录覆盖的用例无需再查 Git。按 commit 批量检索整个区间以捕获先提交后删测。
+  const pendingParsed = []
+  const filesByCommit = new Map()
   for (const record of pending) {
     const {runId,...data}=JSON.parse(fs.readFileSync(path.join(dir,record),'utf8'))
     const {commit,file,cases,blobs}=data
@@ -160,14 +175,26 @@ export function inheritedCoverage(root,baseline,head,assertions=[],recovered=und
         cases.every(n=>names.has(n)) && assertions.some(a=>a.file===file && a.digest===data.assertion.digest)) {
       recovered.files.add(file)
     }
-    if (cases.every(n=>names.has(n))) {
+    const assertionAlreadyCovered = !data.assertion || assertions.some(a=>a.file===file && a.digest===data.assertion.digest)
+    if (cases.every(n=>names.has(n)) && assertionAlreadyCovered) {
       if (!data.recovered) {
         try { fs.rmSync(path.join(dir, record), { force: true }) } catch {}
       }
       continue
     }
-    const objects=new Set(git(root,'--no-replace-objects','--literal-pathspecs','rev-list',
-      '--objects','--no-object-names',head,'^'+commit,'--',file).trim().split(/\r?\n/))
+    pendingParsed.push({ record, data })
+    if (!filesByCommit.has(commit)) filesByCommit.set(commit, new Set())
+    filesByCommit.get(commit).add(file)
+  }
+  const objectsByCommit = new Map()
+  for (const [commit, fileSet] of filesByCommit) {
+    const ids = git(root,'--no-replace-objects','--literal-pathspecs','rev-list',
+      '--objects','--no-object-names',head,'^'+commit,'--',...fileSet).trim().split(/\r?\n/).filter(Boolean)
+    objectsByCommit.set(commit, new Set(ids))
+  }
+  for (const { data } of pendingParsed) {
+    const {commit,file,cases,blobs}=data
+    const objects = objectsByCommit.get(commit) || new Set()
     const sourceBlob=blobs.find(id=>objects.has(id))
     if (sourceBlob) {
       if (data.recovered && recovered && data.assertion && recovered.hashes[file]===data.assertion.digest) recovered.files.add(file)

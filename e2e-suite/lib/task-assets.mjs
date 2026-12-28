@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { readGitIndexSignature } from './git-status-cache.mjs'
+import { analyzeJsFile } from './code-ast.mjs'
 
 export const hash = value => createHash('sha256').update(value).digest('hex')
 export const isTest = file => /(?:^|\/)(?:test_[^/]+\.py|[^/]+_test\.py|test\.[cm]?js|[^/]+\.(test|spec)\.[cm]?js)$/.test(file)
@@ -89,6 +90,18 @@ function trackedFilesCached(root, indexSig) {
 function parseFile(file, raw, digest) {
   count('parsedFiles')
   const text = raw.toString('utf8')
+  if (/\.[cm]?js$/.test(file)) {
+    const ast = analyzeJsFile(file, text)
+    if (ast.ok) {
+      const links = { imports: ast.imports, uncertain: ast.uncertain }
+      const test = isTest(file) || declaresTests(text) || ast.testNames.length > 0
+      if (test) return { digest, links, names: ast.testNames, tokens: ast.tokens }
+      const methods = ast.functions
+        .filter(fn => !fn.className) // Preserve top-level method registry shape for V8 probes
+        .map(fn => ({ id: fn.id, file: fn.file, name: fn.name, inputs: fn.inputs, digest, definition: fn.definition }))
+      return { digest, links, methods }
+    }
+  }
   const test = isTest(file) || declaresTests(text)
   const imports = []
   let uncertain = false
@@ -206,7 +219,34 @@ function indexFiles(root, files, graph, testsOnly=false) {
       }
     }
     // 每次重建跨文件关系，改名和删除测试不能沿用旧调用方。
-    for (const method of methods) method.callers = refs.get(method.name) || []
+    // 优先用导入图过滤 JS 词元碰撞，避免常见名（total/parse）把真实模板挤出上限。
+    const fileImports = new Map()
+    if (graph) {
+      for (const [f, info] of graph) fileImports.set(f, info)
+    }
+    const reachesMethod = (testFile, methodFile) => {
+      if (!testFile.endsWith('.js') && !testFile.endsWith('.mjs') && !testFile.endsWith('.cjs')) return true
+      const rootInfo = fileImports.get(testFile)
+      if (!rootInfo || rootInfo.uncertain) return true
+      const seen = new Set([testFile])
+      const stack = [testFile]
+      while (stack.length) {
+        const cur = stack.pop()
+        if (cur === methodFile) return true
+        const info = fileImports.get(cur)
+        if (!info || info.uncertain) return true
+        for (const dep of info.imports || []) {
+          if (!seen.has(dep)) { seen.add(dep); stack.push(dep) }
+        }
+      }
+      return false
+    }
+    for (const method of methods) {
+      const candidates = refs.get(method.name) || []
+      method.callers = fileImports.size
+        ? candidates.filter(tf => reachesMethod(tf, method.file))
+        : candidates
+    }
     if (!testsOnly) {
       cachedRoot = root
       cache = next
@@ -247,8 +287,9 @@ export function publicEntry(root,files,assets,entry) {
       const text=line.trim()
       if (!text || text.startsWith('//') || /^export\s+const\s+\w+\s*=\s*\d+\s*;?$/.test(text)) continue
       const direct=/^export\s*\{([\w,\s]+)\}\s*from\s*(['"])(\.\.?\/[./\w-]+)\2\s*;?$/.exec(text)
-      if (!direct || path.posix.join(path.posix.dirname(file),direct[3])!==entry.file) return false
-      if (direct[1].split(',').some(name=>name.trim()===entry.name)) found=true
+      if (!direct) return false
+      const target=path.posix.join(path.posix.dirname(file),direct[3])
+      if (target===entry.file && direct[1].split(',').some(name=>name.trim()===entry.name)) found=true
     }
     return found
   })

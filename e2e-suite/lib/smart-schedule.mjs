@@ -54,17 +54,16 @@ export function slowSuiteThresholdMs() {
 export function typicalFullDurationMs(workspace, moduleRel = '.') {
   try {
     const items = listRuns(workspace, { limit: 20 }).items || []
-    const samples = items
-      .filter(r =>
-        (r.module || '.') === (moduleRel || '.') &&
-        r.scope === 'full' &&
-        r.testResult !== 'not-run' &&
-        typeof r.durationMs === 'number' &&
-        Number.isFinite(r.durationMs) &&
-        r.durationMs > 0
-      )
-      .map(r => r.durationMs)
-      .sort((a, b) => a - b)
+    const valid = items.filter(r =>
+      (r.module || '.') === (moduleRel || '.') &&
+      r.scope === 'full' &&
+      r.testResult !== 'not-run' &&
+      typeof r.durationMs === 'number' &&
+      Number.isFinite(r.durationMs) &&
+      r.durationMs > 0
+    )
+    const passedOnly = valid.filter(r => r.testResult === 'passed')
+    const samples = (passedOnly.length ? passedOnly : valid).map(r => r.durationMs).sort((a, b) => a - b)
     if (!samples.length) return null
     const mid = Math.floor(samples.length / 2)
     return samples.length % 2 ? samples[mid] : Math.round((samples[mid - 1] + samples[mid]) / 2)
@@ -292,15 +291,25 @@ function isSafeRelativeFile(projectRoot, rel) {
   }
 }
 
-function existsAtCommit(projectRoot, commit, repoPath) {
-  if (!commit || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(commit)) return false
-  const r = spawnSync('git', ['cat-file', '-e', `${commit}:${repoPath}`], {
+function existingPathsAtCommit(projectRoot, commit, repoPaths) {
+  const existing = new Set()
+  if (!commit || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(commit) || !repoPaths.length) return existing
+  const input = repoPaths.map(p => `${commit}:${p}`).join('\n') + '\n'
+  const r = spawnSync('git', ['cat-file', '--batch-check=%(objectname) %(rest)'], {
     cwd: projectRoot,
+    input,
+    encoding: 'utf8',
     windowsHide: true,
-    timeout: 4000,
-    stdio: 'ignore',
+    timeout: 5000,
+    stdio: ['pipe', 'pipe', 'ignore'],
   })
-  return r.status === 0
+  if (r.status !== 0 || !r.stdout) return null
+  const lines = r.stdout.split(/\r?\n/)
+  for (let i = 0; i < repoPaths.length; i++) {
+    const line = lines[i] || ''
+    if (line && !line.endsWith(' missing')) existing.add(repoPaths[i])
+  }
+  return existing
 }
 
 export function isNewTestsOnly(projectRoot, dirtyFiles, gitSnap, plan, protection, opts = {}) {
@@ -316,6 +325,7 @@ export function isNewTestsOnly(projectRoot, dirtyFiles, gitSnap, plan, protectio
 
   const newTests = []
   const newTestSet = new Set()
+  const candidates = []
   for (const entry of gitSnap.entries) {
     if (!entry.exactPrefixMatch) return null
     const rel = entry.relPath
@@ -324,10 +334,18 @@ export function isNewTestsOnly(projectRoot, dirtyFiles, gitSnap, plan, protectio
       if (!Object.hasOwn(baseVerified, rel) || baseVerified[rel] !== opts.currentHashes[rel]) return null
       continue
     }
-    if (entry.xy !== '??' && entry.xy !== 'A ') return null
+    if (entry.xy !== '??' && entry.xy !== 'A ' && entry.xy !== 'AM') return null
     if (!isRecognizedTestFile(rel, plan.runner)) return null
     if (!isSafeRelativeFile(projectRoot, rel)) return null
-    if (protection?.commit && existsAtCommit(projectRoot, protection.commit, entry.repoPath)) return null
+    candidates.push(entry)
+  }
+  if (!candidates.length) return null
+  if (protection?.commit) {
+    const existingSet = existingPathsAtCommit(projectRoot, protection.commit, candidates.map(e => e.repoPath))
+    if (!existingSet || candidates.some(e => existingSet.has(e.repoPath))) return null
+  }
+  for (const entry of candidates) {
+    const rel = entry.relPath
     if (!newTestSet.has(rel)) {
       newTestSet.add(rel)
       newTests.push(rel)
@@ -380,8 +398,9 @@ export function collectSmartNodeTargets(projectRoot, dirtyFiles, opts = {}) {
   }
 
   if (mode === 'transitive') {
-    for (const [, info] of graph) {
-      if (info.uncertain || (info.imports || []).some(p => !graph.has(p))) return null
+    const uncertainNodes = new Set()
+    for (const [file, info] of graph) {
+      if (info.uncertain || (info.imports || []).some(p => !graph.has(p))) uncertainNodes.add(file)
     }
     const affected = new Set()
     const queue = []
@@ -400,6 +419,21 @@ export function collectSmartNodeTargets(projectRoot, dirtyFiles, opts = {}) {
         if (!affected.has(p)) {
           affected.add(p)
           queue.push(p)
+        }
+      }
+    }
+    // Conservatively include tests whose forward dependency cone touches an uncertain node
+    // instead of letting one unrelated script disable transitive selection repo-wide.
+    if (uncertainNodes.size) {
+      const uQueue = [...uncertainNodes]
+      const uSeen = new Set(uncertainNodes)
+      while (uQueue.length) {
+        const cur = uQueue.shift()
+        if (testFiles.has(cur)) affected.add(cur)
+        const parents = rev.get(cur)
+        if (!parents) continue
+        for (const p of parents) {
+          if (!uSeen.has(p)) { uSeen.add(p); uQueue.push(p) }
         }
       }
     }

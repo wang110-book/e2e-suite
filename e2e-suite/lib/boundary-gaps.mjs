@@ -239,9 +239,9 @@ function parseJointClauses(line, paramIndex) {
       constraints.push({ idx, op: m[2], value: Number(m[3]), kind: 'int' })
       continue
     }
-    m = /\b(-?\d+)\s*(===?|!==?|>=|<=|>|<)\s*([a-zA-Z_]\w*)\b/.exec(clause)
-    if (m && paramIndex.has(m[2])) {
-      const idx = paramIndex.get(m[2])
+    m = /(?<![\w.])(-?\d+)\s*(===?|!==?|>=|<=|>|<)\s*([a-zA-Z_]\w*)\b/.exec(clause)
+    if (m && paramIndex.has(m[3])) {
+      const idx = paramIndex.get(m[3])
       const op = { '>': '<', '<': '>', '>=': '<=', '<=': '>=' }[m[2]] || m[2]
       seenIdx.add(idx)
       constraints.push({ idx, op, value: Number(m[1]), kind: 'int' })
@@ -262,7 +262,7 @@ function parseJointClauses(line, paramIndex) {
       constraints.push({ idx, op: '===', value: false, kind: 'bool' })
       continue
     }
-    m = /(?:^|\b(?:if|elif)\s+|\()\s*([a-zA-Z_]\w*)\s*(?:$|\)|:)/.exec(clause)
+    m = /(?:^|\b(?:if|elif)\s+|(?<![\w$])\()\s*([a-zA-Z_]\w*)\s*(?:$|\)|:)/.exec(clause)
     if (m && paramIndex.has(m[1])) {
       const idx = paramIndex.get(m[1])
       seenIdx.add(idx)
@@ -438,7 +438,7 @@ export function extractBoundaryObligations(lines, paramNames, py, opts = {}) {
     for (const m of line.matchAll(/\b([a-zA-Z_]\w*)\s*(?:===?|!==?|>=|<=|>|<)\s*(-?\d+)\b/g)) {
       addThreshold(m[1], Number(m[2]), m.index)
     }
-    for (const m of line.matchAll(/\b(-?\d+)\s*(?:===?|!==?|>=|<=|>|<)\s*([a-zA-Z_]\w*)\b/g)) {
+    for (const m of line.matchAll(/(?<![\w.])(-?\d+)\s*(?:===?|!==?|>=|<=|>|<)\s*([a-zA-Z_]\w*)\b/g)) {
       addThreshold(m[2], Number(m[1]), m.index)
     }
 
@@ -620,8 +620,34 @@ export function extractObservedTestInputs(root, assets, entry, passedTests, task
     }
   }
 
+  const hasPassedMatch = (passedSet, baseName) => {
+    if (passedSet.has(baseName)) return true
+    const prefix = baseName + '['
+    for (const p of passedSet) {
+      if (typeof p === 'string' && p.startsWith(prefix)) return true
+    }
+    return false
+  }
+  const extractBalancedBracket = (src, openIdx) => {
+    let depth = 0, quote = ''
+    for (let k = openIdx; k < src.length; k++) {
+      const ch = src[k]
+      if (quote) {
+        if (ch === '\\') { k++; continue }
+        if (ch === quote) quote = ''
+        continue
+      }
+      if (ch === "'" || ch === '"') { quote = ch; continue }
+      if (ch === '[') depth++
+      else if (ch === ']') {
+        depth--
+        if (depth === 0) return src.slice(openIdx, k + 1)
+      }
+    }
+    return null
+  }
   for (const t of assets?.tests || []) {
-    if (!t.names.some(n => passedTests.has(n))) continue
+    if (!t.names.some(n => hasPassedMatch(passedTests, n))) continue
     let text
     try { text = fs.readFileSync(localFile(root, t.file), 'utf8').replaceAll('\r\n', '\n') }
     catch { continue }
@@ -632,7 +658,7 @@ export function extractObservedTestInputs(root, assets, entry, passedTests, task
     const headers = [...text.matchAll(headerRe)]
     for (const [i, h] of headers.entries()) {
       const name = py ? t.file + '::' + h[1] : h[2]
-      if (!passedTests.has(name)) continue
+      if (!hasPassedMatch(passedTests, name)) continue
       let decoratorPrefix = ''
       if (py) {
         const before = text.slice(Math.max(0, h.index - 600), h.index)
@@ -704,16 +730,18 @@ export function extractObservedTestInputs(root, assets, entry, passedTests, task
           if (cols.length && rows.length) tableBindings.push({ cols, rows })
         }
       }
-      const jsLoopRe = /for\s*\(\s*(?:const|let|var)\s+\[([^\]]+)\]\s+of\s+(\[[\s\S]*?\])\s*\)/g
+      const jsLoopRe = /for\s*\(\s*(?:const|let|var)\s+\[([^\]]+)\]\s+of\s+\[/g
       for (const lm of block.matchAll(jsLoopRe)) {
         const cols = lm[1].split(',').map(s => s.trim()).filter(Boolean)
-        const rows = parseTupleRows(lm[2])
+        const arrLiteral = extractBalancedBracket(block, lm.index + lm[0].length - 1)
+        const rows = arrLiteral ? parseTupleRows(arrLiteral) : []
         if (cols.length && rows.length) tableBindings.push({ cols, rows })
       }
-      const pyLoopRe = /for\s+([a-zA-Z_]\w*(?:\s*,\s*[a-zA-Z_]\w*)*)\s+in\s+(\[[\s\S]*?\])\s*:/g
+      const pyLoopRe = /for\s+([a-zA-Z_]\w*(?:\s*,\s*[a-zA-Z_]\w*)*)\s+in\s+\[/g
       for (const lm of block.matchAll(pyLoopRe)) {
         const cols = lm[1].split(',').map(s => s.trim()).filter(Boolean)
-        const rows = parseTupleRows(lm[2])
+        const arrLiteral = extractBalancedBracket(block, lm.index + lm[0].length - 1)
+        const rows = arrLiteral ? parseTupleRows(arrLiteral) : []
         if (cols.length && rows.length) tableBindings.push({ cols, rows })
       }
 
@@ -967,7 +995,6 @@ export function analyzeBoundaryGaps(root, task, assets, passedTests) {
       const opaque = observed.opaqueCalls > 0
 
       for (const ob of uncovered) {
-        if (gaps.length >= MAX_GAPS) break
         const severity = opaque ? 'advisory'
           : changeType === 'existing-modified'
             ? (undeclared || ob.kind === 'sign-guard' || ob.kind === 'joint-guard' ? 'blocking' : 'advisory')
@@ -987,7 +1014,7 @@ export function analyzeBoundaryGaps(root, task, assets, passedTests) {
 
       if (changeType === 'existing-modified' && undeclared && !uncovered.length && observed.directCalls === 0) {
         const risk = classifyDiffText(diffText, file)
-        if ((risk.hasBranch || risk.hasArithmetic) && gaps.length < MAX_GAPS) {
+        if (risk.hasBranch || risk.hasArithmetic) {
           gaps.push({
             method: id,
             file,
@@ -1003,9 +1030,11 @@ export function analyzeBoundaryGaps(root, task, assets, passedTests) {
     }
   }
 
+  gaps.sort((a, b) => Number(b.severity === 'blocking') - Number(a.severity === 'blocking'))
+  const capped = gaps.slice(0, MAX_GAPS)
   return {
-    gaps,
-    blocking: gaps.filter(g => g.severity === 'blocking'),
-    advisory: gaps.filter(g => g.severity === 'advisory'),
+    gaps: capped,
+    blocking: capped.filter(g => g.severity === 'blocking'),
+    advisory: capped.filter(g => g.severity === 'advisory'),
   }
 }

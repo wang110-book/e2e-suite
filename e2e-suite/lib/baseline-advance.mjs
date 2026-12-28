@@ -88,7 +88,7 @@ function toRepoRel(rootReal, filePath) {
   const rootCmp = (isWin ? rootReal.toLowerCase() : rootReal).replace(/[\\/]+$/, '')
   const absCmp = isWin ? abs.toLowerCase() : abs
   if (!absCmp.startsWith(rootCmp + path.sep)) return null
-  const rel = abs.slice(rootReal.length + 1).replace(/\\/g, '/')
+  const rel = path.relative(rootReal, abs).replace(/\\/g, '/')
   return rel || null
 }
 
@@ -293,6 +293,21 @@ export function advanceBaseline(projectRoot, options = {}) {
       const cases = [...new Set(r.passed)]
       const total = r.evidence?.total ?? cases.length
       const skipped = r.evidence?.skipped ?? 0
+      if (cases.length !== total - skipped) {
+        return {
+          decision: 'unevaluated',
+          reason: 'ambiguous-test-identity',
+          runner: plan.runner,
+          messages: ['存在重复或无法唯一标识的测试名称，未推进保护基线。'],
+        }
+      }
+      const caseFiles = Object.create(null)
+      if (plan.runner === 'pytest' || plan.runner === 'unittest') {
+        for (const name of cases) {
+          const sep = String(name).indexOf('::')
+          if (sep > 0) caseFiles[name] = String(name).slice(0, sep)
+        }
+      }
       publishProtection(root, {
         commit: head,
         runner: plan.runner,
@@ -301,6 +316,7 @@ export function advanceBaseline(projectRoot, options = {}) {
         failing: [],
         total,
         skipped,
+        ...(Object.keys(caseFiles).length === cases.length ? { caseFiles } : {}),
         assertions: baselineAssertions(root, cases),
         origin: 'full-advance',
         previousBaselineId: existing.id,
@@ -336,7 +352,25 @@ export function advanceBaseline(projectRoot, options = {}) {
     allTestFiles,
   })
   const { owners: failingOwners, unmapped: forceAllRun } = mapLegacyFailingOwners(existing, allSet)
-  const freshSet = new Set(cachePlan.ready ? cachePlan.freshFiles : [])
+  let untrackedAssetChanged = false
+  if (cachePlan.ready && existing.commit && existing.commit !== head && /^[0-9a-f]{40,64}$/i.test(existing.commit)) {
+    try {
+      const diffOut = spawnSync('git', ['--no-optional-locks', 'diff', '--name-only', '-z', existing.commit, head, '--', '.'], {
+        cwd: root, encoding: 'utf8', windowsHide: true, timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'],
+      })
+      if (diffOut.status === 0 && diffOut.stdout) {
+        const knownDeps = cachePlan.knownDeps || new Set()
+        for (const f of diffOut.stdout.split('\0').filter(Boolean)) {
+          if (/^(?:README(?:\.[\w-]+)?|CHANGELOG(?:\.[\w-]+)?|LICENSE(?:\.\w+)?|docs\/)/i.test(f)) continue
+          if (!knownDeps.has(f) && !allSet.has(f) && !/\.(?:[cm]?js|jsx|[cm]?ts|tsx|py)$/i.test(f)) {
+            untrackedAssetChanged = true
+            break
+          }
+        }
+      }
+    } catch {}
+  }
+  const freshSet = new Set(cachePlan.ready && !untrackedAssetChanged ? cachePlan.freshFiles : [])
 
   const carriedFiles = []
   const runFiles = []
@@ -380,6 +414,45 @@ export function advanceBaseline(projectRoot, options = {}) {
       }
       freshStats.set(rel, s)
     }
+  }
+
+  const caseSet = new Set()
+  const caseFiles = Object.create(null)
+  const fileSkipped = Object.create(null)
+  let total = 0
+  let skipped = 0
+  for (const rel of allTestFiles) {
+    let passedCases, fileTotal, curFileSkipped
+    if (freshStats.has(rel)) {
+      const s = freshStats.get(rel)
+      passedCases = s.passedCases
+      fileTotal = s.total
+      curFileSkipped = s.skipped
+    } else {
+      const entry = cache.files[rel]
+      passedCases = entry.passedCases
+      fileTotal = entry.cases
+      curFileSkipped = entry.skipped || 0
+    }
+    for (const name of passedCases) {
+      caseSet.add(name)
+      caseFiles[name] = rel
+    }
+    fileSkipped[rel] = curFileSkipped
+    total += fileTotal
+    skipped += curFileSkipped
+  }
+
+  if (total <= 0 || caseSet.size !== total - skipped) {
+    return {
+      decision: 'unevaluated',
+      reason: 'ambiguous-test-identity',
+      runner: plan.runner,
+      messages: ['存在重复或无法唯一标识的测试名称，未推进保护基线。'],
+    }
+  }
+
+  if (runFiles.length > 0) {
     try {
       updateFileCache(root, plan.runner, {
         runtimeFingerprint: rt,
@@ -392,40 +465,6 @@ export function advanceBaseline(projectRoot, options = {}) {
         allTestFiles,
       })
     } catch {}
-  }
-
-  const caseSet = new Set()
-  const caseFiles = Object.create(null)
-  let total = 0
-  let skipped = 0
-  for (const rel of allTestFiles) {
-    let passedCases, fileTotal, fileSkipped
-    if (freshStats.has(rel)) {
-      const s = freshStats.get(rel)
-      passedCases = s.passedCases
-      fileTotal = s.total
-      fileSkipped = s.skipped
-    } else {
-      const entry = cache.files[rel]
-      passedCases = entry.passedCases
-      fileTotal = entry.cases
-      fileSkipped = entry.skipped || 0
-    }
-    for (const name of passedCases) {
-      caseSet.add(name)
-      caseFiles[name] = rel
-    }
-    total += fileTotal
-    skipped += fileSkipped
-  }
-
-  if (total <= 0 || caseSet.size !== total - skipped) {
-    return {
-      decision: 'unevaluated',
-      reason: 'ambiguous-test-identity',
-      runner: plan.runner,
-      messages: ['存在重复或无法唯一标识的测试名称，未推进保护基线。'],
-    }
   }
 
   const cases = [...caseSet]
@@ -533,8 +572,10 @@ export function approveBaselineFiles(projectRoot, options = {}) {
 
   const oldCaseSet = new Set()
   const existingCaseFiles = existing.caseFiles && typeof existing.caseFiles === 'object' ? existing.caseFiles : null
+  const existingCfComplete = Boolean(existingCaseFiles && Object.keys(existingCaseFiles).length === (existing.cases || []).length)
+  const existingCfOwners = new Set(existingCaseFiles ? Object.values(existingCaseFiles) : [])
   for (const rel of targetFiles) {
-    if (existingCaseFiles) {
+    if (existingCaseFiles && (existingCfComplete || existingCfOwners.has(rel))) {
       for (const [name, owner] of Object.entries(existingCaseFiles)) {
         if (owner === rel) oldCaseSet.add(name)
       }
@@ -626,6 +667,14 @@ export function approveBaselineFiles(projectRoot, options = {}) {
 
   const retainedCases = (existing.cases || []).filter(n => !oldCaseSet.has(n))
   const newCasesList = [...new Set([...retainedCases, ...newPassedCases])]
+  if (newCasesList.length !== retainedCases.length + newPassedCases.length) {
+    return {
+      decision: 'unevaluated',
+      reason: 'ambiguous-test-identity',
+      runner: plan.runner,
+      messages: ['定向批准的测试文件存在与未变更文件重名的用例，已拒绝更新保护基线。'],
+    }
+  }
   const newFailing = (existing.failing || []).filter(n => !oldCaseSet.has(n))
   const newCaseFiles = { ...(existingCaseFiles || {}) }
   for (const oldName of oldCaseSet) delete newCaseFiles[oldName]
@@ -637,7 +686,20 @@ export function approveBaselineFiles(projectRoot, options = {}) {
   const newAssertions = (existing.assertions || [])
     .filter(r => !targetSet.has(r.file))
     .concat(baselineAssertions(root, newPassedCases, targetFiles))
-  const newSkipped = Math.max(0, (existing.skipped || 0) + runTotalSkipped)
+  const prevFileSkipped = existing.fileSkipped && typeof existing.fileSkipped === 'object' ? { ...existing.fileSkipped } : Object.create(null)
+  let oldTargetSkipped = 0
+  let allTargetSkippedKnown = true
+  for (const rel of targetFiles) {
+    if (Object.hasOwn(prevFileSkipped, rel) && Number.isFinite(prevFileSkipped[rel])) {
+      oldTargetSkipped += prevFileSkipped[rel]
+    } else {
+      allTargetSkippedKnown = false
+    }
+    prevFileSkipped[rel] = stats.get(rel)?.skipped || 0
+  }
+  const newSkipped = allTargetSkippedKnown
+    ? Math.max(0, (existing.skipped || 0) - oldTargetSkipped + runTotalSkipped)
+    : Math.max(0, Object.values(prevFileSkipped).reduce((a, b) => a + (Number(b) || 0), 0))
   const newTotal = newCasesList.length + newSkipped
   const approvedFiles = { ...(existing.approvedFiles || {}), ...beforeHashes }
 
@@ -649,6 +711,7 @@ export function approveBaselineFiles(projectRoot, options = {}) {
     total: newTotal,
     skipped: newSkipped,
     caseFiles: newCaseFiles,
+    fileSkipped: prevFileSkipped,
     assertions: newAssertions,
     approvedFiles,
     lastScopedApproval: {

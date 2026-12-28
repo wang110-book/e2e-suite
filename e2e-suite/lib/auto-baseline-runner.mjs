@@ -41,8 +41,10 @@ if (mode === '--isolated-prepare') {
   const spec = JSON.parse(process.env.E2E_SUITE_AUTO_BASELINE_SPEC || '{}')
   const prior = readAutoBaselineState(spec.root)
   const startedAt = prior?.startedAt || new Date().toISOString()
+  let tempCleanup = null
   const watchdogMs = Math.max(60_000, (Number(spec.budgetMs) || 600_000) + 90_000)
   const watchdog = setTimeout(() => {
+    try { if (typeof tempCleanup === 'function') tempCleanup() } catch {}
     try {
       atomicWriteJson(autoBaselineStatePath(spec.root), {
         state: 'failed',
@@ -66,6 +68,7 @@ if (mode === '--isolated-prepare') {
       requirement: spec.requirement || '',
       budgetMs: spec.budgetMs,
       trigger: 'auto-baseline',
+      onTempCreated: fn => { tempCleanup = fn },
     })
     const ready = res.decision === 'pass' || res.reason === 'already-prepared'
     next = {

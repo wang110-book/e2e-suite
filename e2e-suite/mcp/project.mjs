@@ -262,9 +262,16 @@ export function listTestCases(root) {
   const failingSet = new Set(prot?.failing || [])
   const caseFiles = prot?.caseFiles && typeof prot.caseFiles === 'object' ? prot.caseFiles : {}
   const map = new Map()
+  const byName = new Map()
+  const addEntry = (key, entry) => {
+    map.set(key, entry)
+    let bucket = byName.get(entry.name)
+    if (!bucket) { bucket = []; byName.set(entry.name, bucket) }
+    bucket.push(entry)
+  }
   for (const name of protectedSet) {
     const knownFile = typeof caseFiles[name] === 'string' ? caseFiles[name] : ''
-    map.set(name + '\0' + knownFile, { name, file: knownFile, protected: true, failing: failingSet.has(name), l5: false, source: '保护基线' })
+    addEntry(name + '\0' + knownFile, { name, file: knownFile, protected: true, failing: failingSet.has(name), l5: false, source: '保护基线' })
   }
   let assets = null
   try {
@@ -272,9 +279,9 @@ export function listTestCases(root) {
     for (const t of (assets.tests || [])) {
       for (const name of (t.names || [])) {
         const cleanName = String(name)
-        const hit = [...map.values()].find(x => x.name === cleanName && (!x.file || x.file === t.file))
+        const hit = (byName.get(cleanName) || []).find(x => !x.file || x.file === t.file)
         if (hit) { hit.file = hit.file || t.file; continue }
-        map.set(cleanName + '\0' + t.file, { name: cleanName, file: t.file, protected: protectedSet.has(cleanName), failing: failingSet.has(cleanName), l5: false, source: '项目测试' })
+        addEntry(cleanName + '\0' + t.file, { name: cleanName, file: t.file, protected: protectedSet.has(cleanName), failing: failingSet.has(cleanName), l5: false, source: '项目测试' })
       }
     }
   } catch {}
@@ -291,9 +298,9 @@ export function listTestCases(root) {
     const summary = l5Summary(root)
     for (const c of (summary.candidates || [])) {
       if (c.status !== 'applied' || !c.testName) continue
-      const hit = map.get(c.testName + '\0' + (c.file || '')) || [...map.values()].find(x => x.name === c.testName)
+      const hit = map.get(c.testName + '\0' + (c.file || '')) || (byName.get(c.testName) || [])[0]
       if (hit) { hit.l5 = true; hit.source = 'L5 回归'; continue }
-      map.set(c.testName + '\0' + (c.file || ''), { name: c.testName, file: c.file || '', protected: protectedSet.has(c.testName), failing: failingSet.has(c.testName), l5: true, source: 'L5 回归' })
+      addEntry(c.testName + '\0' + (c.file || ''), { name: c.testName, file: c.file || '', protected: protectedSet.has(c.testName), failing: failingSet.has(c.testName), l5: true, source: 'L5 回归' })
     }
   } catch {}
   return [...map.values()].sort((a, b) => (b.protected - a.protected) || a.file.localeCompare(b.file) || a.name.localeCompare(b.name))

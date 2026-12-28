@@ -19,11 +19,17 @@ _root_env = os.environ.pop("E2E_PYTEST_ROOT", "")
 _method_spec_active = bool(os.environ.get("E2E_GATE_METHOD_SPEC"))
 _enabled = bool(_deps_path) and not _method_spec_active
 
+try:
+    from e2e_py_diff_cov import start_diff_cov as _start_diff_cov
+except ImportError:
+    _start_diff_cov = None
+
 
 def _to_repo_rel(path_str, root_real, root_cmp, cache):
     if not path_str:
         return None
-    cached = cache.get(path_str)
+    cache_key = path_str if os.path.isabs(path_str) else (os.getcwd(), path_str)
+    cached = cache.get(cache_key)
     if cached is not None:
         return cached if cached else None
     res = ""
@@ -31,11 +37,12 @@ def _to_repo_rel(path_str, root_real, root_cmp, cache):
         if path_str.startswith("<"):
             res = ""
         else:
+            root_clean = root_real.rstrip(os.sep)
             resolved = os.path.realpath(path_str)
             cmp = os.path.normcase(resolved)
-            prefix = root_cmp + os.sep
+            prefix = root_cmp.rstrip(os.sep) + os.sep
             if cmp.startswith(prefix):
-                rel = resolved[len(root_real) + 1 :].replace("\\", "/")
+                rel = os.path.relpath(resolved, root_clean).replace("\\", "/")
                 base = rel.rsplit("/", 1)[-1]
                 if (
                     rel
@@ -56,7 +63,7 @@ def _to_repo_rel(path_str, root_real, root_cmp, cache):
     except Exception:
         res = ""
     if len(cache) < 2000:
-        cache[path_str] = res
+        cache[cache_key] = res
     return res if res else None
 
 
@@ -151,6 +158,17 @@ class _PytestDepTracker:
                 if nxt not in visited:
                     stack.append(nxt)
 
+    def _record_edge(self, caller_rel, target_file):
+        if not caller_rel or not target_file:
+            return
+        trel = _to_repo_rel(target_file, self.root_real, self.root_cmp, self.cache)
+        if trel and trel != caller_rel:
+            edges = self.import_edges.setdefault(caller_rel, set())
+            if trel not in edges:
+                edges.add(trel)
+                if self.cur_deps is not None and self.cur_file == caller_rel:
+                    self._add_dep(self.cur_deps, trel)
+
     def _tracked_import(self, name, globals=None, locals=None, fromlist=(), level=0):
         mod = self.orig_import(name, globals, locals, fromlist, level)
         try:
@@ -161,28 +179,37 @@ class _PytestDepTracker:
                 else None
             )
             if caller_rel:
-                mfile = getattr(mod, "__file__", None)
-                mrel = (
-                    _to_repo_rel(mfile, self.root_real, self.root_cmp, self.cache)
-                    if mfile
-                    else None
-                )
-                if mrel and mrel != caller_rel:
-                    self.import_edges.setdefault(caller_rel, set()).add(mrel)
+                self._record_edge(caller_rel, getattr(mod, "__file__", None))
+                # Walk every dotted prefix for `import pkg.sub.leaf` (returns top-level `pkg`).
+                if isinstance(name, str) and name:
+                    pkg = globals.get("__package__") if isinstance(globals, dict) else ""
+                    full_name = name
+                    if level and level > 0 and pkg:
+                        parts = pkg.split(".")
+                        base_parts = parts[: max(0, len(parts) - (level - 1))]
+                        full_name = ".".join(base_parts + ([name] if name else []))
+                    parts = full_name.split(".")
+                    acc = ""
+                    for part in parts:
+                        acc = f"{acc}.{part}" if acc else part
+                        sub_mod = sys.modules.get(acc)
+                        if sub_mod is not None:
+                            self._record_edge(caller_rel, getattr(sub_mod, "__file__", None))
                 if fromlist:
                     base_name = getattr(mod, "__name__", "")
                     for attr in fromlist:
                         if attr == "*":
                             continue
                         sub = sys.modules.get(f"{base_name}.{attr}")
-                        sfile = getattr(sub, "__file__", None) if sub is not None else None
-                        srel = (
-                            _to_repo_rel(sfile, self.root_real, self.root_cmp, self.cache)
-                            if sfile
-                            else None
-                        )
-                        if srel and srel != caller_rel:
-                            self.import_edges.setdefault(caller_rel, set()).add(srel)
+                        if sub is not None:
+                            self._record_edge(caller_rel, getattr(sub, "__file__", None))
+                        else:
+                            # Capture re-exported symbol's defining module.
+                            sym = getattr(mod, attr, None)
+                            sym_mod_name = getattr(sym, "__module__", None) if sym is not None else None
+                            sym_mod = sys.modules.get(sym_mod_name) if sym_mod_name else None
+                            if sym_mod is not None:
+                                self._record_edge(caller_rel, getattr(sym_mod, "__file__", None))
         except Exception:
             pass
         return mod
@@ -368,12 +395,51 @@ class _PytestDepTracker:
 
 
 _tracker = None
+_diff_cov = None
 if _enabled:
     try:
         import pytest as _pytest
 
         _tracker = _PytestDepTracker(_root_env or os.getcwd(), _deps_path, _cases_path)
         _tracker.install()
+        if _start_diff_cov is not None:
+            try:
+                _diff_cov = _start_diff_cov(_root_env or os.getcwd())
+            except Exception:
+                _diff_cov = None
+
+        _case_outcomes = {}
+
+        def _attribute_conftest_and_fixtures(item, rel_file):
+            deps = _tracker.deps_by_file.setdefault(rel_file, set())
+            # Walk ancestor directories up to repo root for conftest.py.
+            cur = os.path.dirname(os.path.join(_tracker.root_real, rel_file))
+            root_clean = _tracker.root_real.rstrip(os.sep)
+            while True:
+                cf = os.path.join(cur, "conftest.py")
+                if os.path.isfile(cf):
+                    crel = _to_repo_rel(cf, _tracker.root_real, _tracker.root_cmp, _tracker.cache)
+                    if crel:
+                        _tracker._add_dep(deps, crel)
+                if os.path.normcase(cur.rstrip(os.sep)) == os.path.normcase(root_clean):
+                    break
+                parent = os.path.dirname(cur)
+                if parent == cur:
+                    break
+                cur = parent
+            # Attribute fixture-defining modules for every fixture requested by item.
+            fi = getattr(item, "_fixtureinfo", None)
+            name2defs = getattr(fi, "name2fixturedefs", None) if fi is not None else None
+            if isinstance(name2defs, dict):
+                for fname in getattr(item, "fixturenames", ()):
+                    for fdef in name2defs.get(fname, ()):
+                        func = getattr(fdef, "func", None)
+                        code = getattr(func, "__code__", None) if func is not None else None
+                        fn = getattr(code, "co_filename", None) if code is not None else None
+                        if fn:
+                            frel = _to_repo_rel(fn, _tracker.root_real, _tracker.root_cmp, _tracker.cache)
+                            if frel:
+                                _tracker._add_dep(deps, frel)
 
         @_pytest.hookimpl(hookwrapper=True)
         def pytest_runtest_protocol(item, nextitem):
@@ -381,6 +447,7 @@ if _enabled:
             if not rel_file:
                 yield
                 return
+            _attribute_conftest_and_fixtures(item, rel_file)
             mod_name = getattr(getattr(item, "module", None), "__name__", None)
             t0 = time.monotonic()
             prev_profile, did_set = _tracker.run_with_tracing(rel_file, mod_name)
@@ -395,24 +462,43 @@ if _enabled:
             nodeid = getattr(report, "nodeid", "")
             if not nodeid:
                 return
+            prev = _case_outcomes.get(nodeid)
             if when == "call":
                 if report.passed:
-                    _tracker.emit_case(nodeid, "passed")
+                    _case_outcomes[nodeid] = prev if prev == "failing" else "passed"
                 elif report.failed:
-                    _tracker.emit_case(nodeid, "failing")
-                elif report.skipped:
-                    _tracker.emit_case(nodeid, "skipped")
+                    _case_outcomes[nodeid] = "failing"
+                elif report.skipped and prev != "failing":
+                    _case_outcomes[nodeid] = "skipped"
             elif when == "setup":
                 if report.failed:
-                    _tracker.emit_case(nodeid, "failing")
-                elif report.skipped:
-                    _tracker.emit_case(nodeid, "skipped")
+                    _case_outcomes[nodeid] = "failing"
+                elif report.skipped and prev != "failing":
+                    _case_outcomes[nodeid] = "skipped"
             elif when == "teardown":
                 if report.failed:
-                    _tracker.emit_case(nodeid, "failing")
+                    _case_outcomes[nodeid] = "failing"
+
+        def pytest_runtest_logfinish(nodeid, location):
+            outcome = _case_outcomes.pop(nodeid, None)
+            if outcome:
+                _tracker.emit_case(nodeid, outcome)
 
         def pytest_sessionfinish(session, exitstatus):
+            for nodeid, outcome in list(_case_outcomes.items()):
+                _tracker.emit_case(nodeid, outcome)
+            _case_outcomes.clear()
+            if _diff_cov is not None:
+                try:
+                    _diff_cov.finish()
+                except Exception:
+                    pass
             _tracker.finish()
     except Exception:
+        if _diff_cov is not None:
+            try:
+                _diff_cov.finish()
+            except Exception:
+                pass
         if _tracker is not None:
             _tracker.finish()

@@ -6,36 +6,50 @@ import { fileURLToPath } from 'node:url'
 
 const probe = fileURLToPath(new URL('./node-evidence.cjs', import.meta.url)).replaceAll('\\', '/')
 const pytestDepsPluginSrc = fileURLToPath(new URL('./e2e_pytest_deps.py', import.meta.url))
+const pyDiffCovSrc = fileURLToPath(new URL('./e2e_py_diff_cov.py', import.meta.url))
 const VIRTUAL_FILE_RE = /^\[.+\]$/
 
 // 保留项目自己的包管理器、参数、测试范围。默认 Node 隔离模式下每个文件有独立工作进程。
 import { safeRmSync } from './project-store.mjs'
+import { computeV8DiffCoverage, computePyDiffCoverage, compactDiffCoverage } from './diff-coverage.mjs'
 
-function canonicalPath(p) {
+function canonicalReal(p) {
   let resolved = path.resolve(p)
   try { resolved = fs.realpathSync.native(resolved) } catch {
     try { resolved = fs.realpathSync(resolved) } catch {}
   }
+  return resolved
+}
+
+function canonicalPath(p) {
+  const resolved = canonicalReal(p)
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved
 }
 
-function toRepoRel(filePath, rootCmp) {
-  if (!filePath || !rootCmp) return null
-  const canon = canonicalPath(filePath)
+function makeRelResolver(projectRoot) {
+  const rootReal = canonicalReal(projectRoot).replace(/[\\/]+$/, '')
+  const rootCmp = (process.platform === 'win32' ? rootReal.toLowerCase() : rootReal)
   const sep = path.sep
-  const base = rootCmp.replace(/[\\/]+$/, '')
-  if (!canon.startsWith(base + sep)) return null
-  let realFull = path.resolve(filePath)
-  try { realFull = fs.realpathSync.native(realFull) } catch {
-    try { realFull = fs.realpathSync(realFull) } catch {}
+  const memo = new Map()
+  return filePath => {
+    if (!filePath || !rootReal) return null
+    if (memo.has(filePath)) return memo.get(filePath)
+    const realFull = canonicalReal(filePath)
+    const cmp = process.platform === 'win32' ? realFull.toLowerCase() : realFull
+    let out = null
+    if (cmp.startsWith(rootCmp + sep)) {
+      const rel = path.relative(rootReal, realFull).replace(/\\/g, '/')
+      const baseName = path.posix.basename(rel)
+      if (rel && !VIRTUAL_FILE_RE.test(baseName) && rel !== '.git' && !rel.startsWith('.git/') && !rel.startsWith('node_modules/') && !rel.includes('/node_modules/')) {
+        out = rel
+      }
+    }
+    memo.set(filePath, out)
+    return out
   }
-  const rel = realFull.slice(base.length + 1).replace(/\\/g, '/')
-  const baseName = path.posix.basename(rel)
-  if (!rel || VIRTUAL_FILE_RE.test(baseName) || rel === '.git' || rel.startsWith('.git/') || rel.startsWith('node_modules/') || rel.includes('/node_modules/')) return null
-  return rel
 }
 
-function collectV8CovDeps(jsonPath, rootCmp, targetSet) {
+function collectV8CovDeps(jsonPath, toRel, targetSet) {
   try {
     const data = JSON.parse(fs.readFileSync(jsonPath, 'utf8'))
     const scripts = Array.isArray(data?.result) ? data.result : []
@@ -48,19 +62,19 @@ function collectV8CovDeps(jsonPath, rootCmp, targetSet) {
       const baseName = path.basename(fsPath)
       if (VIRTUAL_FILE_RE.test(baseName) || baseName === 'evalmachine.<anonymous>') continue
       if (!fs.existsSync(fsPath)) continue
-      const rel = toRepoRel(fsPath, rootCmp)
+      const rel = toRel(fsPath)
       if (rel) targetSet.add(rel)
     }
   } catch {}
 }
 
-function collectDirCovDeps(dirPath, rootCmp, targetSet) {
+function collectDirCovDeps(dirPath, toRel, targetSet) {
   let entries
   try { entries = fs.readdirSync(dirPath, { withFileTypes: true }) } catch { return }
   for (const ent of entries) {
     const full = path.join(dirPath, ent.name)
-    if (ent.isDirectory()) collectDirCovDeps(full, rootCmp, targetSet)
-    else if (ent.isFile() && ent.name.endsWith('.json')) collectV8CovDeps(full, rootCmp, targetSet)
+    if (ent.isDirectory()) collectDirCovDeps(full, toRel, targetSet)
+    else if (ent.isFile() && ent.name.endsWith('.json')) collectV8CovDeps(full, toRel, targetSet)
   }
 }
 
@@ -131,17 +145,21 @@ export function observeNode(execute, replay = false, hooks = {}) {
     let truncatedFiles = []
     if (projectRoot) {
       try {
-        const rootCmp = canonicalPath(projectRoot)
+        const toRel = makeRelResolver(projectRoot)
         const pidToRel = new Map()
+        const workerToRel = new Map()
         const depSets = new Map()
         const durMap = Object.create(null)
         const truncatedSet = new Set()
         for (const rec of records) {
-          const rel = toRepoRel(rec.file, rootCmp)
+          const rel = toRel(rec.file)
           if (!rel) continue
+          if (typeof rec.workerId === 'string' && rec.workerId) {
+            workerToRel.set(rec.workerId, rel)
+          }
           if (typeof rec.pid === 'number') {
             if (!pidToRel.has(rec.pid)) pidToRel.set(rec.pid, [])
-            pidToRel.get(rec.pid).push(rel)
+            pidToRel.get(rec.pid).push({ rel, at: typeof rec.at === 'number' ? rec.at : 0 })
           }
           if (!depSets.has(rel)) depSets.set(rel, new Set())
           depSets.get(rel).add(rel)
@@ -152,8 +170,11 @@ export function observeNode(execute, replay = false, hooks = {}) {
             if (!ent.endsWith('.json')) continue
             try {
               const info = JSON.parse(fs.readFileSync(path.join(depsDir, ent), 'utf8'))
-              const rel = info?.file ? toRepoRel(info.file, rootCmp) : null
+              const rel = info?.file ? toRel(info.file) : null
               if (!rel) continue
+              if (typeof info.workerId === 'string' && info.workerId) {
+                workerToRel.set(info.workerId, rel)
+              }
               if (!depSets.has(rel)) depSets.set(rel, new Set([rel]))
               const set = depSets.get(rel)
               if (info.truncated === true) truncatedSet.add(rel)
@@ -170,17 +191,26 @@ export function observeNode(execute, replay = false, hooks = {}) {
             } catch {}
           }
         }
-        // Per-worker V8 coverage JSONs (top-level coverage-<pid>-*.json + children/<pid>/**)
+        // Per-worker V8 coverage JSONs (top-level coverage-<pid>-*.json + children/<workerId|pid>/**)
         if (fs.existsSync(covDir)) {
           for (const ent of fs.readdirSync(covDir)) {
             if (!ent.endsWith('.json')) continue
-            const m = ent.match(/^coverage-(\d+)-/)
+            const m = ent.match(/^coverage-(\d+)-(\d+)/)
             if (!m) continue
             const pid = Number(m[1])
-            const rels = pidToRel.get(pid)
-            if (!rels || !rels.length) continue
+            const ts = Number(m[2])
+            const candidates = pidToRel.get(pid)
+            if (!candidates || !candidates.length) continue
+            // Match exact worker start window on PID reuse when timestamp is available.
+            let rels
+            if (candidates.length === 1 || !Number.isFinite(ts) || ts <= 0) {
+              rels = candidates.map(c => c.rel)
+            } else {
+              const prior = candidates.filter(c => c.at <= ts).sort((a, b) => b.at - a.at)
+              rels = [prior[0]?.rel || candidates[0].rel]
+            }
             const tmpSet = new Set()
-            collectV8CovDeps(path.join(covDir, ent), rootCmp, tmpSet)
+            collectV8CovDeps(path.join(covDir, ent), toRel, tmpSet)
             for (const rel of rels) {
               const set = depSets.get(rel)
               for (const d of tmpSet) set.add(d)
@@ -189,11 +219,17 @@ export function observeNode(execute, replay = false, hooks = {}) {
           const childrenRoot = path.join(covDir, 'children')
           if (fs.existsSync(childrenRoot)) {
             for (const ent of fs.readdirSync(childrenRoot)) {
-              const pid = Number(ent)
-              const rels = pidToRel.get(pid)
-              if (!rels || !rels.length) continue
+              let rels = []
+              if (workerToRel.has(ent)) {
+                rels = [workerToRel.get(ent)]
+              } else {
+                const pid = Number(ent)
+                const cands = Number.isInteger(pid) ? pidToRel.get(pid) : null
+                if (cands?.length) rels = cands.map(c => c.rel)
+              }
+              if (!rels.length) continue
               const tmpSet = new Set()
-              collectDirCovDeps(path.join(childrenRoot, ent), rootCmp, tmpSet)
+              collectDirCovDeps(path.join(childrenRoot, ent), toRel, tmpSet)
               for (const rel of rels) {
                 const set = depSets.get(rel)
                 for (const d of tmpSet) set.add(d)
@@ -210,6 +246,13 @@ export function observeNode(execute, replay = false, hooks = {}) {
       } catch {}
     }
 
+    let diffCoverage = null
+    if (covDir && hooks?.changedLinesByFile?.size > 0) {
+      try {
+        diffCoverage = compactDiffCoverage(computeV8DiffCoverage(projectRoot, covDir, hooks.changedLinesByFile))
+      } catch {}
+    }
+
     return {
       ...result,
       files,
@@ -217,6 +260,7 @@ export function observeNode(execute, replay = false, hooks = {}) {
       ...(fileDeps ? { fileDeps } : {}),
       ...(fileDurations ? { fileDurations } : {}),
       ...(truncatedFiles.length ? { truncatedFiles } : {}),
+      ...(diffCoverage ? { diffCoverage } : {}),
     }
   } finally {
     safeRmSync(dir)
@@ -234,6 +278,10 @@ export function observeUnittest(execute, hooks = {}) {
   const casesFile = path.join(dir, 'cases.jsonl')
   const projectRoot = hooks?.projectRoot ? path.resolve(hooks.projectRoot) : ''
   const depsFile = projectRoot ? path.join(dir, 'deps.jsonl') : ''
+  const diffCovFile = projectRoot ? path.join(dir, 'diff-cov.json') : ''
+  const pyDiffTargets = hooks?.changedLinesByFile?.size > 0
+    ? [...hooks.changedLinesByFile.keys()].filter(f => /\.py$/i.test(f) && !/(?:^|\/)(?:tests?|__tests__|spec)\/|(?:^|\/)(?:test_[^/]+\.py|[^/]+_test\.py)$/i.test(f))
+    : []
   const start = Date.now()
   if (typeof hooks?.onTrace === 'function') {
     try { hooks.onTrace(casesFile) } catch {}
@@ -241,6 +289,11 @@ export function observeUnittest(execute, hooks = {}) {
   try {
     const env = { E2E_UNITTEST_CASES_FILE: casesFile }
     if (depsFile) env.E2E_UNITTEST_DEPS_FILE = depsFile
+    if (diffCovFile && pyDiffTargets.length) {
+      env.E2E_DIFF_COV_FILES = JSON.stringify(pyDiffTargets)
+      env.E2E_DIFF_COV_OUT = diffCovFile
+      env.E2E_DIFF_COV_ROOT = projectRoot
+    }
     const result = execute(env)
     const end = Date.now()
     let caseEvents = []
@@ -285,6 +338,12 @@ export function observeUnittest(execute, hooks = {}) {
         if (truncatedSet.size > 0) truncatedFiles = [...truncatedSet].sort()
       } catch {}
     }
+    let diffCoverage = null
+    if (diffCovFile && pyDiffTargets.length && fs.existsSync(diffCovFile)) {
+      try {
+        diffCoverage = compactDiffCoverage(computePyDiffCoverage(projectRoot, diffCovFile, hooks.changedLinesByFile))
+      } catch {}
+    }
     return {
       ...result,
       caseEvents,
@@ -293,6 +352,7 @@ export function observeUnittest(execute, hooks = {}) {
       ...(fileDeps ? { fileDeps } : {}),
       ...(fileDurations ? { fileDurations } : {}),
       ...(truncatedFiles.length ? { truncatedFiles } : {}),
+      ...(diffCoverage ? { diffCoverage } : {}),
     }
   } finally {
     safeRmSync(dir)
@@ -351,6 +411,10 @@ export function observePytest(execute, hooks = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-pytest-deps-'))
   const casesFile = path.join(dir, 'cases.jsonl')
   const depsFile = path.join(dir, 'deps.jsonl')
+  const diffCovFile = path.join(dir, 'diff-cov.json')
+  const pyDiffTargets = hooks?.changedLinesByFile?.size > 0
+    ? [...hooks.changedLinesByFile.keys()].filter(f => /\.py$/i.test(f) && !/(?:^|\/)(?:tests?|__tests__|spec)\/|(?:^|\/)(?:test_[^/]+\.py|[^/]+_test\.py)$/i.test(f))
+    : []
   const plugin = 'e2e_pytest_deps_' + randomUUID().replaceAll('-', '')
   const start = Date.now()
   if (typeof hooks?.onTrace === 'function') {
@@ -358,6 +422,9 @@ export function observePytest(execute, hooks = {}) {
   }
   try {
     fs.copyFileSync(pytestDepsPluginSrc, path.join(dir, plugin + '.py'))
+    if (fs.existsSync(pyDiffCovSrc)) {
+      fs.copyFileSync(pyDiffCovSrc, path.join(dir, 'e2e_py_diff_cov.py'))
+    }
     const baseEnv = hooks?.baseEnv && typeof hooks.baseEnv === 'object' ? hooks.baseEnv : {}
     const existingPlugins = baseEnv.PYTEST_PLUGINS ?? process.env.PYTEST_PLUGINS
     const existingPyPath = baseEnv.PYTHONPATH ?? process.env.PYTHONPATH
@@ -368,9 +435,20 @@ export function observePytest(execute, hooks = {}) {
       PYTEST_PLUGINS: [existingPlugins, plugin].filter(Boolean).join(','),
       PYTHONPATH: [dir, existingPyPath].filter(Boolean).join(path.delimiter),
     }
+    if (pyDiffTargets.length) {
+      env.E2E_DIFF_COV_FILES = JSON.stringify(pyDiffTargets)
+      env.E2E_DIFF_COV_OUT = diffCovFile
+      env.E2E_DIFF_COV_ROOT = projectRoot
+    }
     const result = execute(env)
     const end = Date.now()
     const { caseEvents, files, fileDeps, fileDurations, truncatedFiles } = parsePytestDepsArtifacts(casesFile, depsFile)
+    let diffCoverage = null
+    if (pyDiffTargets.length && fs.existsSync(diffCovFile)) {
+      try {
+        diffCoverage = compactDiffCoverage(computePyDiffCoverage(projectRoot, diffCovFile, hooks.changedLinesByFile))
+      } catch {}
+    }
     return {
       ...result,
       caseEvents,
@@ -379,6 +457,7 @@ export function observePytest(execute, hooks = {}) {
       ...(fileDeps ? { fileDeps } : {}),
       ...(fileDurations ? { fileDurations } : {}),
       ...(truncatedFiles.length ? { truncatedFiles } : {}),
+      ...(diffCoverage ? { diffCoverage } : {}),
     }
   } finally {
     safeRmSync(dir)
@@ -398,16 +477,26 @@ export function nodeFailures(output) {
 
 // Prefer structured case-reporter events (suites already excluded) so nested describe/it counts match TAP total.
 export function observedPassedNames(runner, output, caseEvents) {
-  if ((runner === 'node-test' || runner === 'unittest') && Array.isArray(caseEvents) && caseEvents.length) {
+  if ((runner === 'node-test' || runner === 'unittest' || runner === 'pytest') && Array.isArray(caseEvents) && caseEvents.length) {
     return new Set(caseEvents.filter(e => e && e.outcome === 'passed').map(e => e.name))
   }
   return passedNames(runner, output)
 }
 
 export function observedFailureNames(runner, output, caseEvents, status) {
-  if ((runner === 'node-test' || runner === 'unittest') && Array.isArray(caseEvents) && caseEvents.length) {
+  if ((runner === 'node-test' || runner === 'unittest' || runner === 'pytest') && Array.isArray(caseEvents) && caseEvents.length) {
     const names = caseEvents.filter(e => e && e.outcome === 'failing').map(e => e.name)
     if (names.length || status === 0) return [...new Set(names)]
+  }
+  if (runner === 'pytest') {
+    const cleaned = clean(output)
+    const rows = [...cleaned.matchAll(/^(?:FAILED|ERROR)\s+(\S+.*?)(?:\s+-\s+.*)?$/gm)].map(m => m[1].trim())
+    return [...new Set(rows)]
+  }
+  if (runner === 'unittest') {
+    const cleaned = clean(output)
+    const rows = [...cleaned.matchAll(/^(?:FAIL|ERROR):\s+(.+?)\s*$/gm)].map(m => m[1].trim())
+    return [...new Set(rows)]
   }
   return nodeFailures(output).map(x => x.name)
 }
@@ -418,7 +507,7 @@ export function passedNames(runner, output) {
     return new Set([...out.matchAll(/^(.+?)\s+\.\.\.\s+ok\s*$/gm)].map(m => m[1].trim()))
   }
   if (runner === 'pytest') {
-    return new Set([...out.matchAll(/^(\S+::.+?)\s+PASSED(?:\s|$)/gm)].map(m => m[1]))
+    return new Set([...out.matchAll(/^(.+?::.+?)\s+PASSED(?:\s|$)/gm)].map(m => m[1].trim()))
   }
   if (runner === 'gotest') {
     return new Set([...out.matchAll(/^---\s+PASS:\s+(\S+)/gm)].map(m => m[1]))
@@ -509,8 +598,26 @@ export function checkEvidence(root, runner, result, output, expected) {
       // xfailed cases are expected failures, not verified passes; treat them like skipped for zero-verified detection.
       skipped = (sum(summaryLine, /(\d+) skipped\b/g) || 0) + (sum(summaryLine, /(\d+) xfailed\b/g) || 0)
     }
-    const seen = new Set(out.split(/\r?\n/).filter(l => l.includes('::')).map(l => l.split('::')[0].replaceAll('\\', '/')))
-    missing = expected.filter(f => !seen.has(f))
+    const seen = new Set()
+    const events = Array.isArray(result.caseEvents) ? result.caseEvents : []
+    if (Array.isArray(result.files) && result.files.length) {
+      for (const f of result.files) if (f) seen.add(normPath(f))
+    }
+    for (const e of events) {
+      if (e?.file) seen.add(normPath(e.file))
+    }
+    if (!seen.size) {
+      for (const l of out.split(/\r?\n/)) {
+        const cleanLine = l.replace(/^(?:FAILED|ERROR|PASSED|SKIPPED|XFAIL|XPASS)\s+/, '')
+        if (cleanLine.includes('::')) {
+          seen.add(normPath(cleanLine.split('::')[0].trim()))
+        } else {
+          const compact = cleanLine.match(/^(.+?\.py)\s+[.FEsexX]+(?:\s|$)/)
+          if (compact) seen.add(normPath(compact[1].trim()))
+        }
+      }
+    }
+    missing = expected.filter(f => !seen.has(normPath(f)))
   } else if (runner === 'vitest') {
     const line = out.split(/\r?\n/).findLast(l => /^\s*Tests\s{2,}.*\d+/.test(l))
     if (line) {

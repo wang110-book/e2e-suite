@@ -582,7 +582,8 @@ test('live progress, one-click cancel_run, dynamic testCaseDetail, and green-run
   assert.ok(detail.startLine >= 200)
   assert.ok(detail.snippet.includes('补丁写入中断保留意图'))
   const all = listTestCases(REPO)
-  assert.ok(all.filter(x => x.file).length >= 500)
+  // Acorn AST eliminates false-positive test(...) matches inside fixture strings; ~499 real static cases remain.
+  assert.ok(all.filter(x => x.file).length >= 450, `expected >= 450 resolved cases, got ${all.filter(x => x.file).length}`)
 
   // 2. Green run review allows 'confirmed' & suggestRunReview defaults to 'confirmed' (never 'missed')
   const root = tmpProject({

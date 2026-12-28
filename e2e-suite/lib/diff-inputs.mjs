@@ -121,27 +121,36 @@ export function extractDiffCandidates(lines, paramNames, domains, limit = 64, py
     const line = maskNonCode(rawLine, py, state)
     if (!line.trim()) continue
 
-    // 1. 识别同一行内的联合条件（如 x === 93 && y === 159 或 x == 173 and y == 420）
+    // 1. 识别同一行内的联合条件（构造满足全部约束的紧致真值点，再做单维边界翻转）
     const clauses = line.split(/\s*(?:&&|\band\b)\s*/)
     if (clauses.length >= 2) {
       const constraints = new Map()
+      const flipOp = { '>': '<', '<': '>', '>=': '<=', '<=': '>=' }
+      const satisfyInt = (op, val) => {
+        if (op === '>') return val + 1
+        if (op === '<') return val - 1
+        if (op === '!==' || op === '!=') return val + 1
+        return val
+      }
       for (const clause of clauses) {
-        let m = /\b([a-zA-Z_]\w*)\s*(?:===?|!==?|>=|<=|>|<)\s*(-?\d+)\b/.exec(clause)
+        let m = /\b([a-zA-Z_]\w*)\s*(===?|!==?|>=|<=|>|<)\s*(-?\d+)\b/.exec(clause)
         if (m && paramIndex.has(m[1])) {
           const idx = paramIndex.get(m[1])
-          if (domains[idx][0] !== false) constraints.set(idx, Number(m[2]))
+          if (domains[idx][0] !== false) constraints.set(idx, satisfyInt(m[2], Number(m[3])))
           continue
         }
-        m = /\b(-?\d+)\s*(?:===?|!==?|>=|<=|>|<)\s*([a-zA-Z_]\w*)\b/.exec(clause)
-        if (m && paramIndex.has(m[2])) {
-          const idx = paramIndex.get(m[2])
-          if (domains[idx][0] !== false) constraints.set(idx, Number(m[1]))
+        m = /(?<![\w.])(-?\d+)\s*(===?|!==?|>=|<=|>|<)\s*([a-zA-Z_]\w*)\b/.exec(clause)
+        if (m && paramIndex.has(m[3])) {
+          const idx = paramIndex.get(m[3])
+          const op = flipOp[m[2]] || m[2]
+          if (domains[idx][0] !== false) constraints.set(idx, satisfyInt(op, Number(m[1])))
           continue
         }
-        m = /\b([a-zA-Z_]\w*)\s*(?:===?|!==?)\s*(true|false|True|False)\b/.exec(clause)
+        m = /\b([a-zA-Z_]\w*)\s*(===?|!==?)\s*(true|false|True|False)\b/.exec(clause)
         if (m && paramIndex.has(m[1])) {
           const idx = paramIndex.get(m[1])
-          if (domains[idx][0] === false) constraints.set(idx, m[2].toLowerCase() === 'true')
+          const val = m[3].toLowerCase() === 'true'
+          if (domains[idx][0] === false) constraints.set(idx, m[2].startsWith('!') ? !val : val)
           continue
         }
         m = /(?:!|\bnot\s+)\s*([a-zA-Z_]\w*)\b/.exec(clause)
@@ -150,7 +159,7 @@ export function extractDiffCandidates(lines, paramNames, domains, limit = 64, py
           if (domains[idx][0] === false) constraints.set(idx, false)
           continue
         }
-        m = /(?:^|\b(?:if|elif)\s+|\()\s*([a-zA-Z_]\w*)\s*(?:$|\)|:)/.exec(clause)
+        m = /(?:^|\b(?:if|elif)\s+|(?<![\w$])\()\s*([a-zA-Z_]\w*)\s*(?:$|\)|:)/.exec(clause)
         if (m && paramIndex.has(m[1])) {
           const idx = paramIndex.get(m[1])
           if (domains[idx][0] === false) constraints.set(idx, true)
@@ -166,7 +175,7 @@ export function extractDiffCandidates(lines, paramNames, domains, limit = 64, py
       const c = Number(m[2])
       for (const v of [c - 1, c, c + 1]) pushDimVal(dimValues, idx, v, domains[idx])
     }
-    for (const m of line.matchAll(/\b(-?\d+)\s*(?:===?|!==?|>=|<=|>|<)\s*([a-zA-Z_]\w*)\b/g)) {
+    for (const m of line.matchAll(/(?<![\w.])(-?\d+)\s*(?:===?|!==?|>=|<=|>|<)\s*([a-zA-Z_]\w*)\b/g)) {
       const idx = paramIndex.get(m[2])
       if (idx === undefined) continue
       const c = Number(m[1])

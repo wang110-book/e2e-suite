@@ -200,13 +200,29 @@ function readUsage(root, day = todayKey()) {
   return {dir, day, legacyCount, slots:slots.length, count:legacyCount > 0 && slots.length === 0 ? legacyCount : slots.length}
 }
 
+function pruneOldCallDirs(modelCallsRoot, keepDays = 14) {
+  try {
+    const cutoff = Date.now() - keepDays * 24 * 60 * 60 * 1000
+    for (const ent of fs.readdirSync(modelCallsRoot, { withFileTypes: true })) {
+      if (!ent.isDirectory() || !/^\d{4}-\d{2}-\d{2}$/.test(ent.name)) continue
+      const ts = Date.parse(ent.name + 'T00:00:00Z')
+      if (Number.isFinite(ts) && ts < cutoff) {
+        try { fs.rmSync(path.join(modelCallsRoot, ent.name), { recursive: true, force: true }) } catch {}
+      }
+    }
+  } catch {}
+}
+
 function reserveCall(root, cfg, purpose) {
   if (!isToolEnabled(root,'gate_model') || (purpose !== 'connection' && !cfg.enabled)) {
     throw Error('disabled')
   }
-  fs.mkdirSync(dirPathForDay(),{recursive:true,mode:0o700})
-  function dirPathForDay() { return readUsage(root).dir }
-  const {dir, legacyCount, slots, count} = readUsage(root)
+  const day = todayKey()
+  const usage0 = readUsage(root, day)
+  const dir = usage0.dir
+  fs.mkdirSync(dir,{recursive:true,mode:0o700})
+  pruneOldCallDirs(path.dirname(dir))
+  const { legacyCount, slots, count } = readUsage(root, day)
   if (cfg.maxCallsPerDay > 0 && count >= cfg.maxCallsPerDay) throw Error('daily-budget-exceeded')
   if (slots === 0 && legacyCount > 0) {
     for (let n = 0; n < legacyCount; n++) {
@@ -289,39 +305,75 @@ function recordHealthOutcome(root, { ok, schemaOk = ok, latencyMs = 0, error = n
   return h
 }
 
-function extractBalancedJson(text) {
-  const s = String(text || '')
-  let start = -1
-  let openChar = ''
-  let closeChar = ''
-  for (let i = 0; i < s.length; i++) {
-    if (s[i] === '{' || s[i] === '[') {
-      start = i
-      openChar = s[i]
-      closeChar = s[i] === '{' ? '}' : ']'
-      break
-    }
-  }
-  if (start < 0) return null
-  let depth = 0
+function isCircuitCoolingDown(health, nowMs = Date.now()) {
+  if (!health?.circuitOpen || !health.openedAt) return false
+  const openedMs = Date.parse(health.openedAt)
+  if (!Number.isFinite(openedMs)) return false
+  const extra = Math.max(0, (health.consecutiveFailures || 3) - 3)
+  const cooldownMs = Math.min(30 * 60_000, 60_000 * Math.pow(2, extra))
+  return (nowMs - openedMs) < cooldownMs
+}
+
+function stripTrailingCommasOutsideStrings(s) {
+  let out = ''
   let inStr = false
   let escaped = false
-  for (let i = start; i < s.length; i++) {
+  for (let i = 0; i < s.length; i++) {
     const ch = s[i]
     if (inStr) {
+      out += ch
       if (escaped) escaped = false
       else if (ch === '\\') escaped = true
       else if (ch === '"') inStr = false
       continue
     }
-    if (ch === '"') { inStr = true; continue }
-    if (ch === openChar) depth++
-    else if (ch === closeChar) {
-      depth--
-      if (depth === 0) return s.slice(start, i + 1)
+    if (ch === '"') { inStr = true; out += ch; continue }
+    if (ch === ',') {
+      let j = i + 1
+      while (j < s.length && /\s/.test(s[j])) j++
+      if (s[j] === '}' || s[j] === ']') continue
+    }
+    out += ch
+  }
+  return out
+}
+
+function extractBalancedCandidates(text) {
+  const s = String(text || '')
+  const out = []
+  let i = 0
+  while (i < s.length) {
+    if (s[i] !== '{' && s[i] !== '[') { i++; continue }
+    const start = i
+    const openChar = s[i]
+    const closeChar = openChar === '{' ? '}' : ']'
+    let depth = 0
+    let inStr = false
+    let escaped = false
+    let matchedEnd = -1
+    for (let j = start; j < s.length; j++) {
+      const ch = s[j]
+      if (inStr) {
+        if (escaped) escaped = false
+        else if (ch === '\\') escaped = true
+        else if (ch === '"') inStr = false
+        continue
+      }
+      if (ch === '"') { inStr = true; continue }
+      if (ch === openChar) depth++
+      else if (ch === closeChar) {
+        depth--
+        if (depth === 0) { matchedEnd = j; break }
+      }
+    }
+    if (matchedEnd > start) {
+      out.push(s.slice(start, matchedEnd + 1))
+      i = matchedEnd + 1
+    } else {
+      i++
     }
   }
-  return null
+  return out
 }
 
 /**
@@ -332,25 +384,42 @@ export function parseTolerantJson(rawText, schemaSpec = {}) {
   const original = String(rawText || '').trim()
   if (!original) return { ok: false, partial: null, errors: ['模型返回为空'] }
 
-  let candidate = original
-  let repaired = false
-  const fence = /```(?:json|javascript|js)?\s*([\s\S]*?)```/i.exec(candidate)
-  if (fence) {
-    candidate = fence[1].trim()
-    repaired = true
+  const candidates = []
+  const fences = [...original.matchAll(/```(?:json|javascript|js)?\s*([\s\S]*?)```/gi)]
+  for (const f of fences) {
+    const body = f[1].trim()
+    if (body) candidates.push({ text: body, repaired: true })
   }
-  let parsed
-  try {
-    parsed = JSON.parse(candidate)
-  } catch {
-    const sliced = extractBalancedJson(candidate)
-    if (!sliced) return { ok: false, partial: null, errors: ['未在响应中找到合法 JSON 结构'] }
-    repaired = true
-    const cleaned = sliced.replace(/,\s*([}\]])/g, '$1')
+  candidates.push({ text: original, repaired: false })
+
+  let parsed = null
+  let foundParsed = false
+  let repaired = false
+  let lastErr = null
+  for (const c of candidates) {
     try {
-      parsed = JSON.parse(cleaned)
+      parsed = JSON.parse(c.text)
+      foundParsed = true
+      repaired = c.repaired
+      break
     } catch (e) {
-      return { ok: false, partial: null, errors: ['JSON 解析失败：' + e.message] }
+      lastErr = e
+      for (const sliced of extractBalancedCandidates(c.text)) {
+        try {
+          parsed = JSON.parse(stripTrailingCommasOutsideStrings(sliced))
+          foundParsed = true
+          repaired = true
+          break
+        } catch (e2) { lastErr = e2 }
+      }
+      if (foundParsed) break
+    }
+  }
+  if (!foundParsed) {
+    return {
+      ok: false,
+      partial: null,
+      errors: [lastErr ? 'JSON 解析失败：' + lastErr.message : '未在响应中找到合法 JSON 结构'],
     }
   }
 
@@ -612,7 +681,7 @@ function buildRequest(cfg, apiKey, prompt, systemText) {
         contents: [{ role: 'user', parts: [{ text: prompt }] }],
         generationConfig,
       },
-      extract: data => data?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('\n') || '',
+      extract: data => (data?.candidates?.[0]?.content?.parts || []).filter(p => !p?.thought).map(p => p.text || '').join('\n') || '',
     }
   }
   if (apiKey) headers.authorization = 'Bearer ' + apiKey
@@ -658,13 +727,21 @@ async function requestProvider(cfg, apiKey, prompt, systemText, fetchImpl = glob
   if (typeof fetchImpl !== 'function') throw Error('当前运行时不支持 fetch')
   const req = buildRequest(cfg, apiKey, prompt, systemText)
   const started = Date.now()
-  const res = await fetchImpl(req.url, {
-    method: 'POST',
-    headers: req.headers,
-    body: JSON.stringify(req.body),
-    redirect: 'error',
-    signal: AbortSignal.timeout(cfg.timeoutMs),
-  })
+  let res
+  try {
+    res = await fetchImpl(req.url, {
+      method: 'POST',
+      headers: req.headers,
+      body: JSON.stringify(req.body),
+      redirect: 'error',
+      signal: AbortSignal.timeout(cfg.timeoutMs),
+    })
+  } catch (err) {
+    if (err && typeof err === 'object' && err.latencyMs === undefined) {
+      err.latencyMs = Date.now() - started
+    }
+    throw err
+  }
   const latencyMs = Date.now() - started
   let rawText = ''
   if (res.body && typeof res.body.getReader === 'function') {
@@ -908,12 +985,16 @@ export async function analyzeWithGateModel(root, { runId, defectId, prompt, fetc
   if (merged.authMode !== 'authorized-host' && !activeKey) {
     return { ok: false, degraded: true, error: 'missing-credentials', gateVerdictUnchanged: true }
   }
-  const payload = buildPayload(root, merged, { runId, defectId, prompt })
+  const health = readHealth(root)
+  // 半开按需试探：熔断状态下使用短超时试探，恢复即解除。
+  const effectiveCfg = health.circuitOpen ? { ...merged, timeoutMs: Math.min(merged.timeoutMs, 5000) } : merged
+  const payload = buildPayload(root, effectiveCfg, { runId, defectId, prompt })
   const systemText = '你是测试门禁分析助手。仅给出有证据的根因分析与补测建议，不得要求跳过测试或放宽门禁判定。'
   try {
     let inputs
     if (runId) try { inputs = runDetail(root,runId) } catch {}
-    const out = await sendModelRequest(root,merged,activeKey,payload,systemText,fetchImpl,'analysis',inputs)
+    const out = await sendModelRequest(root,effectiveCfg,activeKey,payload,systemText,fetchImpl,'analysis',inputs)
+    recordHealthOutcome(root, { ok: true, schemaOk: true, latencyMs: out.latencyMs })
     recordExtraSummaryCall(root)
     const nextUsage = readUsage(root)
     const record = {
@@ -946,6 +1027,7 @@ export async function analyzeWithGateModel(root, { runId, defectId, prompt, fetc
       gateVerdictUnchanged: true,
     }
   } catch (e) {
+    recordHealthOutcome(root, { ok: false, latencyMs: e.latencyMs || 0, error: e.message || e })
     return {
       ok: false,
       degraded: true,

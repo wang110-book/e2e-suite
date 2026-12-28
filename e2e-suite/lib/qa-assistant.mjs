@@ -18,6 +18,7 @@ import { gateModelConfig, invokeStructuredModel } from './gate-model.mjs'
 import { l5Summary, proposeAndVerifyCandidate, proposeCandidate } from './l5-assets.mjs'
 import { discoverFamily, buildPlan, applyContractBlock, parseContract, KNOWN_PHASES } from './family.mjs'
 import { inventory, git, localFile, hash as digest } from './task-assets.mjs'
+import { formatUncoveredRanges } from './diff-coverage.mjs'
 
 const hash = v => createHash('sha256').update(String(v)).digest('hex').slice(0, 16)
 const nowIso = () => new Date().toISOString()
@@ -186,13 +187,30 @@ function detectDeterministicBlindSpots(root, runData = {}) {
     items.push({ id: 'bs-' + fp.slice(0, 10), fingerprint: fp, file, kind, reason, severity, at: nowIso() })
   }
 
+  // Prefer execution-verified uncovered diff lines (V8 / sys.monitoring / coverage.py) first.
+  if (Array.isArray(runData.diffCoverage?.files)) {
+    for (const f of runData.diffCoverage.files) {
+      if (!f?.file || !Array.isArray(f.uncoveredLines) || !f.uncoveredLines.length) continue
+      const ranges = formatUncoveredRanges(f.uncoveredLines)
+      if (!ranges) continue
+      const sensitive = SENSITIVE_PATH_RE.test(f.file)
+      pushItem(
+        f.file,
+        'uncovered-diff-lines',
+        `改动代码行 ${ranges} 未被本次测试执行覆盖`,
+        sensitive ? 'high' : 'medium',
+      )
+    }
+  }
+
+  const STRICT_TEST_PATH_RE = /(?:^|\/)(?:tests?|spec|__tests__)\/|\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)(?:test_[^/]+\.py|[^/]+_test\.py)$/i
   for (const line of diff.split(/\r?\n/)) {
     if (line.startsWith('+++ b/')) {
       currentFile = line.slice(6).trim()
       continue
     }
     if (!currentFile || !line.startsWith('+') || line.startsWith('+++')) continue
-    if (/(?:^|\/)(?:tests?|spec|__tests__)\/|\.(?:test|spec)\.|^test_|_test\./i.test(currentFile)) continue
+    if (STRICT_TEST_PATH_RE.test(currentFile)) continue
     const code = line.slice(1)
     if (BOUNDARY_CODE_RE.test(code)) {
       const sensitive = SENSITIVE_PATH_RE.test(currentFile)
@@ -203,9 +221,10 @@ function detectDeterministicBlindSpots(root, runData = {}) {
         sensitive ? 'high' : 'medium',
       )
     }
-    if (/^\s*export\s+(?:async\s+)?function\s+([a-zA-Z_$][\w$]*)/.test(code)) {
-      const fn = RegExp.$1
-      const tested = changed.some(f => /(?:test|spec)/i.test(f))
+    const fnMatch = /^\s*export\s+(?:async\s+)?function\s+([a-zA-Z_$][\w$]*)/.exec(code)
+    if (fnMatch) {
+      const fn = fnMatch[1]
+      const tested = changed.some(f => STRICT_TEST_PATH_RE.test(f))
       if (!tested) {
         pushItem(currentFile, 'untested-export', `新增导出函数 ${fn} 尚无配套测试改动`, SENSITIVE_PATH_RE.test(currentFile) ? 'high' : 'medium')
       }
@@ -213,15 +232,15 @@ function detectDeterministicBlindSpots(root, runData = {}) {
   }
 
   for (const file of changed) {
-    if (SENSITIVE_PATH_RE.test(file) && !/(?:test|spec)/i.test(file)) {
-      const hasTestTouch = changed.some(f => /(?:test|spec)/i.test(f))
+    if (SENSITIVE_PATH_RE.test(file) && !STRICT_TEST_PATH_RE.test(file)) {
+      const hasTestTouch = changed.some(f => STRICT_TEST_PATH_RE.test(f))
       if (!hasTestTouch) {
         pushItem(file, 'sensitive-no-test', `敏感核心文件 ${file} 已改动但未同步新增/更新测试`, 'high')
       }
     }
   }
 
-  return items.slice(0, 5)
+  return items.sort((a, b) => (SEVERITY_RANK[b.severity] || 0) - (SEVERITY_RANK[a.severity] || 0)).slice(0, 5)
 }
 
 function buildOneShotPrompt(items) {
@@ -408,7 +427,20 @@ export async function autoDraftL5(root, { runId, defectId, fetchImpl, preferMode
 function goalKeywordsOf(goal) {
   const base = goal.keywords?.length
     ? goal.keywords
-    : goal.text.toLowerCase().split(/[\s,，;；/、]+/).filter(w => w.length >= 2).slice(0, 8)
+    : (() => {
+        const stop = new Set(['the', 'and', 'for', 'with', 'not', 'from', 'that', 'this', 'are', 'was', 'has', 'have', 'can', 'will', 'all', 'any', 'but', 'use', 'in', 'to', 'of', 'on', 'at', 'by', 'is', 'be', 'no', 'or', 'if', 'as', 'an'])
+        const text = goal.text.toLowerCase()
+        const ascii = text.split(/[\s,，;；/、()（）[\]【】{}。！!？?]+/).filter(w => w.length >= 2 && !stop.has(w) && /^[a-z0-9_.-]+$/.test(w))
+        const cjk = []
+        for (const m of text.matchAll(/[\u4e00-\u9fff]{2,}/g)) {
+          const seg = m[0]
+          cjk.push(seg)
+          if (seg.length > 2) {
+            for (let i = 0; i <= seg.length - 2 && cjk.length < 16; i++) cjk.push(seg.slice(i, i + 2))
+          }
+        }
+        return [...ascii, ...cjk].slice(0, 12)
+      })()
   return [...new Set(base.map(k => String(k || '').trim().toLowerCase()).filter(k => k.length >= 2))]
 }
 
@@ -433,11 +465,16 @@ export async function evaluateGoalDrift(root, runData = {}, { fetchImpl, preferM
   let severity = 'none'
   const findings = []
 
-  // Test-protection reasons escalate to high goal drift only when related to user's stated goals
-  // (or when the user has not declared any specific goals to scope against).
+  // Test-protection reasons escalate to high goal drift when related to user's stated goals,
+  // when no goals are declared, OR when goals have no explicit ASCII keywords (e.g. unspaced Chinese goals
+  // that would otherwise silently suppress high-severity protection alerts).
   const goalCtx = matchesGoalContext(runData, goals)
+  const hasExplicitAsciiScope = goals.length > 0 && goals.every(g =>
+    (Array.isArray(g.keywords) && g.keywords.length > 0) ||
+    /[a-zA-Z]{2,}/.test(String(g.text || ''))
+  )
   if (['coverage-reduced', 'frozen-test', 'assertion-review'].includes(reason)) {
-    if (goalCtx.hit || !goals.length) {
+    if (!hasExplicitAsciiScope || goalCtx.hit) {
       severity = 'high'
       findings.push(`涉及既定目标的测试保护被削弱（${reason === 'coverage-reduced' ? '有用例缺失或被跳过' : reason === 'frozen-test' ? '受保护测试文件被修改' : '旧测试断言发生变化'}）。`)
     }
@@ -562,6 +599,7 @@ export function reconcileGoalDrift(root, runData = {}) {
   let resolvedCount = 0
 
   const greenPassed = runData.decision === 'pass' && runData.testResult === 'passed'
+  const isFullGreen = greenPassed && runData.scope === 'full'
 
   for (const alert of store.alerts) {
     if (!['active', 'in-review', 'sent'].includes(alert.status)) continue
@@ -572,8 +610,11 @@ export function reconcileGoalDrift(root, runData = {}) {
       resolvedCount++
       continue
     }
-    if (greenPassed) {
-      const reasonText = alert.reason === 'assertion-review' || alert.reason === 'coverage-reduced' || alert.reason === 'frozen-test'
+    const isProtectionAlert = alert.reason === 'assertion-review' || alert.reason === 'coverage-reduced' || alert.reason === 'frozen-test'
+    const isExportAlert = /公开导出接口被移除/.test(alert.summary || '') || (Array.isArray(alert.findings) && alert.findings.some(f => /公开导出接口被移除/.test(f)))
+    // Subset runs cannot clear test-protection or export-removal alerts; export alerts require explicit verification.
+    if (isProtectionAlert ? isFullGreen : (greenPassed && !isExportAlert)) {
+      const reasonText = isProtectionAlert
         ? '后续完整检查通过且未再出现测试保护变更，原告警已消除（自动核销）。'
         : '后续检查通过，先前触发的偏离风险已消除（自动核销）。'
       alert.status = 'auto-resolved'
@@ -911,7 +952,7 @@ function buildGateDiagnostics(root, run, diffStat = '') {
 }
 
 function isValidCommitRef(root, ref) {
-  if (!ref || typeof ref !== 'string' || !/^[0-9a-f]{7,40}$/i.test(ref)) return false
+  if (!ref || typeof ref !== 'string' || !/^[0-9a-f]{7,64}$/i.test(ref)) return false
   try {
     git(root, 'cat-file', '-e', `${ref}^{commit}`)
     return true
@@ -1143,7 +1184,7 @@ function buildDeterministicReview(run) {
 }
 
 function extractCommitDiff(repoDir, commit, maxChars = 16000) {
-  if (!commit || !/^[a-f0-9]{7,40}$/i.test(String(commit))) return ''
+  if (!commit || !/^[a-f0-9]{7,64}$/i.test(String(commit))) return ''
   try {
     const raw = execFileSync('git', ['diff', '--no-color', '--unified=2', `${commit}~1`, String(commit)], {
       cwd: repoDir,
@@ -1247,10 +1288,38 @@ export async function suggestRunReview(root, runId, { fetchImpl, preferModel = t
         ? '当前分析模型处于「仅发送运行摘要」模式，未向模型提供代码或报错证据；请到「设置 → 分析模型」开启扩展数据范围后再试。'
         : '没有获准且能对应当次运行的代码差异。请核对原始运行，不能仅凭摘要判断漏测或假绿。' }
   }
+  const fileListText = changedFiles.length > 12
+    ? `${changedFiles.slice(0, 12).join('、')} 等共 ${changedFiles.length} 个`
+    : (changedFiles.length ? changedFiles.join('、') : '无待检改动')
+
+  const allowed = isBlock
+    ? ['confirmed', 'false-block']
+    : isCleanPass
+      ? ['confirmed', 'missed', 'false-green']
+      : ['confirmed', 'missed']
+
+  const optionHint = isBlock
+    ? 'confirmed（确认真拦截） 或 false-block（误拦）'
+    : isCleanPass
+      ? 'confirmed（确认结果正常）、missed（漏测） 或 false-green（假绿）'
+      : 'confirmed（确认属实：未完成验证） 或 missed（漏测）'
+
+  const contextLines = [
+    `判定：${run.decision}，原因：${reasonLabel(run.reason)} (${run.reason || ''})，测试状态：${run.testResult}`,
+    `触发方式：${TRIGGER_LABELS[run.trigger] || run.trigger || '未知'} (${run.trigger || ''})，范围：${run.scope}，耗时：${Number.isFinite(run.durationMs) ? Math.round(run.durationMs / 1000) + ' 秒' : '未知'}`,
+    `改动文件（${changedFiles.length} 个）：${fileListText}`,
+    run.protection ? `保护基线：共 ${run.protection.total ?? '未知'} 项用例（基线已知失败 ${Array.isArray(run.protection.failing) ? run.protection.failing.length : 0} 项）` : '',
+    Array.isArray(run.messages) && run.messages.length ? `门禁说明：${run.messages.map(m => String(m).trim()).filter(Boolean).join('；').slice(0, 800)}` : '',
+    `失败用例（共 ${failing.length} 项）：${failing.slice(0, 8).join('、') || '无'}`,
+    Array.isArray(run.attempts) && run.attempts.length ? `执行步骤：${run.attempts.map(a => `${a.stage || 'test'}(status=${a.status ?? '?'}, elapsed=${Math.round((a.timing?.elapsedMs || 0) / 1000)}s${a.problem ? ', problem=' + a.problem : ''})`).join('；')}` : '',
+    `可选结论：${optionHint}`,
+  ].filter(Boolean).join('\n')
+
   const evidenceUsed = []
   const evidence = []
   const intro = '请建议复核结论，只输出一行 JSON：{"verdict":"结论key","note":"50字以内的中文判断理由，直接引用证据"}\n'
-  let remaining = gm.maxInputChars - intro.length
+  // Reserve room for intro + contextLines BEFORE consuming budget on diffs/tails.
+  let remaining = Math.max(0, gm.maxInputChars - intro.length - contextLines.length - 2)
   let omittedEvidence = false
   function include(kind, body) {
     if (!body) return
@@ -1290,33 +1359,6 @@ export async function suggestRunReview(root, runId, { fetchImpl, preferModel = t
         : '可用证据不足或超出输入预算，未调用模型。' }
   }
 
-  const allowed = isBlock
-    ? ['confirmed', 'false-block']
-    : isCleanPass
-      ? ['confirmed', 'missed', 'false-green']
-      : ['confirmed', 'missed']
-
-  const optionHint = isBlock
-    ? 'confirmed（确认真拦截） 或 false-block（误拦）'
-    : isCleanPass
-      ? 'confirmed（确认结果正常）、missed（漏测） 或 false-green（假绿）'
-      : 'confirmed（确认属实：未完成验证） 或 missed（漏测）'
-
-  const fileListText = changedFiles.length > 12
-    ? `${changedFiles.slice(0, 12).join('、')} 等共 ${changedFiles.length} 个`
-    : (changedFiles.length ? changedFiles.join('、') : '无待检改动')
-
-  const contextLines = [
-    `判定：${run.decision}，原因：${reasonLabel(run.reason)} (${run.reason || ''})，测试状态：${run.testResult}`,
-    `触发方式：${TRIGGER_LABELS[run.trigger] || run.trigger || '未知'} (${run.trigger || ''})，范围：${run.scope}，耗时：${Number.isFinite(run.durationMs) ? Math.round(run.durationMs / 1000) + ' 秒' : '未知'}`,
-    `改动文件（${changedFiles.length} 个）：${fileListText}`,
-    run.protection ? `保护基线：共 ${run.protection.total ?? '未知'} 项用例（基线已知失败 ${Array.isArray(run.protection.failing) ? run.protection.failing.length : 0} 项）` : '',
-    Array.isArray(run.messages) && run.messages.length ? `门禁说明：${run.messages.map(m => String(m).trim()).filter(Boolean).join('；').slice(0, 800)}` : '',
-    `失败用例（共 ${failing.length} 项）：${failing.slice(0, 8).join('、') || '无'}`,
-    Array.isArray(run.attempts) && run.attempts.length ? `执行步骤：${run.attempts.map(a => `${a.stage || 'test'}(status=${a.status ?? '?'}, elapsed=${Math.round((a.timing?.elapsedMs || 0) / 1000)}s${a.problem ? ', problem=' + a.problem : ''})`).join('；')}` : '',
-    `可选结论：${optionHint}`,
-  ].filter(Boolean).join('\n')
-
   const systemText = isBlock && run.reason === 'frozen-test'
     ? '你是测试门禁复核助手。本次拦截原因是 frozen-test（受保护测试文件发生变化）。请严格依据给定的受保护测试相对基线 Diff、基线与当前提交对比、命名/发现告警（nsWarnings）和 package.json 测试脚本进行判断：1) confirmed（确认真拦截）：受保护测试文件中原有测试断言确实被删改、弱化或跳过，破坏了既有回归保护；2) false-block（误拦）：原有测试断言未被删改弱化（例如仅新增独立用例、或保护基线停留在远早于本次运行的旧提交导致过时拦截、或测试文件按 package.json 刻意归入独立测试脚本如 test:pytest 而触发 tests-not-discovered 告警）。理由必须直接引用 Diff、基线提交或测试脚本证据，50字以内，只输出一行严格 JSON。'
     : isBlock
@@ -1328,7 +1370,7 @@ export async function suggestRunReview(root, runId, { fetchImpl, preferModel = t
           : '你是测试代码审计助手。本次运行虽然全绿通过，请严格检查给定的代码改动 Diff：1) 若改动了测试断言并明显弱化/删除校验/写死恒真，建议 false-green；2) 若新增了重要业务分支/错误处理/边界条件却没有相应测试改动，建议 missed；3) 若改动与测试覆盖匹配且断言合理，建议 confirmed。只输出一行严格 JSON。'
 
   const res = await invokeStructuredModel(root, {
-    prompt: intro + evidence.map(part => part+'\n').join('') + contextLines.slice(0,Math.max(0,remaining)),
+    prompt: intro + evidence.map(part => part+'\n').join('') + contextLines,
     purpose: 'review-suggestion',
     systemText,
     schemaSpec: {

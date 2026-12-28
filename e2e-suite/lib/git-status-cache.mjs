@@ -97,8 +97,15 @@ export function invalidateGitStatusCache(root) {
     return
   }
   const key = normalizeRootKey(root)
+  if (epochs.size >= 256 && !epochs.has(key)) {
+    const oldest = epochs.keys().next().value
+    if (oldest !== undefined) epochs.delete(oldest)
+  }
   epochs.set(key, (epochs.get(key) || 0) + 1)
   cache.delete(key)
+  for (const pk of [...prefixCache.keys()]) {
+    if (pk.startsWith(key + '|') || pk === key) prefixCache.delete(pk)
+  }
 }
 
 export function resolveGitDirs(root) {
@@ -159,6 +166,39 @@ function readLooseRef(gitDirs, refName) {
   return undefined
 }
 
+const packedRefsCache = new Map()
+function readPackedRef(gitDirs, refName) {
+  const dirs = [gitDirs.gitDir]
+  if (gitDirs.commonDir && gitDirs.commonDir !== gitDirs.gitDir) dirs.push(gitDirs.commonDir)
+  for (const dir of dirs) {
+    const file = path.join(dir, 'packed-refs')
+    const sig = statSignature(file)
+    if (sig === 'missing') continue
+    let table = packedRefsCache.get(file)
+    if (!table || table.sig !== sig) {
+      try {
+        const refs = new Map()
+        for (const raw of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+          if (!raw || raw.startsWith('#') || raw.startsWith('^')) continue
+          const sp = raw.indexOf(' ')
+          if (sp > 0) {
+            const oid = raw.slice(0, sp).trim().toLowerCase()
+            const name = raw.slice(sp + 1).trim()
+            if (OID_RE.test(oid) && name) refs.set(name, oid)
+          }
+        }
+        table = { sig, refs }
+        if (packedRefsCache.size >= 32) packedRefsCache.delete(packedRefsCache.keys().next().value)
+        packedRefsCache.set(file, table)
+      } catch {
+        continue
+      }
+    }
+    if (table.refs.has(refName)) return table.refs.get(refName)
+  }
+  return undefined
+}
+
 export function readGitHeadFast(root) {
   if (process.env.TEST_GATE_GIT_CHECK === '0') return null
   const gitDirs = resolveGitDirs(root)
@@ -171,7 +211,8 @@ export function readGitHeadFast(root) {
     }
     const refMatch = /^ref:\s*(.+)$/.exec(headText)
     if (!refMatch) return undefined
-    const sha = readLooseRef(gitDirs, refMatch[1].trim())
+    const refName = refMatch[1].trim()
+    const sha = readLooseRef(gitDirs, refName) || readPackedRef(gitDirs, refName)
     if (sha) {
       stats.fastHeads++
       return sha

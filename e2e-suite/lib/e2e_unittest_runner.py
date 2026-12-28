@@ -142,10 +142,24 @@ class _JsonlTestResult(unittest.TextTestResult):
             self._cur_t0 = time.monotonic()
             if rel_file:
                 self._dep_tracker.begin_test(rel_file, test.__class__.__module__)
-                self._cur_prev_profile = sys.getprofile()
-                sys.setprofile(self._dep_tracker.profile_cb)
+                prev = sys.getprofile()
+                self._cur_prev_profile = prev
+                cb = self._dep_tracker.profile_cb
+                if prev is not None and callable(prev):
+                    def _chained(frame, event, arg):
+                        cb(frame, event, arg)
+                        prev(frame, event, arg)
+                    sys.setprofile(_chained)
+                else:
+                    sys.setprofile(cb)
 
     def stopTest(self, test):
+        pending = getattr(self, "_pending_outcomes", None)
+        if pending is not None:
+            key = id(test)
+            outcome = pending.pop(key, None)
+            if outcome:
+                self._emit(test, outcome)
         if self._dep_tracker is not None:
             try:
                 if self._cur_file:
@@ -157,6 +171,15 @@ class _JsonlTestResult(unittest.TextTestResult):
                 self._cur_file = None
                 self._cur_t0 = None
         super().stopTest(test)
+
+    def _record_outcome(self, test, outcome):
+        if not hasattr(self, "_pending_outcomes"):
+            self._pending_outcomes = {}
+        key = id(test)
+        prev = self._pending_outcomes.get(key)
+        # Never let "passed" override an earlier "failing" (e.g. subTest failure or tearDown error).
+        if outcome == "failing" or prev != "failing":
+            self._pending_outcomes[key] = outcome
 
     def _emit(self, test, outcome):
         if self._cases_fp is None:
@@ -184,27 +207,32 @@ class _JsonlTestResult(unittest.TextTestResult):
 
     def addSuccess(self, test):
         super().addSuccess(test)
-        self._emit(test, "passed")
+        self._record_outcome(test, "passed")
 
     def addFailure(self, test, err):
         super().addFailure(test, err)
-        self._emit(test, "failing")
+        self._record_outcome(test, "failing")
 
     def addError(self, test, err):
         super().addError(test, err)
-        self._emit(test, "failing")
+        self._record_outcome(test, "failing")
+
+    def addSubTest(self, test, subtest, err):
+        super().addSubTest(test, subtest, err)
+        if err is not None:
+            self._record_outcome(test, "failing")
 
     def addUnexpectedSuccess(self, test):
         super().addUnexpectedSuccess(test)
-        self._emit(test, "failing")
+        self._record_outcome(test, "failing")
 
     def addSkip(self, test, reason):
         super().addSkip(test, reason)
-        self._emit(test, "skipped")
+        self._record_outcome(test, "skipped")
 
     def addExpectedFailure(self, test, err):
         super().addExpectedFailure(test, err)
-        self._emit(test, "skipped")
+        self._record_outcome(test, "skipped")
 
 
 def _add_sys_path(p):
@@ -243,7 +271,14 @@ def _has_package_chain(directory, root_dir):
     root_path = Path(root_dir).resolve()
     if cur == root_path:
         return False
-    return (cur / "__init__.py").is_file()
+    while cur != root_path:
+        if not (cur / "__init__.py").is_file():
+            return False
+        parent = cur.parent
+        if parent == cur:
+            return False
+        cur = parent
+    return True
 
 
 class _DepTracker:
@@ -429,6 +464,15 @@ def main(argv=None):
     orig_open = builtins.open
     orig_io_open = io.open
     orig_profile = sys.getprofile()
+    diff_cov = None
+    try:
+        lib_dir = str(Path(__file__).resolve().parent)
+        if lib_dir not in sys.path:
+            sys.path.insert(0, lib_dir)
+        from e2e_py_diff_cov import start_diff_cov
+        diff_cov = start_diff_cov(str(root_dir))
+    except Exception:
+        diff_cov = None
     try:
         if cases_path:
             Path(cases_path).parent.mkdir(parents=True, exist_ok=True)
@@ -450,6 +494,11 @@ def main(argv=None):
         runner = unittest.TextTestRunner(stream=sys.stderr, verbosity=2, resultclass=result_factory)
         result = runner.run(combined)
     finally:
+        if diff_cov is not None:
+            try:
+                diff_cov.finish()
+            except Exception:
+                pass
         builtins.open = orig_open
         io.open = orig_io_open
         sys.setprofile(orig_profile)

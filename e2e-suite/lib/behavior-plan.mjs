@@ -253,7 +253,7 @@ export function combinations(rule,limit=64,sampleLimit=64,history=[],extra={}) {
       add(dims.map(d=>{const j=k%width(d); k=Math.floor(k/width(d)); return at(d,j)}))
     }
   } else {
-    const point=(d,f)=>at(d,Math.floor((width(d)-1)*f))
+    const point=(d,f)=>at(d,Math.min(width(d)-1,Math.floor(width(d)*f)))
     for (const a of [0,1,0.5]) for (const b of [0,1,0.5]) {
       for (let i=0;i<dims.length;i++) add(dims.map((d,j)=>point(d,i===j?a:b)))
     }
@@ -302,9 +302,16 @@ export function combinations(rule,limit=64,sampleLimit=64,history=[],extra={}) {
       Math.min(cap-examples.length,Math.floor(cap/3)),addSafe,seen)
     // 先覆盖常用的小值和成对组合，再在每个维度分层抽样。只计算预期，不调用业务方法。
     if (cap>64) {
-      for (let i=0;i<dims.length;i++) for (let j=i+1;j<dims.length;j++) {
-        for (let a=0;a<Math.min(16,width(dims[i]));a++) for (let b=0;b<Math.min(16,width(dims[j]));b++) {
-          add(dims.map((d,k)=>at(d,k===i?a:k===j?b:0)))
+      // Reserve explicit budget so tiny-int grid never starves stratified & PRNG interior sampling.
+      const gridBefore=examples.length
+      const gridCap=Math.max(16,Math.floor(cap/6))
+      for (let i=0;i<dims.length && examples.length-gridBefore<gridCap;i++) {
+        for (let j=i+1;j<dims.length && examples.length-gridBefore<gridCap;j++) {
+          for (let a=0;a<Math.min(16,width(dims[i])) && examples.length-gridBefore<gridCap;a++) {
+            for (let b=0;b<Math.min(16,width(dims[j])) && examples.length-gridBefore<gridCap;b++) {
+              add(dims.map((d,k)=>at(d,k===i?a:k===j?b:0)))
+            }
+          }
         }
       }
       const divisions=Math.min(128,Math.floor(cap/4))
@@ -384,15 +391,16 @@ export function historyInputs(root,task,assets,entry,via,rule,limit) {
 }
 
 export function samplingPlan(budgetMs,asynchronous,perCallUs,risk={}) {
-  // 每个方法最多使用前台预算的十分之一。未知成本保留原有保守策略。
-  if (asynchronous || budgetMs<3000) return {limit:64,sampleLimit:64,reason:'limited'}
+  // 每个方法最多使用前台预算的十分之一。平滑缩放避免多计划任务在 3000ms 处断崖跌至 64。
+  if (asynchronous || budgetMs<=0) return {limit:64,sampleLimit:64,reason:'limited'}
   const limit=perCallUs ? Math.max(64,Math.min(4096,Math.floor(100*budgetMs/perCallUs))) : 4096
-  if (!perCallUs) return {limit,sampleLimit:64,reason:'default'}
+  if (!perCallUs) return {limit,sampleLimit:budgetMs<1000?64:64,reason:'default'}
   const tier=risk?.tier
-  const cap = tier==='docs-comments' && !risk.hasHistoryFaults ? Math.min(128,limit)
-    : tier==='refactor' && !risk.hasHistoryFaults && !risk.isMoneyOrStock ? Math.min(512,limit)
-    : Math.min(1024,limit)
-  return {limit,sampleLimit:cap,reason:'cost',...(tier && tier!=='none'?{tier}:{})}
+  const tierCap = tier==='docs-comments' && !risk.hasHistoryFaults ? 128
+    : tier==='refactor' && !risk.hasHistoryFaults && !risk.isMoneyOrStock ? 512
+    : 1024
+  const cap = Math.min(tierCap, limit)
+  return {limit,sampleLimit:cap,reason:budgetMs<3000?'limited':'cost',...(tier && tier!=='none'?{tier}:{})}
 }
 
 const file='e2e.behaviors.json'

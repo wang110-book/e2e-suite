@@ -74,8 +74,14 @@ class _Probe:
         if len(codes) != 1:
             raise ValueError("unsupported method definition")
         lazy = codes[0].co_flags & (inspect.CO_GENERATOR | inspect.CO_COROUTINE | inspect.CO_ASYNC_GENERATOR)
-        resume = next((op.offset for op in dis.get_instructions(codes[0])
-                       if op.opname == "RESUME" and op.arg == 0), None) if lazy else -1
+        if not lazy:
+            resume = -1
+        elif sys.version_info >= (3, 11):
+            resume = next((op.offset for op in dis.get_instructions(codes[0])
+                           if op.opname == "RESUME" and op.arg == 0), None)
+        else:
+            # Python 3.8-3.10: fresh generator/coroutine call events have f_lasti == -1.
+            resume = -1
         if resume is None:
             raise ValueError("unsupported lazy function tracing")
         record = {key: method[key] for key in ("id", "file", "name", "line", "digest")}
@@ -130,19 +136,14 @@ class _Probe:
                 previous_main(frame, event, arg)
 
         def thread_profile(frame, event, arg):
+            if not self.active:
+                return
             try:
                 self.record(frame, event)
             except Exception:
                 self.complete = False
             if previous_thread is not None:
                 previous_thread(frame, event, arg)
-            # Restore a surviving thread at its first event outside a test phase.
-            if not self.active:
-                try:
-                    if sys.getprofile() is thread_profile:
-                        sys.setprofile(previous_thread)
-                except Exception:
-                    self.complete = False
 
         self.callbacks = (main_profile, thread_profile, previous_main, previous_thread)
         self.active = True

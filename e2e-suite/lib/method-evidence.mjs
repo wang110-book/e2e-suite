@@ -48,29 +48,39 @@ export function observeMethods(runner, methods, execute, testFiles) {
       const records = files.map(f => JSON.parse(fs.readFileSync(path.join(traces, f), 'utf8')))
       let complete = records.length > 0 && records.every(r => r.version === 1 && r.nonce === spec.nonce &&
         r.complete === true && Array.isArray(r.methods))
+      const canon = p => {
+        if (!p || typeof p !== 'string') return ''
+        let r = path.resolve(p)
+        try { r = fs.realpathSync.native(r) } catch {}
+        return process.platform === 'win32' ? r.toLowerCase() : r
+      }
       if (runner === 'node-test') {
-        const canon = p => {
-          let r = p
-          try { r = fs.realpathSync.native(p) } catch {}
-          return process.platform === 'win32' ? r.toLowerCase() : r
-        }
         const seen = new Set(records.map(r => canon(r.testFile)))
         const resultFiles = new Set((result.files || []).map(canon))
         complete &&= resultFiles.size > 0 && [...resultFiles].every(f => seen.has(f)) &&
           records.every(r => resultFiles.has(canon(r.testFile)))
         if (testFiles) complete &&= testFiles.size > 0 && [...testFiles].every(f => seen.has(canon(f)))
       } else complete &&= records.length === 1
-      const canonFile = p => process.platform === 'win32' ? String(p).toLowerCase() : p
-      const testFileSet = testFiles && new Set([...testFiles].map(canonFile))
+      const testFileSet = testFiles && new Set([...testFiles].map(canon))
+      const recordMethodMaps = records.map(r => {
+        const byId = new Map()
+        for (const e of r.methods || []) {
+          if (!byId.has(e.id)) byId.set(e.id, [])
+          byId.get(e.id).push(e)
+        }
+        return { r, byId }
+      })
       const observed = methods.map(m => {
         let calls = 0
         const callers = new Set()
-        for (const r of records) {
-          const matches = (r.methods || []).filter(e => e.id === m.id && e.file === m.file &&
+        for (const { r, byId } of recordMethodMaps) {
+          const matches = (byId.get(m.id) || []).filter(e => e.file === m.file &&
             e.name === m.name && e.digest === m.digest && e.line === m.line &&
             (runner !== 'node-test' || e.offset === m.offset))
           if (matches.length !== 1 || !Number.isSafeInteger(matches[0].calls) || matches[0].calls < 0) complete = false
-          else if (!testFileSet || testFileSet.has(canonFile(r.testFile))) {
+          else if (!testFileSet || (typeof r.testFile === 'string' && r.testFile.length > 0
+            ? testFileSet.has(canon(r.testFile))
+            : (runner === 'pytest' && (!Array.isArray(matches[0].callers) || matches[0].callers.some(cf => testFileSet.has(canon(cf))))))) {
             if (matches[0].calls > 0 && m.traceCallers) {
               let base = m.traceCallers
               try { base = fs.realpathSync.native(base) } catch {}

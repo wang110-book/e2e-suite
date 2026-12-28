@@ -20,7 +20,8 @@ export function changeBatch(task, current, edit, correction, limit, used) {
   const tests = new Set([...previous.tests, ...current.tests])
   const patches = edit?.edits ?? (edit ? [edit] : [])
   const external = changed.filter(f => !patches.some(p => f === p.file && current.hashes[f] === p.after) &&
-    f !== correction?.file && !task.added.some(t => t.file === f && t.digest === current.hashes[f]))
+    !(f === correction?.file && (!correction?.after || current.hashes[f] === correction.after)) &&
+    !task.added.some(t => t.file === f && t.digest === current.hashes[f]))
   const implementation = external.filter(f => task.files.includes(f))
   const outside = external.filter(f => !task.files.includes(f) && !tests.has(f))
   const testFiles = external.filter(f => !task.files.includes(f) && tests.has(f))
@@ -53,7 +54,8 @@ export function inspectIndependentTests(root, task, current, assets) {
       return { extra: null, diagnostic: { issue: 'modified-existing-file', file,
         detail: '已验证快照中的文件 ' + file + ' 发生变更，请先调用 task_verify 重新验证。' } }
     }
-    if (!/^(?:tests?|spec|__tests__)\//.test(file) || !isTest(file) || (task.runner === 'pytest') !== file.endsWith('.py')) {
+    const isPyRunner = task.runner === 'pytest' || task.runner === 'unittest'
+    if (!/^(?:tests?|spec|__tests__)\//.test(file) || !isTest(file) || isPyRunner !== file.endsWith('.py')) {
       return { extra: null, diagnostic: { issue: 'invalid-test-path', file,
         detail: '变更文件 ' + file + ' 不是当前运行器可识别的独立测试文件，请先调用 task_verify。' } }
     }

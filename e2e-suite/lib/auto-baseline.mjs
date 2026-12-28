@@ -174,6 +174,18 @@ export function prepareBaselineFromHead(root, options = {}) {
 
     const cfg = settingsFor(rootReal, session)
     const outFile = path.join(tmpBase, 'isolated-result.json')
+    const elapsedPrepareMs = Math.max(0, Date.now() - startedAt)
+    const remainingBudgetMs = Math.max(10_000, budgetMs - elapsedPrepareMs)
+    if (typeof options.onTempCreated === 'function') {
+      try {
+        options.onTempCreated(() => {
+          for (const linkPath of createdLinks) {
+            try { fs.unlinkSync(linkPath) } catch {}
+          }
+          try { fs.rmSync(tmpBase, { recursive: true, force: true }) } catch {}
+        })
+      } catch {}
+    }
     const childEnv = {
       ...process.env,
       E2E_SUITE_HOME: tmpHome,
@@ -189,12 +201,12 @@ export function prepareBaselineFromHead(root, options = {}) {
       env: childEnv,
       input: JSON.stringify({
         requirement: requirement || '自动基线（HEAD 快照）',
-        budgetMs,
+        budgetMs: remainingBudgetMs,
         profile: cfg.values.profile,
       }),
       stdio: ['pipe', 'ignore', 'ignore'],
       encoding: 'utf8',
-      timeout: budgetMs + 30_000,
+      timeout: remainingBudgetMs + 30_000,
       windowsHide: true,
     })
 
@@ -220,6 +232,7 @@ export function prepareBaselineFromHead(root, options = {}) {
         failing: iso.failing,
         total: iso.total,
         skipped: iso.skipped,
+        ...(iso.caseFiles ? { caseFiles: iso.caseFiles } : {}),
         assertions: iso.assertions,
         origin: 'auto-head',
       })
@@ -329,40 +342,75 @@ export function ensureAutoBaseline(root, options = {}) {
   const envBudget = Number(process.env.E2E_SUITE_AUTO_BASELINE_BUDGET_MS)
   const budgetMs = options.budgetMs || (Number.isFinite(envBudget) && envBudget > 0 ? envBudget : Math.max(DEFAULT_BG_BUDGET_MS, cfg.values.foregroundBudgetMs || 0))
   const rootReal = fs.realpathSync.native(root)
-  const isolated = !isWorktreeClean(rootReal)
-  const startedAt = new Date().toISOString()
-  const runningState = {
-    state: 'running',
-    commit: head,
-    runner: plan.runner,
-    isolated,
-    startedAt,
-    budgetMs,
-    pid: null,
-  }
-  atomicWriteJson(autoBaselineStatePath(rootReal), runningState)
+  const lockPath = autoBaselineStatePath(rootReal) + '.lock'
+  let lockFd = null
+  try {
+    fs.mkdirSync(path.dirname(lockPath), { recursive: true })
+    try {
+      lockFd = fs.openSync(lockPath, 'wx')
+    } catch (err) {
+      if (err?.code === 'EEXIST') {
+        try {
+          const st = fs.statSync(lockPath)
+          if (Date.now() - st.mtimeMs > 60_000) {
+            fs.unlinkSync(lockPath)
+            lockFd = fs.openSync(lockPath, 'wx')
+          } else {
+            return { triggered: false, status: 'running', job: existing }
+          }
+        } catch {
+          return { triggered: false, status: 'running', job: existing }
+        }
+      } else {
+        throw err
+      }
+    }
+    const isolated = !isWorktreeClean(rootReal)
+    const startedAt = new Date().toISOString()
+    const runningState = {
+      state: 'running',
+      commit: head,
+      runner: plan.runner,
+      isolated,
+      startedAt,
+      budgetMs,
+      pid: null,
+    }
+    atomicWriteJson(autoBaselineStatePath(rootReal), runningState)
 
-  const spec = {
-    root: rootReal,
-    session: options.session || null,
-    requirement: options.requirement || '',
-    budgetMs,
-  }
+    const spec = {
+      root: rootReal,
+      session: options.session || null,
+      requirement: options.requirement || '',
+      budgetMs,
+    }
 
-  const child = spawn(process.execPath, [RUNNER_PATH, '--background'], {
-    cwd: rootReal,
-    env: {
-      ...process.env,
-      E2E_SUITE_AUTO_BASELINE_SPEC: JSON.stringify(spec),
-    },
-    detached: true,
-    stdio: 'ignore',
-    windowsHide: true,
-  })
-  const latest = readAutoBaselineState(rootReal)
-  if (latest?.state === 'running' && latest.startedAt === startedAt) {
-    try { atomicWriteJson(autoBaselineStatePath(rootReal), { ...latest, pid: child.pid ?? null }) } catch {}
+    let child
+    try {
+      child = spawn(process.execPath, [RUNNER_PATH, '--background'], {
+        cwd: rootReal,
+        env: {
+          ...process.env,
+          E2E_SUITE_AUTO_BASELINE_SPEC: JSON.stringify(spec),
+        },
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      })
+    } catch (spawnErr) {
+      try { fs.rmSync(autoBaselineStatePath(rootReal), { force: true }) } catch {}
+      throw spawnErr
+    }
+    const latest = readAutoBaselineState(rootReal)
+    if (latest?.state === 'running' && latest.startedAt === startedAt) {
+      try { atomicWriteJson(autoBaselineStatePath(rootReal), { ...latest, pid: child.pid ?? null }) } catch {}
+    }
+    child.unref()
+    return { triggered: true, status: 'running', commit: head, runner: plan.runner, isolated, budgetMs, pid: child.pid }
+  } finally {
+    if (lockFd !== null) {
+      try { fs.closeSync(lockFd) } catch {}
+      try { fs.unlinkSync(lockPath) } catch {}
+    }
   }
-  child.unref()
-  return { triggered: true, status: 'running', commit: head, runner: plan.runner, isolated, budgetMs, pid: child.pid }
 }

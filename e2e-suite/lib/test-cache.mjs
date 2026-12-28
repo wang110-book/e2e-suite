@@ -62,8 +62,10 @@ export const TRACKED_CONFIG_FILES = [
   'conftest.py',
   'tests/conftest.py',
   'test/conftest.py',
-  '.e2e-suite.json',
 ]
+
+const STAT_HASH_CACHE = new Map()
+const MAX_STAT_HASH_CACHE = 4096
 
 const NODE_TEST_RE = /(?:^|\/)(?:test\.[cm]?js|[^/]+\.(?:test|spec)\.[cm]?js)$/
 const PY_TEST_RE = /(?:^|\/)(?:test_[^/]+\.py|[^/]+_test\.py)$/
@@ -83,22 +85,26 @@ function realpathSafe(p) {
 
 const VIRTUAL_FILE_RE = /^\[.+\]$/
 
-function normalizeRepoRel(projectRoot, filePath) {
+function normalizeRepoRel(projectRoot, filePath, rootRealPrecomputed = null, relMemo = null) {
   if (!filePath || typeof filePath !== 'string') return null
   const trimmed = filePath.trim()
   if (!trimmed || trimmed.includes('\0')) return null
-  const rootReal = realpathSafe(projectRoot).replace(/[\\/]+$/, '')
+  if (relMemo && relMemo.has(trimmed)) return relMemo.get(trimmed)
+  const rootReal = (rootRealPrecomputed || realpathSafe(projectRoot)).replace(/[\\/]+$/, '')
   const rootCmp = isWin ? rootReal.toLowerCase() : rootReal
   const abs = path.isAbsolute(trimmed) ? realpathSafe(trimmed) : realpathSafe(path.join(rootReal, trimmed))
   const absCmp = isWin ? abs.toLowerCase() : abs
   const sep = path.sep
-  if (!absCmp.startsWith(rootCmp + sep)) return null
-  const rel = abs.slice(rootReal.length + 1).replace(/\\/g, '/')
-  const base = path.posix.basename(rel)
-  if (!rel || VIRTUAL_FILE_RE.test(base) || rel === '.git' || rel.startsWith('.git/') || rel.startsWith('node_modules/') || rel.includes('/node_modules/')) {
-    return null
+  let res = null
+  if (absCmp.startsWith(rootCmp + sep)) {
+    const rel = path.relative(rootReal, abs).replace(/\\/g, '/')
+    const base = path.posix.basename(rel)
+    if (rel && !VIRTUAL_FILE_RE.test(base) && rel !== '.git' && !rel.startsWith('.git/') && !rel.startsWith('node_modules/') && !rel.includes('/node_modules/')) {
+      res = rel
+    }
   }
-  return rel
+  if (relMemo) relMemo.set(trimmed, res)
+  return res
 }
 
 function hashFile(projectRoot, rel, memo) {
@@ -112,7 +118,20 @@ function hashFile(projectRoot, rel, memo) {
     } else if (!st.isFile() || st.isSymbolicLink() || st.size > MAX_HASH_BYTES) {
       out = '__UNCACHEABLE__'
     } else {
-      out = crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex')
+      const cacheKey = isWin ? full.toLowerCase() : full
+      const cached = STAT_HASH_CACHE.get(cacheKey)
+      if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+        STAT_HASH_CACHE.delete(cacheKey)
+        STAT_HASH_CACHE.set(cacheKey, cached)
+        out = cached.hash
+      } else {
+        out = crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex')
+        if (STAT_HASH_CACHE.size >= MAX_STAT_HASH_CACHE) {
+          const oldest = STAT_HASH_CACHE.keys().next().value
+          if (oldest !== undefined) STAT_HASH_CACHE.delete(oldest)
+        }
+        STAT_HASH_CACHE.set(cacheKey, { mtimeMs: st.mtimeMs, size: st.size, hash: out })
+      }
     }
   } catch {
     out = '__UNCACHEABLE__'
@@ -346,7 +365,12 @@ export function updateFileCache(projectRoot, runner, opts = {}) {
     const rawDur = fileDurations && typeof fileDurations[rel] === 'number' && Number.isFinite(fileDurations[rel]) && fileDurations[rel] >= 0
       ? Math.round(fileDurations[rel])
       : null
-    const durationMs = rawDur !== null ? rawDur : (prev?.durationMs ?? null)
+    // Damp minor jitter with EWMA while immediately reflecting >2x duration jumps (e.g. newly slow tests).
+    const durationMs = rawDur !== null
+      ? (prev?.durationMs != null && rawDur <= prev.durationMs * 2 && prev.durationMs <= rawDur * 2
+        ? Math.round(0.4 * rawDur + 0.6 * prev.durationMs)
+        : rawDur)
+      : (prev?.durationMs ?? null)
 
     // Safety invariant: never cache a 'passed' entry if the run had a problem
     // (timeout/overflow/unparsable), or had no cases, or had failures, or lacked runtime deps.
@@ -470,10 +494,43 @@ function priorityRank(reason, rel, dirtySet) {
   return 4
 }
 
+// LPT (Longest Processing Time) parallel makespan estimate across `parallelism` workers.
+export function estimateParallelWallMs(list, estimateFileMs, parallelism) {
+  if (!list.length) return 0
+  const p = Math.max(1, Math.min(parallelism || 1, list.length))
+  const durations = list.map(estimateFileMs).sort((a, b) => b - a)
+  if (p === 1) return durations.reduce((a, b) => a + b, 0)
+  const workers = new Array(p).fill(0)
+  for (const d of durations) {
+    let minIdx = 0
+    for (let i = 1; i < p; i++) if (workers[i] < workers[minIdx]) minIdx = i
+    workers[minIdx] += d
+  }
+  let max = 0
+  for (const w of workers) if (w > max) max = w
+  return Math.ceil(max)
+}
+
+export function sliceBudget(staleFiles, staleReasons, estimateFileMs, parallelism, budgetMs = 25_000, maxBudgetedCount = 8) {
+  const budgetedFiles = []
+  let budgetedEstimatedMs = 0
+  const effectiveBudget = Number.isFinite(budgetMs) && budgetMs > 0 ? budgetMs : 25_000
+  for (const rel of staleFiles) {
+    if (budgetedFiles.length >= maxBudgetedCount) break
+    const isPrevFail = staleReasons[rel] === 'previous-failure'
+    const candidateWall = estimateParallelWallMs([...budgetedFiles, rel], estimateFileMs, parallelism)
+    if (budgetedFiles.length === 0 || isPrevFail || candidateWall <= effectiveBudget) {
+      budgetedFiles.push(rel)
+      budgetedEstimatedMs = candidateWall
+    }
+  }
+  return { budgetedFiles, budgetedEstimatedMs }
+}
+
 export function planFromFileCache(projectRoot, runner, opts = {}) {
   const {
     runtimeFingerprint = null,
-    trackedConfigHash = computeTrackedConfigHash(projectRoot),
+    trackedConfigHash = computeTrackedConfigHash(projectRoot, runner),
     allTestFiles = discoverTestFiles(projectRoot, runner),
     budgetMs = 25_000,
     maxBudgetedCount = 8,
@@ -524,9 +581,13 @@ export function planFromFileCache(projectRoot, runner, opts = {}) {
   const staleFiles = []
   const freshFiles = []
   const staleReasons = Object.create(null)
+  const knownDeps = new Set()
 
   for (const rel of allTestFiles) {
     const entry = cache.files[rel]
+    if (Array.isArray(entry?.deps)) {
+      for (const d of entry.deps) knownDeps.add(d)
+    }
     if (!entry) {
       staleFiles.push(rel)
       staleReasons[rel] = 'missing'
@@ -592,34 +653,12 @@ export function planFromFileCache(projectRoot, runner, opts = {}) {
     return a.localeCompare(b)
   })
 
-  const estimateWallMs = list => {
-    if (!list.length) return 0
-    let sum = 0
-    let max = 0
-    for (const rel of list) {
-      const est = estimateFileMs(rel)
-      sum += est
-      if (est > max) max = est
-    }
-    return Math.max(max, Math.ceil(sum / Math.min(parallelism, list.length)))
-  }
-
   let serialEstimatedMs = 0
   for (const rel of staleFiles) serialEstimatedMs += estimateFileMs(rel)
-  const estimatedMs = estimateWallMs(staleFiles)
-
-  const budgetedFiles = []
-  let budgetedEstimatedMs = 0
-  const effectiveBudget = Number.isFinite(budgetMs) && budgetMs > 0 ? budgetMs : 25_000
-  for (const rel of staleFiles) {
-    if (budgetedFiles.length >= maxBudgetedCount) break
-    const isPrevFail = staleReasons[rel] === 'previous-failure'
-    const candidateWall = estimateWallMs([...budgetedFiles, rel])
-    if (budgetedFiles.length === 0 || isPrevFail || candidateWall <= effectiveBudget) {
-      budgetedFiles.push(rel)
-      budgetedEstimatedMs = candidateWall
-    }
-  }
+  const estimatedMs = estimateParallelWallMs(staleFiles, estimateFileMs, parallelism)
+  const { budgetedFiles, budgetedEstimatedMs } = sliceBudget(
+    staleFiles, staleReasons, estimateFileMs, parallelism, budgetMs, maxBudgetedCount
+  )
 
   return {
     ready: true,
@@ -630,6 +669,8 @@ export function planFromFileCache(projectRoot, runner, opts = {}) {
     staleFiles,
     freshFiles,
     staleReasons,
+    knownDeps,
+    estimateFileMs,
     budgetedFiles,
     estimatedMs,
     serialEstimatedMs,

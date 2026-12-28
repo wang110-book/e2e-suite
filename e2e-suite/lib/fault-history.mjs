@@ -187,39 +187,58 @@ export function inheritedFaults(root, baseline, head, filter = null) {
   if (!files.length) return []
 
   const lineage = new Set([head, baseline.commit])
+  const commitOrder = new Map([[head, 0]])
+  let orderIdx = 1
   if (head !== baseline.commit && files.some(f => !lineage.has(f.split('-')[0]))) {
     for (const id of git(root, '--no-replace-objects', 'rev-list', head, '^' + baseline.commit).trim().split('\n')) {
-      if (id.trim()) lineage.add(id.trim())
+      const sha = id.trim()
+      if (sha) {
+        lineage.add(sha)
+        if (!commitOrder.has(sha)) commitOrder.set(sha, orderIdx++)
+      }
     }
   }
+  if (!commitOrder.has(baseline.commit)) commitOrder.set(baseline.commit, orderIdx)
 
-  const results = []
-  const objects = new Map()
-  const seen = new Set()
+  // Sort candidates by NEWEST commit first (not hex SHA order!) so newer expectations
+  // shadow obsolete ones and the 64-item cap never evicts recent faults.
+  const candidates = []
+  const filesByCommit = new Map()
   for (const file of files) {
     const commit = file.split('-')[0]
-    if (!revision.test(commit) || !lineage.has(commit) || head===commit) continue
+    if (!revision.test(commit) || !lineage.has(commit) || head === commit) continue
     let data
     try {
       data = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'))
     } catch { continue }
     if (data?.commit !== commit || !data.method || !Array.isArray(data.args) ||
-        typeof data.file!=='string' || !Array.isArray(data.blobs)) continue
+        typeof data.file !== 'string' || !Array.isArray(data.blobs)) continue
     const expectedName = commit + '-' + hash(JSON.stringify(data)) + '.json'
     if (file !== expectedName) continue
     if (filter?.methodIds && !filter.methodIds.has(data.method)) continue
     if (filter?.method && data.method !== filter.method) continue
     if (filter?.entry && data.entry !== filter.entry) continue
+    candidates.push({ file, commit, data, order: commitOrder.get(commit) ?? Number.MAX_SAFE_INTEGER })
+    if (!filesByCommit.has(commit)) filesByCommit.set(commit, new Set())
+    filesByCommit.get(commit).add(data.file)
+  }
+  candidates.sort((a, b) => a.order - b.order || b.file.localeCompare(a.file))
+
+  // Batch object checks per commit (1 git subprocess per commit instead of 1 per file).
+  const objectsByCommit = new Map()
+  for (const [commit, fileSet] of filesByCommit) {
+    const ids = git(root, '--no-replace-objects', '--literal-pathspecs', 'rev-list', '--objects',
+      '--no-object-names', head, '^' + commit, '--', ...fileSet).trim().split(/\r?\n/).filter(Boolean)
+    objectsByCommit.set(commit, new Set(ids))
+  }
+
+  const results = []
+  const seen = new Set()
+  for (const { commit, data } of candidates) {
     const key = JSON.stringify([data.method, data.entry, data.args])
     if (seen.has(key)) continue
-    // 同一开工提交可衍生多个分支。只有该分支实际提交过复验时的测试，才接纳输入。
-    const source=commit+'\0'+data.file
-    if (!objects.has(source)) {
-      const ids=git(root,'--no-replace-objects','--literal-pathspecs','rev-list','--objects',
-        '--no-object-names',head,'^'+commit,'--',data.file).trim().split(/\r?\n/)
-      objects.set(source,new Set(ids))
-    }
-    if (!data.blobs.some(id=>objects.get(source).has(id))) continue
+    const objSet = objectsByCommit.get(commit)
+    if (!objSet || !data.blobs.some(id => objSet.has(id))) continue
     seen.add(key)
     results.push(data)
     if (results.length >= 64) break
