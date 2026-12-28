@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { tmpProject, cleanup, commitFixture } from '../harness/project.mjs'
-import { runGate, detect } from '../../e2e-suite/lib/gate-core.mjs'
+import { runGate, stateFor, detect } from '../../e2e-suite/lib/gate-core.mjs'
 import { advanceBaseline, approveBaselineFiles } from '../../e2e-suite/lib/baseline-advance.mjs'
 import { inspectDelivery } from '../../e2e-suite/lib/delivery.mjs'
 import { inheritedCoverage } from '../../e2e-suite/lib/continuity.mjs'
@@ -36,12 +36,17 @@ test('advanceBaseline carries forward all untouched node tests with zero reruns 
   const oldProt = protectionFor(root)
   assert.equal(oldProt.commit, c1)
 
+  // Simulate a stale dirty marker left behind before committing README.md.
+  const st = stateFor(root)
+  fs.mkdirSync(st.stateDir, { recursive: true })
+  fs.writeFileSync(st.markerPath, 'README.md\n')
   // Commit a docs-only change so HEAD advances while all test deps remain identical.
   fs.writeFileSync(path.join(root, 'README.md'), '# v2\n')
   const c2 = commitAll(root, 'docs')
 
   const adv = advanceBaseline(root, { reason: '文档提交后零重跑结转基线' })
   assert.equal(adv.decision, 'pass', JSON.stringify(adv))
+  assert.equal(fs.existsSync(st.markerPath), false, 'stale dirty marker should be pruned on clean HEAD')
   assert.equal(adv.reason, 'baseline-carried-forward')
   assert.equal(adv.scope, 'none')
   assert.equal(adv.carryforward.carriedFiles, 2)

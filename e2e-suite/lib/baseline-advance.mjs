@@ -54,9 +54,13 @@ function headRevision(root) {
 
 function cleanRevision(root, st) {
   try {
-    if (fs.existsSync(st.markerPath)) return null
     const snap = getGitStatusSync(root, { fresh: true, needPrefix: true })
     if (!snap.ok || !snap.isRepo || snap.unparsed || !snap.clean) return null
+    if (snap.head && process.env.TEST_GATE_GIT_CHECK !== '0' && fs.existsSync(st.markerPath)) {
+      try { fs.unlinkSync(st.markerPath) } catch {}
+      try { fs.unlinkSync(st.markerHeadPath) } catch {}
+    }
+    if (fs.existsSync(st.markerPath)) return null
     return snap.head || headRevision(root)
   } catch {
     return null
