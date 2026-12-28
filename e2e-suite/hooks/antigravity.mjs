@@ -42,8 +42,11 @@ async function onEdit(input, roots, session) {
   ])
   const {values} = settingsFor(root,session)
   if (!values.level) return
-  const {nsWarning} = markEdit(root,target)
+  const {nsWarning, hygieneWarnings} = markEdit(root,target)
   if (nsWarning && values.namespaceWarnings) warn(nsWarning.msg+' '+nsWarning.fix)
+  if (values.namespaceWarnings && Array.isArray(hygieneWarnings)) {
+    for (const w of hygieneWarnings) warn('[hygiene] '+w.msg+' '+w.fix)
+  }
   if (values.autoBaseline !== false) {
     try { ensureAutoBaseline(root, { session }) } catch {}
   }
@@ -70,6 +73,16 @@ async function check(root, session) {
   }
   for (const w of result.nsWarnings || []) {
     warn(`[namespace] ${w.msg} ${w.fix}`)
+  }
+  for (const w of result.redundancyWarnings || []) {
+    warn(`[hygiene] ${w.msg} ${w.fix}`)
+  }
+  const highCoupling = [
+    ...(result.couplingMetrics?.testFanIn || []).filter(x => x.high).map(x => `${x.file}(依赖${x.depCount})`),
+    ...(result.couplingMetrics?.sourceBlast || []).filter(x => x.high).map(x => `${x.file}(波及${x.affectedTests}/${x.totalTests})`),
+  ]
+  if (highCoupling.length) {
+    warn(`[coupling] 高耦合/大爆炸半径提示：${highCoupling.slice(0, 3).join('、')}`)
   }
   if (result.reason === 'run-in-progress') {
     return

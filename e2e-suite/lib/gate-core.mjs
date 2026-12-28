@@ -36,11 +36,17 @@ import { getGitStatusSync, invalidateGitStatusCache, readGitHeadFast } from './g
 import {
   computeTrackedConfigHash,
   discoverTestFiles,
+  loadFileCache,
   updateFileCache,
   planFromFileCache,
   sliceBudget,
   clearFileCache,
 } from './test-cache.mjs'
+import {
+  inspectTestHygiene,
+  checkTestRedundancy,
+  computeCouplingMetrics,
+} from './test-hygiene.mjs'
 import {
   FULL_PASSED_DELIVERY_ESCALATIONS,
   backgroundHandoffThresholdMs,
@@ -287,11 +293,15 @@ export function markEdit(projectRoot, filePath) {
   }
   // 写时命名空间校验：读刚写完的文件内容做判定（路径不足以区分测试与普通文件）
   let nsWarning = null
+  let hygieneWarnings = []
   if (inside) {
     const content = readSampleIfSource(abs)
     nsWarning = content === null ? checkNamespace(rel) : checkNamespace(rel, { content })
+    if (content !== null && process.env.TEST_GATE_HYGIENE !== '0') {
+      try { hygieneWarnings = inspectTestHygiene(projectRoot, rel, content) } catch { hygieneWarnings = [] }
+    }
   }
-  return { marked, nsWarning }
+  return { marked, nsWarning, hygieneWarnings }
 }
 
 // ── 失败名解析（各运行器输出格式不同，不能共用 jest 的符号行）───────────────
@@ -1189,15 +1199,22 @@ export function runGate(projectRoot, options = {}) {
       const runData = { ...(options.taskId?{runtime:context.runtime}:{}), runner, decision, reason, scope, testResult, evidence,
         failing, fresh, policy, attempts, changedFiles: context.changedFiles, commit: context.commit,
         module, timeoutKey: context.timeoutKey, protection: result.protection, schedule: result.schedule, pending: result.pending,
+        ...(result.duplicate ? { duplicate: true } : {}),
+        ...(result.skippedRepeat ? { skippedRepeat: true } : {}),
+        ...(result.redundancyWarnings?.length ? { redundancyWarnings: result.redundancyWarnings } : {}),
+        ...(result.couplingMetrics ? { couplingMetrics: result.couplingMetrics } : {}),
         issue: result.issue, repeatOf: result.repeatOf, missingCases: result.missingCases, changedAssertions:result.changedAssertions, assetChanges:result.assetChanges, parentRunId: options.parentRunId,
         referenceOnly: Boolean(context.runnerChangedBypass), messages: context.runnerChangedBypass ? [context.runnerChangedMessage, ...(result.messages || [])] : result.messages, protectedFile: result.protectedFile, reviewFiles:result.reviewFiles, nextAction:result.nextAction, hazards:result.hazards, nsWarnings:result.nsWarnings, taskId: options.taskId, passed: result.passed, methodEvidence: result.methodEvidence,
         durationMs: Date.now() - started, trigger: options.taskId ? 'task' : options.trigger ? options.trigger : options.parentRunId ? 'background' : options.prepare ? 'prepare'
           : options.ci ? 'ci' : options.force ? 'manual' : 'stop' }
-      const canPersistVerified = testResult === 'passed' && !context.gitError && !context.runnerChangedBypass &&
+      const canPersistVerified = !context.gitError && !context.runnerChangedBypass &&
         !context.feedbackOnly && context.verifiedKey &&
-        (decision === 'pass' ||
-          (decision === 'unevaluated' && scope === 'full' && FULL_PASSED_DELIVERY_ESCALATIONS.has(reason)) ||
-          (decision === 'block' && scope === 'full' && REUSABLE_PASSED_BLOCK_REASONS.has(reason)))
+        ((testResult === 'passed' && (
+          decision === 'pass' ||
+          (decision === 'unevaluated' && scope === 'full' && (FULL_PASSED_DELIVERY_ESCALATIONS.has(reason) || reason === 'assertion-review')) ||
+          (decision === 'block' && scope === 'full' && REUSABLE_PASSED_BLOCK_REASONS.has(reason))
+        )) ||
+        (decision === 'block' && reason === 'frozen-test' && (testResult === 'passed' || testResult === 'not-run')))
       if (canPersistVerified) {
         runData.verifiedKey = context.verifiedKey
         if (scope === 'full' && context.verifiedEnvKey) runData.verifiedEnvKey = context.verifiedEnvKey
@@ -1367,6 +1384,8 @@ function evaluateGate(projectRoot, context) {
     const scope = !evidence ? 'none' : selection ? 'subset' : 'full'
     const result = { decision, reason, testResult, scope, ...extra,
       ...(context.diffCoverage && !extra.diffCoverage ? { diffCoverage: context.diffCoverage } : {}),
+      ...(context.redundancyWarnings?.length && !extra.redundancyWarnings ? { redundancyWarnings: context.redundancyWarnings } : {}),
+      ...(context.couplingMetrics && !extra.couplingMetrics ? { couplingMetrics: context.couplingMetrics } : {}),
       ...(evidence ? { evidence } : {}), ...(nsWarnings.length ? { nsWarnings } : {}) }
     if (extra.runner && !ci) {
       try {
@@ -1620,10 +1639,14 @@ function evaluateGate(projectRoot, context) {
     !context.explicitDelivery && !context.feedbackOnly && !injectedPlan &&
     !fs.existsSync(st.markerPath))
 
-  const isReusablePrevSummary = s => Boolean(s && s.testResult === 'passed' &&
-    (s.decision === 'pass' ||
-      (s.decision === 'unevaluated' && s.scope === 'full' && FULL_PASSED_DELIVERY_ESCALATIONS.has(s.reason)) ||
-      (s.decision === 'block' && s.scope === 'full' && REUSABLE_PASSED_BLOCK_REASONS.has(s.reason))))
+  const isReusablePrevSummary = s => Boolean(s && (
+    (s.testResult === 'passed' && (
+      s.decision === 'pass' ||
+      (s.decision === 'unevaluated' && s.scope === 'full' && (FULL_PASSED_DELIVERY_ESCALATIONS.has(s.reason) || s.reason === 'assertion-review')) ||
+      (s.decision === 'block' && s.scope === 'full' && REUSABLE_PASSED_BLOCK_REASONS.has(s.reason))
+    )) ||
+    (s.decision === 'block' && s.reason === 'frozen-test' && (s.testResult === 'passed' || s.testResult === 'not-run'))
+  ))
 
   const makeReuseResult = prev => {
     if (prev.decision === 'pass') {
@@ -1639,11 +1662,12 @@ function evaluateGate(projectRoot, context) {
         reused: true,
         repeatOf: prev.id,
         runId: prev.id,
-        testResult: 'passed',
+        testResult: prev.testResult || 'passed',
         runner: plan.runner,
         reuseRunId: prev.id,
+        ...(prev.protectedFile ? { protectedFile: prev.protectedFile } : {}),
         ...(prev.nextAction ? { nextAction: prev.nextAction } : {}),
-        messages: [...(prev.messages || []), `工作区内容与上次全量通过的检查完全一致（${prev.reason}，无新增改动），已跳过重复全量跑测。`],
+        messages: [...(prev.messages || []), `工作区内容与上次检查完全一致（${prev.reason}，无新增改动），已跳过重复跑测。`],
       })
     }
     return R('unevaluated', 'verified-unchanged', {
@@ -1676,8 +1700,10 @@ function evaluateGate(projectRoot, context) {
   if (canReuseVerified || staleMarkerAllowed) {
     const prevSummary = listRuns(context.workspace || projectRoot, { limit: 1 }).items[0]
     const eligibleSummary = canReuseVerified
-      ? (isReusablePrevSummary(prevSummary) && prevSummary.scope === 'full')
-      : (prevSummary?.decision === 'block' && prevSummary?.scope === 'full' && prevSummary?.testResult === 'passed' && REUSABLE_PASSED_BLOCK_REASONS.has(prevSummary?.reason))
+      ? (isReusablePrevSummary(prevSummary) && (prevSummary.scope === 'full' || prevSummary.reason === 'frozen-test'))
+      : (prevSummary?.decision === 'block' && REUSABLE_PASSED_BLOCK_REASONS.has(prevSummary?.reason) &&
+          ((prevSummary.scope === 'full' && prevSummary.testResult === 'passed') ||
+           (prevSummary.reason === 'frozen-test' && (prevSummary.testResult === 'passed' || prevSummary.testResult === 'not-run'))))
     if (eligibleSummary) {
       let prev = null
       try { prev = runDetail(context.workspace || projectRoot, prevSummary.id) } catch {}
@@ -1725,7 +1751,7 @@ function evaluateGate(projectRoot, context) {
         r.scope === 'full' &&
         r.testResult === 'passed' &&
         (r.decision === 'pass' ||
-          (r.decision === 'unevaluated' && FULL_PASSED_DELIVERY_ESCALATIONS.has(r.reason)) ||
+          (r.decision === 'unevaluated' && (FULL_PASSED_DELIVERY_ESCALATIONS.has(r.reason) || r.reason === 'assertion-review')) ||
           (r.decision === 'block' && REUSABLE_PASSED_BLOCK_REASONS.has(r.reason))))
       if (candidate?.id) {
         prevFullRun = runDetail(context.workspace || projectRoot, candidate.id)
@@ -1830,7 +1856,7 @@ function evaluateGate(projectRoot, context) {
       log(st, '检测到未纳入运行时依赖图的非代码资产变更，已跳过 file-cache 复用')
     } else {
       const withinBlastRadius = staleFiles.length < allTestFiles.length &&
-        (allTestFiles.length <= 2 || staleFiles.length / allTestFiles.length < 0.5)
+        (allTestFiles.length <= 2 || staleFiles.length / allTestFiles.length < 0.7)
       const effectiveStaleMs = Math.max(estimatedMs, Math.round((fullMs || 0) * (staleFiles.length / allTestFiles.length)))
       let effectiveBudgeted = budgetedFiles
       if (isSlowSuite && effectiveStaleMs > bgThreshold && !configChanged && Number.isFinite(bgThreshold) &&
@@ -1957,6 +1983,76 @@ function estimateExpectedTotal(projectRoot, workspace, protection, selection, ex
   }
   return null
 }
+
+  // 建议性重复测试重叠检查（仅对本轮新增测试文件运行，绝不改变门禁 verdict）
+  if (!ci && !context.prepare && !context.feedbackOnly && process.env.TEST_GATE_HYGIENE !== '0' && dirtyFiles.length) {
+    try {
+      const untrackedSet = new Set(
+        (context.gitSnap?.entries || [])
+          .filter(e => typeof e.v1Row === 'string' && /^(?:\?\?|A |AM)/.test(e.v1Row))
+          .map(e => e.relPath)
+      )
+      const addedTests = dirtyFiles.filter(f => untrackedSet.has(f) && (NS_TEST_JS.test(path.posix.basename(f)) || NS_TEST_PY.test(path.posix.basename(f))))
+      if (addedTests.length) {
+        const allTests = discoverTestFiles(projectRoot, plan.runner)
+        const dupWarnings = checkTestRedundancy(projectRoot, addedTests, allTests)
+        if (dupWarnings.length) context.redundancyWarnings = dupWarnings
+      }
+    } catch {}
+  }
+
+  // frozen-test 前置快路径：命中受保护测试修改时优先只跑该冻结文件或立即拦截，避免先白等 10 分钟全量
+  if (context.check?.issue === 'frozen-test' && !force && !ci && !context.prepare && !context.taskId && !requireFull && !injectedPlan && !context.feedbackOnly) {
+    const file = context.check.file
+    const frozenFiles = (Array.isArray(context.check.frozenFiles) && context.check.frozenFiles.length
+      ? context.check.frozenFiles
+      : (file ? [file] : [])).filter(Boolean)
+    const existingFrozen = frozenFiles.filter(f => {
+      try { return fs.existsSync(path.join(projectRoot, f)) } catch { return false }
+    })
+    const canSubsetFrozen = (plan.runner === 'node-test' && isSafeNodeSubsetEntry(projectRoot)) ||
+      plan.runner === 'pytest' || plan.runner === 'unittest'
+    const allForFrozen = canSubsetFrozen ? discoverTestFiles(projectRoot, plan.runner) : []
+    let frozenEstMs = null
+    if (existingFrozen.length > 0 && ['node-test', 'unittest', 'pytest'].includes(plan.runner)) {
+      try {
+        const fc = loadFileCache(projectRoot, plan.runner)
+        let sum = 0, seenAny = false
+        for (const f of existingFrozen) {
+          const d = fc?.files?.[f]?.durationMs
+          if (typeof d === 'number' && Number.isFinite(d) && d >= 0) { sum += d; seenAny = true }
+        }
+        if (seenAny) frozenEstMs = sum
+      } catch {}
+    }
+    const fastBlock = existingFrozen.length === 0 ||
+      (isSlowSuite && !canSubsetFrozen) ||
+      (isSlowSuite && frozenEstMs !== null && Number.isFinite(bgThreshold) && frozenEstMs > bgThreshold)
+    if (fastBlock) {
+      const hint = file
+        ? `请恢复受保护测试文件 ${file}，并在独立新测试文件中补充测试。`
+        : '请恢复受保护测试文件，并在独立新测试文件中补充测试。'
+      return R('block', 'frozen-test', {
+        runner: plan.runner,
+        ...(file ? { protectedFile: file } : {}),
+        nextAction: { action: 'restore-protected-test', ...(file ? { file } : {}), hint, askPrompt: buildHumanDecisionPrompt('frozen-test', { file, failingCount: 0, testResult: 'not-run' }) },
+        testResult: 'not-run',
+        failing: [],
+        messages: [file ? `受保护测试发生变化（${file}），已前置拦截（未执行全量测试）；请恢复原测试或确认后定向更新基线。` : '受保护测试发生变化，已前置拦截（未执行全量测试）；请保留原测试并在独立文件补测。'],
+      })
+    }
+    if (canSubsetFrozen && existingFrozen.length > 0 && allForFrozen.length > 0 && existingFrozen.length < allForFrozen.length) {
+      const frozenSel = plan.runner === 'node-test'
+        ? { cmd: process.execPath, args: ['--test', ...existingFrozen.map(f => './' + f)], targets: existingFrozen, note: `冻结测试前置快检：${existingFrozen.length} 个文件` }
+        : plan.runner === 'pytest'
+          ? { args: ['-m', 'pytest', '-vv', '--no-header', '-rf', '--', ...existingFrozen], targets: existingFrozen, note: `冻结测试前置快检：${existingFrozen.length} 个文件` }
+          : { args: [...plan.test.args, '--', ...existingFrozen], targets: existingFrozen, note: `冻结测试前置快检：${existingFrozen.length} 个文件` }
+      selection = frozenSel
+      testStep = { ...plan.test, ...(frozenSel.cmd ? { cmd: frozenSel.cmd } : {}), args: frozenSel.args }
+      context.schedule.reason = 'frozen-test-preflight'
+      log(st, `frozen-test 前置快检：仅跑 ${existingFrozen.join(', ')}（跳过无关 ${allForFrozen.length - existingFrozen.length} 个文件）`)
+    }
+  }
 
   // 非阻塞移交：自动收工遇到重型全量测试时，交由宿主原生后台任务卡执行，不阻塞对话结束
   const estimatedTotalForHandoff = (context.allowBackgroundHandoff && !selection)
@@ -2199,6 +2295,9 @@ function estimateExpectedTotal(projectRoot, workspace, protection, selection, ex
         return R('unevaluated', 'test-timeout', {
           runner: plan.runner,
           repeatOf: prev.id,
+          duplicate: true,
+          skippedRepeat: true,
+          testResult: 'not-run',
           messages: [`与上次收工超时相同的改动仍超出前台预算（${Math.round((policy.budgetMs || 0) / 1000)} 秒），已跳过重复等待；请延长预算或使用后台完整复验。`],
         })
       }
@@ -2233,6 +2332,19 @@ function estimateExpectedTotal(projectRoot, workspace, protection, selection, ex
   }
   if (!run) run = attempt(testStep)
   if (run?.result?.diffCoverage) context.diffCoverage = run.result.diffCoverage
+  if (!ci && !context.prepare && !context.feedbackOnly && process.env.TEST_GATE_HYGIENE !== '0' && dirtyFiles.length) {
+    try {
+      const fc = ['node-test', 'unittest', 'pytest'].includes(plan.runner) ? loadFileCache(projectRoot, plan.runner) : null
+      const allTests = ['node-test', 'unittest', 'pytest'].includes(plan.runner) ? discoverTestFiles(projectRoot, plan.runner) : []
+      const cm = computeCouplingMetrics(projectRoot, {
+        dirtyFiles,
+        fileDeps: run?.result?.fileDeps || context.fileDeps || null,
+        cacheFiles: fc?.files || null,
+        allTestFiles: allTests,
+      })
+      if (cm) context.couplingMetrics = cm
+    } catch {}
+  }
   if (context.check?.issue === 'frozen-test') {
     const file = context.check.file
     const frozenTestResult = run.problem ? 'unknown' : run.result.status === 0 ? 'passed' : 'failed'

@@ -1155,6 +1155,9 @@ function buildDeterministicReview(run) {
     return '本次测试全绿通过，如未发现遗漏场景或假绿，可确认为结果正常。'
   }
   if (run.reason === 'test-timeout') {
+    if (run.skippedRepeat || (run.repeatOf && run.scope === 'none')) {
+      return '复用了上次同改动的前台超时记录（未重复执行），建议延长预算或转入后台完整复验。'
+    }
     return `${triggerText || '本次'}测试${secs != null ? `运行 ${secs} 秒后` : ''}超时未完成验证，建议延长等待上限或排查慢用例后重测。`
   }
   if (run.reason === 'large-change') {

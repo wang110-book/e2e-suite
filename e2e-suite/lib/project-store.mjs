@@ -452,10 +452,10 @@ export function listRuns(root, { session, offset = 0, limit = 10, decision, modu
   while (index < files.length && items.length < limit) {
     const fname = files[index++]
     const runId = fname.slice(0, -5)
-    // Pre-filter by 13-digit ms timestamp in filename before reading/parsing JSON.
+    // Pre-filter by 13-digit ms timestamp in filename before reading/parsing JSON (with 1s slack for record.at skew).
     const fileTs = Number(fname.slice(0, 13))
-    if (until !== undefined && Number.isFinite(fileTs) && fileTs >= until) continue
-    if (from !== undefined && Number.isFinite(fileTs) && fileTs < from) break
+    if (until !== undefined && Number.isFinite(fileTs) && fileTs >= until + 1000) continue
+    if (from !== undefined && Number.isFinite(fileTs) && fileTs < from - 1000) break
     let baseRecord
     try {
       baseRecord = readCachedRunFile(path.join(runsDir, fname))

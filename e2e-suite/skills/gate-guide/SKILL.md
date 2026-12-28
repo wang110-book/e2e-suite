@@ -112,6 +112,20 @@ description: 测试门禁和任务验收。当用户要求开发功能并保护�
 
 两类警告：`test-outside-namespace`（测试命名的文件在 tests/ 树外，Go/Rust 同位置惯例除外）、`test-will-not-be-discovered`（tests/ 树内含测试声明但命名不匹配发现规则）。**门禁只检测测试文件**——判定靠读内容有没有测试声明，`tests/` 下的 setup/mocks/factories/helpers 等普通代码不误报。
 
+## 测试解耦与去重规范
+
+编写或补充测试时遵循以下 4 条原则（降低耦合与爆炸半径、防止套件膨胀）：
+
+1. **只测公开行为与契约**：断言导出接口、返回值、错误语义和持久化结果，避免耦合内部实现细节。
+2. **测试文件与模块一一对应**：单元测试优先放在 `tests/unit/<module>.test.mjs`，避免引入无关模块（单测本地导入超过 4 个、集成/其他测试超过 8 个，或深层引用 `internal/` / `private/` / `vendor/` 等内部路径时触发建议警告）。
+3. **fixture 局部且最小化**：尽量局部构造最小测试夹具，避免公共测试 hub 造成改动扩散到大量测试。
+4. **新增前先查已有覆盖**：先确认现有 `tests/` 是否已覆盖同一目标与层级；仅在覆盖新行为、分支或边界时新增，避免换名重复堆砌。
+
+**建议性检查（不改变门禁 `pass`/`block`/`unevaluated` 判定）**：
+- 写时（PostToolUse）：输出 `[test-gate][hygiene]` 提醒耦合（`high-import-fanout`）、内部路径依赖（`deep-internal-import`）与疑似重复重叠（`duplicate-test-overlap`）。
+- 收工（Stop）：新增测试的重复重叠摘要挂载于 `redundancyWarnings`，运行时依赖扇出与源码爆炸半径挂载于 `couplingMetrics`（含 `testFanIn` / `sourceBlast`），仅作反馈指导，不拦截也不伪造绿灯。
+- 可用 `TEST_GATE_HYGIENE=0` 关闭测试卫生与耦合建议。
+
 ## 栈检测范围（自动，零配置）
 
 npm/pnpm/yarn/bun（package.json test 脚本，按脚本内容识别 jest/vitest/mocha/node --test）、pytest（+TIA）、Python 标准库 unittest（自动发现 `tests/` / `test/` 下 `test_*.py` / `*_test.py`、结构化 JSONL 证据与 TIA）、cargo、go（+TIA）、dotnet(.sln)、CMake+VS（unit_tests 目标，cmake 路径自动从 CMakeCache 解析）、make（test 目标）。检测到疑似测试文件但无可执行入口时返回 `unrecognized-test-stack`（而非静默 `no-test-stack`）；测试器缺失/超时/输出溢出 → `unevaluated` 并告警（门禁坏了绝不卡会话，但也绝不谎报绿）。

@@ -362,11 +362,13 @@ test('Defect C: incrementalDelta scopes follow-up edit to only changed file and 
     scope: 'full', trigger: 'stop', durationMs: 5000, module: '.', runner: 'node-test',
   })
 
-  // Round 1: touch both hub + leaf (multi-file -> full pass, stores verifiedFiles).
+  // Round 1: touch hub + leaf + other1 (3/4 = 75% >= 70% blast radius -> full pass, stores verifiedFiles).
   fs.writeFileSync(path.join(root, 'hub.mjs'), 'export function hub() { return 1 } // r1\n')
   fs.writeFileSync(path.join(root, 'leaf.mjs'), 'export function leaf() { return 2 } // r1\n')
+  fs.writeFileSync(path.join(root, 'other1.mjs'), 'export function o1() { return 3 } // r1\n')
   markEdit(root, 'hub.mjs')
   markEdit(root, 'leaf.mjs')
+  markEdit(root, 'other1.mjs')
   const r1 = runGate(root)
   assert.equal(r1.scope, 'full')
   assert.equal(r1.testResult, 'passed')

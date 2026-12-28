@@ -53,16 +53,19 @@ function snapshot(root, baseline, head, risk, gitSnap = null) {
   const tracked = pathsAt(root,head)
   const original = split(git(root,'diff','--name-only','--relative','--no-renames','-z',baseline.commit,'--','.'))
   const originalFiles = pathsAt(root,baseline.commit)
-  const frozen = changed.find(f => isProtectedTestFile(f) && tracked.has(f) && !isApprovedFrozenFile(root, baseline, f)) ||
-    original.find(f => isProtectedTestFile(f) && originalFiles.has(f) && !isApprovedFrozenFile(root, baseline, f))
-  if (frozen) return { issue:'frozen-test', file:frozen }
+  const frozenFiles = [...new Set([
+    ...changed.filter(f => isProtectedTestFile(f) && tracked.has(f) && !isApprovedFrozenFile(root, baseline, f)),
+    ...original.filter(f => isProtectedTestFile(f) && originalFiles.has(f) && !isApprovedFrozenFile(root, baseline, f)),
+  ])]
+  if (frozenFiles.length) return { issue:'frozen-test', file:frozenFiles[0], frozenFiles }
   if (risk || entries.some(s=>!/^(\?\?| M|M |MM|A |AM)/.test(s)) ||
       changed.some(f=>!/\.[cm]?js$/.test(f) || sensitive.test(f))) return { issue:risk || 'sensitive-change' }
   const graph = new Map()
   const assets = inventory(root, graph, snap)
   const tests = new Set(assets.tests.map(t=>t.file))
   if (changed.some(f=>!graph.has(f) || graph.get(f).uncertain || graph.get(f).imports.some(p=>!graph.has(p)))) return { issue:'unknown-dependency' }
-  if (changed.some(f=>tests.has(f) && tracked.has(f) && !isApprovedFrozenFile(root, baseline, f))) return {issue:'frozen-test'}
+  const frozenTracked = changed.filter(f=>tests.has(f) && tracked.has(f) && !isApprovedFrozenFile(root, baseline, f))
+  if (frozenTracked.length) return {issue:'frozen-test', file:frozenTracked[0], frozenFiles:frozenTracked}
   const implementation = changed.filter(f=>!tests.has(f))
   if (implementation.length !== 1 || inTests(implementation[0])) return { issue:'complex-scope' }
   const file = implementation[0]

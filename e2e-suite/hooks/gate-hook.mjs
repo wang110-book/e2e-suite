@@ -46,6 +46,11 @@ try {
       if (values.namespaceWarnings && r?.nsWarning) {
         process.stderr.write(`[test-gate][namespace] ${r.nsWarning.msg}\n  → ${r.nsWarning.fix}\n`)
       }
+      if (values.namespaceWarnings && Array.isArray(r?.hygieneWarnings)) {
+        for (const w of r.hygieneWarnings) {
+          process.stderr.write(`[test-gate][hygiene] ${w.msg}\n  → ${w.fix}\n`)
+        }
+      }
       if (values.autoBaseline !== false) {
         try { ensureAutoBaseline(projectRoot, { session }) } catch {}
       }
@@ -117,6 +122,16 @@ try {
     for (const m of r.messages || []) process.stderr.write(`[test-gate] ${m}\n`)
     for (const w of r.nsWarnings || []) {
       process.stderr.write(`[test-gate][namespace] ${w.msg}\n  → ${w.fix}\n`)
+    }
+    for (const w of r.redundancyWarnings || []) {
+      process.stderr.write(`[test-gate][hygiene] ${w.msg}\n  → ${w.fix}\n`)
+    }
+    const highCoupling = [
+      ...(r.couplingMetrics?.testFanIn || []).filter(x => x.high).map(x => `${x.file}(依赖${x.depCount})`),
+      ...(r.couplingMetrics?.sourceBlast || []).filter(x => x.high).map(x => `${x.file}(波及${x.affectedTests}/${x.totalTests})`),
+    ]
+    if (highCoupling.length) {
+      process.stderr.write(`[test-gate][coupling] 高耦合/大爆炸半径提示：${highCoupling.slice(0, 3).join('、')}\n`)
     }
     if (r.tail) process.stderr.write(r.tail + '\n')
     if (r.decision === 'block') {
