@@ -9,7 +9,7 @@ import { Worker } from 'node:worker_threads'
 import { callTask, recentTask, recentTaskList, implicitTask } from '../lib/tasks.mjs'
 import { implicitWrite } from '../lib/tasks.mjs'
 import { runGate, stateFor, detect, isProjectAnchor, status, reset } from '../lib/gate-core.mjs'
-import { ensureAutoBaseline, prepareBaselineFromHead, readAutoBaselineState } from '../lib/auto-baseline.mjs'
+import { ensureAutoBaseline, prepareBaselineFromHead, readAutoBaselineState, PROTECTED_RUNNERS } from '../lib/auto-baseline.mjs'
 import { discoverFamily, buildPlan, importSkill, enableSkill, disableSkill, uninstallSkill, applySkillPreset } from '../lib/family.mjs'
 import { modulesConfig, updateModulesConfig } from '../lib/modules-store.mjs'
 import { diagnoseFailure, updateBlindSpots, shouldAutoDeliverBrief, consumeBlindSpotBrief, autoDraftL5, evaluateGoalDrift, resolveGoalDrift, reconcileGoalDrift, listGoalDriftAlerts, reviewSkillImport, getQaStatus, suggestRunReview, bulkReviewUnreviewed, summarizeRunReasons } from '../lib/qa-assistant.mjs'
@@ -73,7 +73,7 @@ const strings = { type: 'array', items: text }
 const taskRef = { binding, id: text, revision: { type: 'integer' } }
 const jsonType = { enum: ['array', 'object', 'null', 'number', 'string', 'boolean'] }
 const exampleTypes = { argTypes: { type: 'array', items: jsonType }, expectedType: jsonType, literalStrings: strings }
-const check = object({ behavior: text, test: text, pure:{const:true}, examples:{type:'array',maxItems:64} }, ['behavior', 'test'])
+const check = object({ behavior: text, test: text, pure:{const:true}, examples:{type:'array',maxItems:64,description:'[[args,expected]]'} }, ['behavior', 'test'])
 const method = object({ id: text, purpose: text, output: text, sideEffects: { anyOf: [text, { const: false }] },
   planned: { type:'boolean' }, cleanup: { type: 'string' }, cleanupNote: text },
   ['id', 'purpose', 'output', 'sideEffects'])
@@ -81,7 +81,7 @@ export const projectTools = [
   tool('task_assets', '查方法与用例',
     { binding, query: text, id: text, offset:{type:'integer',minimum:0}, limit:{type:'integer',minimum:1,maximum:100} }, ['binding'], true),
   tool('task_start', '建任务；files 仅列实现',
-    { binding, title: text, autoBackfill:{type:'boolean'}, files: strings, checks: { type: 'array', items: check }, methods: { type: 'array', items: method } },
+    { binding, title: text, readOnly:{type:'boolean'}, autoBackfill:{type:'boolean'}, files: strings, checks: { type: 'array', items: check }, methods: { type: 'array', items: method } },
     ['binding', 'title', 'files', 'checks']),
   tool('task_get', '读任务', { binding, id: text, ifNoneMatch }, ['binding'], true),
   tool('task_characterize', '零测试特征',
@@ -763,7 +763,7 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
     try { task = recentTask(root, session) }
     catch (e) { warnings.push('任务记录读取失败：' + e.message) }
     if (!baseline && config.values.level > 0 && config.values.autoBaseline !== false &&
-        ['node-test', 'pytest', 'vitest', 'jest'].includes(runner)) {
+        PROTECTED_RUNNERS.has(runner)) {
       try { ensureAutoBaseline(root, { session }) } catch {}
     }
     let autoBaseline = null

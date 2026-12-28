@@ -21,7 +21,7 @@
 import { reviewedAssertions, unresolved } from './expectations.mjs'
 import { inspectTests, guardEnvironment } from './test-safety.mjs'
 import { captureQaFacts, afterGate, captureReviewSnapshot, persistRunEvidence } from './qa-assistant.mjs'
-import { observeNode, nodeFailures, nodeFailCount, checkEvidence, passedNames, observedPassedNames, observedFailureNames } from './evidence.mjs'
+import { observeNode, observeUnittest, nodeFailures, nodeFailCount, checkEvidence, passedNames, observedPassedNames, observedFailureNames } from './evidence.mjs'
 import { observeMethods } from './method-evidence.mjs'
 import { nodeTargets } from './feedback.mjs'
 import { inspectDelivery, deliveryResult } from './delivery.mjs'
@@ -33,11 +33,19 @@ import { activeSelectionRules } from './l5-assets.mjs'
 import { testNames } from './task-assets.mjs'
 import { getGitStatusSync, invalidateGitStatusCache, readGitHeadFast } from './git-status-cache.mjs'
 import {
+  computeTrackedConfigHash,
+  discoverTestFiles,
+  updateFileCache,
+  planFromFileCache,
+  clearFileCache,
+} from './test-cache.mjs'
+import {
   FULL_PASSED_DELIVERY_ESCALATIONS,
+  backgroundHandoffThresholdMs,
   slowSuiteThresholdMs,
   typicalFullDurationMs,
   workspaceFileHashes,
-  workspaceEnvKey,
+  runtimeKey, workspaceEnvKey,
   workspaceContentKey,
   matchesFullVerifiedSnapshot,
   computeIncrementalDelta,
@@ -47,12 +55,17 @@ import {
 } from './smart-schedule.mjs'
 import { appendRun, hostSession, projectIdentity, projectDir, settingsFor, protectionFor, publishProtection, capabilities as available,
   recordRecoveries, resetProtection, listRuns, runDetail, listProtectionHistory, atomicWriteFile, atomicWriteJson,
-  writeRunningProgress, clearRunningProgress } from './project-store.mjs'
+  findActiveRun, writeRunningProgress, clearRunningProgress } from './project-store.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import crypto from 'node:crypto'
 import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+
+const UNITTEST_RUNNER_PATH = fileURLToPath(new URL('./e2e_unittest_runner.py', import.meta.url))
+const CLI_PATH = fileURLToPath(new URL('./gate-cli.mjs', import.meta.url))
+const REUSABLE_PASSED_BLOCK_REASONS = new Set(['frozen-test', 'assertion-review', 'runner-changed', 'expectation-conflict'])
 
 const ANCHORS = ['package.json', 'pyproject.toml', 'setup.py', 'requirements.txt', 'pytest.ini', 'tox.ini', 'setup.cfg', 'Cargo.toml',
   'go.mod', 'CMakeLists.txt', 'Makefile', 'makefile', 'build.ninja', 'meson.build']
@@ -135,7 +148,7 @@ const NS_PY_SPECIAL = /^(conftest\.py|__init__\.py|pytest\.ini)$/i
 // 否则把用断言库的普通模块也误判成测试。
 const TEST_SIGNATURES = {
   js: /(^|[^.\w])(test|it|describe|suite)(\.(only|skip|each|concurrent))?\s*\(/m,
-  py: /^\s*(def\s+test_\w+|class\s+Test\w*)/m,
+  py: /^\s*(def\s+test_\w+|class\s+Test\w*|class\s+\w+\s*\([^)]*\bTestCase\b)/m,
   go: /^func\s+(Test|Benchmark|Fuzz)\w*\s*\(/m,
   cs: /^\s*\[(Test|Fact|Theory|TestMethod|TestCase)\b/m,
   cpp: /^\s*(TEST|TEST_F|TEST_P|TYPED_TEST|BOOST_AUTO_TEST_CASE)\s*\(/m,
@@ -371,6 +384,233 @@ function jestFailCount(out) {
   const m = line && line.match(/(\d+)\s+failed\b/i)
   return m ? Number(m[1]) : testCount(out)
 }
+function parseUnittest(out) {
+  const seen = new Set()
+  const rows = []
+  for (const m of out.matchAll(/^(?:FAIL|ERROR):\s+(.+?)\s*$/gm)) {
+    const raw = m[1].trim()
+    if (!raw) continue
+    if (!seen.has(raw)) { seen.add(raw); rows.push({ name: raw }) }
+  }
+  return rows
+}
+function unittestFailCount(out) {
+  const line = out.trim().split(/\r?\n/).findLast(l => /^(?:FAILED\s*\(|OK(?:\s|\(|$))/.test(l))
+  if (!line) return null
+  if (/^OK(?:\s|\(|$)/.test(line)) return 0
+  const f = line.match(/\bfailures=(\d+)\b/)
+  const e = line.match(/\berrors=(\d+)\b/)
+  if (!f && !e) return null
+  return (f ? Number(f[1]) : 0) + (e ? Number(e[1]) : 0)
+}
+export function resolvePythonCommand(projectRoot) {
+  const envPy = process.env.E2E_SUITE_PYTHON
+  if (envPy) {
+    try { if (fs.existsSync(envPy)) return envPy } catch {}
+  }
+  const relCandidates = process.platform === 'win32'
+    ? ['.venv/Scripts/python.exe', 'venv/Scripts/python.exe', '.env/Scripts/python.exe']
+    : ['.venv/bin/python', 'venv/bin/python', '.env/bin/python']
+  for (const rel of relCandidates) {
+    const full = path.join(projectRoot, rel)
+    try { if (fs.existsSync(full)) return full } catch {}
+  }
+  for (const envDir of [process.env.VIRTUAL_ENV, process.env.CONDA_PREFIX]) {
+    if (!envDir) continue
+    const full = path.join(envDir, process.platform === 'win32' ? 'Scripts' : 'bin', process.platform === 'win32' ? 'python.exe' : 'python')
+    try { if (fs.existsSync(full)) return full } catch {}
+  }
+  return 'python'
+}
+function hasUnittestFiles(projectRoot, allowEmpty = false) {
+  const dirs = ['tests', 'test']
+  let sawAnyPy = false
+  const walk = (dir, depth) => {
+    if (depth > 3) return false
+    let entries = []
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }) } catch { return false }
+    for (const e of entries) {
+      if (e.name === 'node_modules' || e.name === '.git' || e.name === '__pycache__' || e.name === '.venv' || e.name === 'venv') continue
+      const full = path.join(dir, e.name)
+      if (e.isDirectory()) {
+        if (walk(full, depth + 1)) return true
+        continue
+      }
+      if (!e.name.endsWith('.py')) continue
+      sawAnyPy = true
+      if (NS_TEST_PY.test(e.name)) {
+        const content = readSampleIfSource(full)
+        if (content && (/\bunittest\b/.test(content) || TEST_SIGNATURES.py.test(content))) return true
+      }
+    }
+    return false
+  }
+  for (const d of dirs) {
+    const full = path.join(projectRoot, d)
+    try { if (fs.existsSync(full) && fs.statSync(full).isDirectory() && walk(full, 0)) return true } catch {}
+  }
+  try {
+    for (const f of fs.readdirSync(projectRoot)) {
+      if (!NS_TEST_PY.test(f)) continue
+      const full = path.join(projectRoot, f)
+      const content = readSampleIfSource(full)
+      if (content && (/\bunittest\b/.test(content) || TEST_SIGNATURES.py.test(content))) return true
+    }
+  } catch {}
+  return allowEmpty && sawAnyPy
+}
+function findUnrecognizedTests(projectRoot) {
+  const found = []
+  const seen = new Set()
+  const scanDir = (dir, depth, insideTestDir) => {
+    if (depth > 2 || found.length >= 20) return
+    let entries = []
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }) } catch { return }
+    for (const e of entries) {
+      if (found.length >= 20) return
+      if (['node_modules', '.git', 'dist', 'build', 'coverage', '__pycache__', '.venv', 'venv', 'vendor'].includes(e.name)) continue
+      const full = path.join(dir, e.name)
+      if (e.isDirectory()) {
+        const isT = insideTestDir || /^(tests?|spec|__tests__)$/i.test(e.name)
+        const isCommonSrc = depth === 0 && /^(src|lib|app|packages?|pkg)$/i.test(e.name)
+        if (depth === 0 && !isT && !isCommonSrc) continue
+        if (isT && NS_EXEMPT.test(path.relative(projectRoot, full).replace(/\\/g, '/') + '/')) continue
+        scanDir(full, depth + 1, isT)
+        continue
+      }
+      if (!isCodePath(e.name)) continue
+      const rel = path.relative(projectRoot, full).replace(/\\/g, '/')
+      if (seen.has(rel)) continue
+      const named = NS_TEST_JS.test(e.name) || NS_TEST_PY.test(e.name) || NS_TEST_GO.test(e.name) || NS_TEST_CS.test(e.name) || NS_TEST_CPP.test(e.name)
+      if (named) { seen.add(rel); found.push(rel); continue }
+      if (insideTestDir && !NS_PY_SPECIAL.test(e.name)) {
+        const content = readSampleIfSource(full)
+        if (content && looksLikeTestContent(content, e.name)) { seen.add(rel); found.push(rel) }
+      }
+    }
+  }
+  scanDir(projectRoot, 0, false)
+  return found
+}
+function selectUnittest(projectRoot, runnerScript) {
+  const testIndex = (() => {
+    const index = new Map()
+    const walk = (dir, depth) => {
+      if (depth > 6) return
+      let entries = []
+      try { entries = fs.readdirSync(dir, { withFileTypes: true }) } catch { return }
+      for (const e of entries) {
+        if (e.name === 'node_modules' || e.name === '.git' || e.name === '__pycache__' || e.name === '.venv' || e.name === 'venv') continue
+        const full = path.join(dir, e.name)
+        if (e.isDirectory()) { walk(full, depth + 1); continue }
+        if (!/^(test_.*|.*_test)\.py$/.test(e.name)) continue
+        const rel = path.relative(projectRoot, full).replace(/\\/g, '/')
+        if (!index.has(e.name)) index.set(e.name, [])
+        index.get(e.name).push(rel)
+      }
+    }
+    for (const d of ['tests', 'test']) walk(path.join(projectRoot, d), 0)
+    try {
+      for (const f of fs.readdirSync(projectRoot)) {
+        if (!/^(test_.*|.*_test)\.py$/.test(f)) continue
+        if (!index.has(f)) index.set(f, [])
+        index.get(f).push(f)
+      }
+    } catch {}
+    return index
+  })()
+
+  return (_root, dirtyFiles) => {
+    if (!dirtyFiles || !dirtyFiles.length) return null
+    const targets = new Set()
+    const testDirs = ['tests', 'test']
+    for (const f of dirtyFiles) {
+      const base = f.split('/').pop() || ''
+      if (base === 'conftest.py' || base === '__init__.py' || (NS_TEST_PY.test(base) && !fs.existsSync(path.join(projectRoot, f)))) return null
+      if (NS_TEST_PY.test(base)) { targets.add(f); continue }
+      if (!base.endsWith('.py') || testDirs.includes(f.split('/')[0])) return null
+      const stem = base.slice(0, -3)
+      const found = ['test_' + stem + '.py', stem + '_test.py'].flatMap(name => testIndex.get(name) || [])
+      if (!found.length) return null
+      for (const file of found) targets.add(file)
+    }
+    if (!targets.size) return null
+    const sorted = [...targets].sort()
+    return {
+      args: ['-X', 'utf8', runnerScript, '--root', '.', '--', ...sorted],
+      targets: sorted,
+      note: `${sorted.length} 个映射目标`,
+    }
+  }
+}
+export function extractFailureTail(out, failing = [], maxLen = 3000) {
+  const cleaned = redactDiagnostic(stripAnsi(String(out || '')))
+  if (cleaned.length <= maxLen) return cleaned
+  const lines = cleaned.split(/\r?\n/)
+  const blocks = []
+
+  // 1) TAP (node --test) failure blocks
+  for (let i = 0; i < lines.length; i++) {
+    if (!/^\s*not ok \d+ - /.test(lines[i])) continue
+    const start = i > 0 && /^\s*#\s*Subtest:/.test(lines[i - 1]) ? i - 1 : i
+    let end = i + 1
+    if (end < lines.length && /^\s+---\s*$/.test(lines[end])) {
+      end++
+      while (end < lines.length && end - i < 60) {
+        if (/^\s+\.\.\.\s*$/.test(lines[end])) { end++; break }
+        end++
+      }
+    }
+    blocks.push(lines.slice(start, end).join('\n'))
+    i = Math.max(i, end - 1)
+  }
+
+  // 2) pytest FAILURES / ERRORS + short test summary info
+  if (!blocks.length) {
+    const pyBlock = cleaned.match(/={5,}\s*(?:FAILURES|ERRORS)\s*={5,}[\s\S]*?(?=={5,}\s*short test summary info|\s*$)/)
+    const pySummary = cleaned.match(/={5,}\s*short test summary info[\s\S]*$/)
+    if (pyBlock) blocks.push(pyBlock[0].trim())
+    if (pySummary) blocks.push(pySummary[0].trim())
+  }
+
+  // 3) unittest FAIL / ERROR blocks
+  if (!blocks.length) {
+    const utMatches = cleaned.match(/={10,}\r?\n(?:FAIL|ERROR):[\s\S]*?(?=\r?\n={10,}|\r?\n-{10,}\r?\nRan |\s*$)/g)
+    if (utMatches?.length) blocks.push(...utMatches.map(s => s.trim()))
+  }
+
+  // 4) Generic / name-matched context windows fallback
+  if (!blocks.length) {
+    const needles = (Array.isArray(failing) ? failing : []).filter(Boolean).slice(0, 5)
+    const ranges = []
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i]
+      const hitName = needles.length && needles.some(n => line.includes(n))
+      const hitMarker = /\b(?:AssertionError|Error:|FAILED|FAIL\s)|[✖×]/.test(line)
+      if (!hitName && !hitMarker) continue
+      const s = Math.max(0, i - 2)
+      const e = Math.min(lines.length, i + 16)
+      if (ranges.length && s <= ranges[ranges.length - 1][1]) {
+        ranges[ranges.length - 1][1] = Math.max(ranges[ranges.length - 1][1], e)
+      } else {
+        ranges.push([s, e])
+      }
+      if (ranges.length >= 6) break
+    }
+    for (const [s, e] of ranges) blocks.push(lines.slice(s, e).join('\n'))
+  }
+
+  if (!blocks.length) return cleaned.slice(-maxLen)
+
+  const rawTail = cleaned.slice(-350)
+  const hasSummary = /(?:^|\n)(?:#\s+tests\b|Ran\s+\d+\s+tests?|Tests:\s|\d+\s+(?:passed|failed))/m.test(rawTail)
+  const summarySuffix = hasSummary ? '\n...\n' + rawTail.trim() : ''
+  const bodyBudget = Math.max(200, maxLen - summarySuffix.length)
+  const joined = blocks.join('\n...\n')
+  const body = joined.length > bodyBudget ? joined.slice(0, bodyBudget - 20) + '\n... (truncated)' : joined
+  return (body + summarySuffix).slice(0, maxLen)
+}
+
 function pytestFailCount(out) {
   const line = out.trim().split(/\r?\n/).findLast(l => /\d+ (?:passed|failed|skipped|xfailed|xpassed|errors?)\b.*\bin \d/.test(l))
   if (line) {
@@ -448,10 +688,19 @@ export function detect(projectRoot, { allowEmpty = false } = {}) {
     let hasTests = has('tests')
     try { hasTests = hasTests || fs.readdirSync(projectRoot).some(f => f.startsWith('test_') && f.endsWith('.py')) } catch {}
     if (hasTests || allowEmpty) {
-      return { runner: 'pytest', test: { cmd: 'python', args: ['-m', 'pytest', '-vv', '--no-header', '-rf'] },
+      return { runner: 'pytest', test: { cmd: resolvePythonCommand(projectRoot), args: ['-m', 'pytest', '-vv', '--no-header', '-rf'] },
         select: selectPytest(projectRoot),
         parse: (o) => parsePytest(stripAnsi(o)),
         failCount: pytestFailCount }
+    }
+  }
+  if (hasUnittestFiles(projectRoot, allowEmpty)) {
+    return {
+      runner: 'unittest',
+      test: { cmd: resolvePythonCommand(projectRoot), args: ['-X', 'utf8', UNITTEST_RUNNER_PATH, '--root', '.'] },
+      select: selectUnittest(projectRoot, UNITTEST_RUNNER_PATH),
+      parse: (o) => parseUnittest(stripAnsi(o)),
+      failCount: unittestFailCount,
     }
   }
   if (has('Cargo.toml')) return { runner: 'cargo', test: { cmd: 'cargo', args: ['test'] },
@@ -768,10 +1017,10 @@ function dirtyPaths(root, st, context) {
 }
 
 function expectedTests(root, files, runner) {
-  if (!['node-test', 'pytest', 'vitest', 'jest'].includes(runner)) return []
+  if (!['node-test', 'pytest', 'unittest', 'vitest', 'jest'].includes(runner)) return []
   return files.filter(f => {
     const name = path.basename(f)
-    if (!(runner === 'pytest' ? name.endsWith('.py') : /\.[cm]?[jt]sx?$/i.test(name))) return false
+    if (!((runner === 'pytest' || runner === 'unittest') ? name.endsWith('.py') : /\.[cm]?[jt]sx?$/i.test(name))) return false
     if (NS_EXEMPT.test(f) || (!NS_ROOT.test(f) && !NS_TEST_PY.test(name) && !NS_TEST_JS.test(name))) return false
     const text = readSampleIfSource(path.join(root, f))
     return text !== null && looksLikeTestContent(text, name)
@@ -800,13 +1049,13 @@ function riskReason(files) {
   return null
 }
 
-function timeoutIdentity(root, dirty, plan, policy, protection) {
-  if (!dirty.length || !plan || process.env.TEST_GATE_GIT_CHECK === '0') return
+function timeoutIdentity(root, dirty, plan, policy, protection, runtime) {
+  if (!runtime || !dirty.length || !plan || process.env.TEST_GATE_GIT_CHECK === '0') return
   try {
     const digest = crypto.createHash('sha256')
     // Only the final digest is persisted. Keep ambient secrets out of the run record.
     digest.update(JSON.stringify([process.execPath, process.version, process.platform, process.arch,
-      Object.entries(process.env).sort(([a],[b])=>a.localeCompare(b)), plan.runner, plan.test, plan.build,
+      runtime, plan.runner, plan.test, plan.build,
       policy.values, policy.strict, protection?.id]))
     let remaining = 16 * 1024 * 1024
     for (const f of [...dirty].sort()) {
@@ -831,7 +1080,7 @@ export function runGate(projectRoot, options = {}) {
   }
   const { values, sources, revision, capabilities } = config
   const delivery = !options.taskId && !options.prepare && !options.ci && !options.feedbackOnly &&
-    (options.delivery === true || (!options.force && values.deliveryMode === 'adaptive'))
+    (options.delivery === true || ((!options.force || options.trigger === 'background-card') && values.deliveryMode === 'adaptive'))
   let hasProtectionBaseline = false
   if (delivery && options.delivery !== true) {
     try { hasProtectionBaseline = Boolean(protectionFor(projectRoot)) } catch { hasProtectionBaseline = false }
@@ -870,7 +1119,7 @@ export function runGate(projectRoot, options = {}) {
     const { id, commit, at, requirement, total, failing } = protectedBy
     result.protection = { id, commit, at, requirement, total, failing }
   }
-  if (!['skip-dirty-check', 'clean-turn', 'verified-unchanged'].includes(result.reason)) {
+  if (!['skip-dirty-check', 'clean-turn', 'verified-unchanged', 'run-in-progress', 'background-handoff', 'deferred-full-run'].includes(result.reason) && !result.reused) {
     const { decision, reason, runner, scope, testResult, evidence, failing, fresh } = result
     const module = path.relative(workspace, projectRoot) || '.'
     try {
@@ -881,24 +1130,30 @@ export function runGate(projectRoot, options = {}) {
         const previous = listRuns(workspace, { limit: 1 }).items[0]
         if (!result.repeatOf && previous?.issue === result.issue) result.repeatOf = previous.id
       }
-      const runData = { runner, decision, reason, scope, testResult, evidence,
+      const runData = { ...(options.taskId?{runtime:context.runtime}:{}), runner, decision, reason, scope, testResult, evidence,
         failing, fresh, policy, attempts, changedFiles: context.changedFiles, commit: context.commit,
         module, timeoutKey: context.timeoutKey, protection: result.protection, schedule: result.schedule, pending: result.pending,
         issue: result.issue, repeatOf: result.repeatOf, missingCases: result.missingCases, changedAssertions:result.changedAssertions, assetChanges:result.assetChanges, parentRunId: options.parentRunId,
         referenceOnly: Boolean(context.runnerChangedBypass), messages: context.runnerChangedBypass ? [context.runnerChangedMessage, ...(result.messages || [])] : result.messages, protectedFile: result.protectedFile, reviewFiles:result.reviewFiles, nextAction:result.nextAction, hazards:result.hazards, nsWarnings:result.nsWarnings, taskId: options.taskId, passed: result.passed, methodEvidence: result.methodEvidence,
-        durationMs: Date.now() - started, trigger: options.taskId ? 'task' : options.parentRunId ? 'background' : options.prepare ? 'prepare'
+        durationMs: Date.now() - started, trigger: options.taskId ? 'task' : options.trigger ? options.trigger : options.parentRunId ? 'background' : options.prepare ? 'prepare'
           : options.ci ? 'ci' : options.force ? 'manual' : 'stop' }
       const canPersistVerified = testResult === 'passed' && !context.gitError && !context.runnerChangedBypass &&
         !context.feedbackOnly && context.verifiedKey &&
-        (decision === 'pass' || (decision === 'unevaluated' && scope === 'full' && FULL_PASSED_DELIVERY_ESCALATIONS.has(reason)))
+        (decision === 'pass' ||
+          (decision === 'unevaluated' && scope === 'full' && FULL_PASSED_DELIVERY_ESCALATIONS.has(reason)) ||
+          (decision === 'block' && scope === 'full' && REUSABLE_PASSED_BLOCK_REASONS.has(reason)))
       if (canPersistVerified) {
         runData.verifiedKey = context.verifiedKey
         if (scope === 'full' && context.verifiedEnvKey) runData.verifiedEnvKey = context.verifiedEnvKey
         if (scope === 'full' && context.verifiedFiles) runData.verifiedFiles = context.verifiedFiles
         if (result.verifiedTargets?.length) runData.verifiedTargets = result.verifiedTargets
+      } else if (scope === 'full' && testResult === 'failed' && !context.gitError && !context.runnerChangedBypass &&
+        !context.feedbackOnly && context.verifiedFiles) {
+        runData.verifiedFiles = context.verifiedFiles
       }
+      if (context.failingFiles?.length) runData.failingFiles = context.failingFiles
       if (context.reviewSnapshot) runData.reviewSnapshot = context.reviewSnapshot
-      if (result.tail) runData.tail = redactDiagnostic(result.tail).slice(-3000)
+      if (result.tail) runData.tail = redactDiagnostic(result.tail).slice(0, 3000)
       if (!options.ci && !options.prepare && !options.feedbackOnly && !options.plan && attempts.length) {
         try { Object.assign(runData,captureQaFacts(projectRoot,context.changedFiles || [])) }
         catch { runData.qaUnavailable = true }
@@ -913,6 +1168,21 @@ export function runGate(projectRoot, options = {}) {
       result.trigger = run.trigger
       try { afterGate(workspace,run) }
       catch { result.messages = [...(result.messages || []),'辅助分析不可用，门禁判定已保存。'] }
+      if (!options.ci && !options.plan && !context.feedbackOnly && context.runtime && !context.gitError &&
+          ['node-test', 'unittest', 'pytest'].includes(result.runner) &&
+          (context.fileDeps || context.executedFiles?.length || context.lastCaseEvents?.length)) {
+        try {
+          updateFileCache(projectRoot, result.runner, {
+            runtimeFingerprint: context.runtime,
+            trackedConfigHash: context.trackedConfigHash || computeTrackedConfigHash(projectRoot),
+            fileDeps: context.fileDeps || null,
+            fileDurations: context.fileDurations || null,
+            executedFiles: context.executedFiles || [],
+            caseEvents: context.lastCaseEvents || [],
+            runProblem: context.lastRunProblem || null,
+          })
+        } catch {}
+      }
       if (context.clearMarker) {
         context.clearMarker()
         invalidateGitStatusCache(projectRoot)
@@ -1025,7 +1295,7 @@ function evaluateGate(projectRoot, context) {
   }
   let nsWarnings = [], selection = null, evidence = null
   const R = (decision, reason, extra = {}) => {
-    const testResult = ['no-test-stack', 'skip-dirty-check', 'clean-turn', 'build-failed-first', 'build-failed'].includes(reason) ? 'not-run'
+    const testResult = ['no-test-stack', 'unrecognized-test-stack', 'run-in-progress', 'background-handoff', 'deferred-full-run', 'skip-dirty-check', 'clean-turn', 'build-failed-first', 'build-failed'].includes(reason) ? 'not-run'
       : reason === 'verified-unchanged' ? 'passed'
       : reason === 'baseline-unknown' ? 'failed' : decision === 'unevaluated' ? 'unknown'
       : reason === 'green' || reason === 'subset-green' ? 'passed'
@@ -1123,8 +1393,8 @@ function evaluateGate(projectRoot, context) {
         ...(context.commit ? { nextAction: { action: 'prepare-from-head', tool: 'baseline_prepare', fromHead: true } } : {}),
       })
     }
-    if (!['node-test', 'pytest', 'vitest', 'jest'].includes(plan?.runner)) return R('unevaluated', 'unsupported-protection',
-      { messages: ['当前支持有用例证据的 Node、pytest、Vitest 与 Jest 修改前基线。'] })
+    if (!['node-test', 'pytest', 'unittest', 'vitest', 'jest'].includes(plan?.runner)) return R('unevaluated', 'unsupported-protection',
+      { messages: ['当前支持有用例证据的 Node、pytest、unittest、Vitest 与 Jest 修改前基线。'] })
   }
   if (protection && !hasAncestor(projectRoot, protection.commit, context.commit)) return R('unevaluated', 'unrelated-baseline',
     { messages: ['无法确认保护基线属于当前提交的历史，请核对分支和 Git 历史。'] })
@@ -1144,8 +1414,20 @@ function evaluateGate(projectRoot, context) {
     context.runnerChangedBypass = true
     context.runnerChangedMessage = rcMsg
   }
+  if (policy.values.namespaceWarnings) nsWarnings = [...new Set(dirtyFiles.map(f => {
+    const content = readSampleIfSource(path.join(projectRoot, f))
+    return content === null ? checkNamespace(f) : checkNamespace(f, { content })
+  }).filter(Boolean))]
+  if (nsWarnings.length) log(st, `命名空间警告 ${nsWarnings.length} 条：${nsWarnings.map(w => w.code).join(',')}`)
   if (!plan) {
     if (!ci) clearMarker()
+    const unrecognized = findUnrecognizedTests(projectRoot)
+    if (unrecognized.length) {
+      return R(strict ? 'unevaluated' : 'pass', 'unrecognized-test-stack', {
+        unrecognizedTests: unrecognized.slice(0, 10),
+        messages: [`发现 ${unrecognized.length} 个疑似测试文件（如 ${unrecognized.slice(0, 3).join('、')}），但未识别到可执行的测试入口配置。`],
+      })
+    }
     return R(strict ? 'unevaluated' : 'pass', 'no-test-stack')
   }
   log(st, `${force ? 'RUN' : 'STOP'} 门禁启动 runner=${plan.runner} root=${projectRoot}`)
@@ -1200,16 +1482,14 @@ function evaluateGate(projectRoot, context) {
 
   const expected = expectedTests(projectRoot, dirtyFiles, plan.runner)
   if (ci && context.replayFile && !expected.includes(context.replayFile)) expected.push(context.replayFile)
-  if (policy.values.namespaceWarnings) nsWarnings = [...new Set(dirtyFiles.map(f => {
-    const content = readSampleIfSource(path.join(projectRoot, f))
-    return content === null ? checkNamespace(f) : checkNamespace(f, { content })
-  }).filter(Boolean))]
-  if (nsWarnings.length) log(st, `命名空间警告 ${nsWarnings.length} 条：${nsWarnings.map(w => w.code).join(',')}`)
 
   // TIA：pytest/go/node-test 能把脏文件映射到测试目标；叠加已验证的 L5 选测规则；映射不全 → 安全侧全量（只多跑不漏跑）
   let testStep = plan.test
   const moduleRel = path.relative(context.workspace || projectRoot, projectRoot) || '.'
-  const isAutoStop = !force && !ci && !context.prepare && !context.taskId && !context.explicitDelivery && !context.committedEdit && !injectedPlan && !context.feedbackOnly
+  // Explicit verification scope takes precedence over all speculative shortcuts.
+  const requireFull = full || context.taskId || context.explicitDelivery || context.entryChanged ||
+    policy.values.profile === 'strict' || policy.values.testScope === 'full'
+  const isAutoStop = !requireFull && !force && !ci && !context.prepare && !context.taskId && !context.explicitDelivery && !context.committedEdit && !injectedPlan && !context.feedbackOnly
   const lastRunForSelect = plan.runner === 'node-test' ? listRuns(context.workspace || projectRoot, { limit: 1 }).items[0] : null
   const allowBaseSelect = plan.runner !== 'node-test' ||
     Boolean(protection || fs.existsSync(st.everGreenPath) || lastRunForSelect?.reason === 'test-timeout')
@@ -1229,19 +1509,23 @@ function evaluateGate(projectRoot, context) {
     ? workspaceFileHashes(projectRoot, dirtyFiles)
     : null
   context.verifiedFiles = fileHashes
-  context.verifiedEnvKey = (!ci && !context.prepare && !context.feedbackOnly && !injectedPlan)
-    ? workspaceEnvKey(plan, policy, protection, context.commit)
+  context.runtime = (fileHashes || context.taskId || context.prepare) ? runtimeKey(projectRoot) : null
+  context.trackedConfigHash = context.runtime ? computeTrackedConfigHash(projectRoot) : null
+  context.verifiedEnvKey = context.runtime
+    ? workspaceEnvKey(plan, policy, protection, context.commit, context.runtime)
     : null
   context.verifiedKey = (!ci && !context.prepare && !context.feedbackOnly && !injectedPlan)
-    ? workspaceContentKey(projectRoot, dirtyFiles, plan, policy, protection, context.commit, fileHashes)
+    ? workspaceContentKey(projectRoot, dirtyFiles, plan, policy, protection, context.commit, fileHashes, context.verifiedEnvKey)
     : null
 
-  const canReuseVerified = Boolean(context.verifiedKey && !force && !ci && !context.prepare && !context.taskId &&
+  const canReuseVerified = Boolean(!requireFull && context.verifiedKey && !force && !ci && !context.prepare && !context.taskId &&
     !context.explicitDelivery && !context.feedbackOnly && !injectedPlan &&
     !fs.existsSync(st.markerPath))
 
   const isReusablePrevSummary = s => Boolean(s && s.testResult === 'passed' &&
-    (s.decision === 'pass' || (s.decision === 'unevaluated' && s.scope === 'full' && FULL_PASSED_DELIVERY_ESCALATIONS.has(s.reason))))
+    (s.decision === 'pass' ||
+      (s.decision === 'unevaluated' && s.scope === 'full' && FULL_PASSED_DELIVERY_ESCALATIONS.has(s.reason)) ||
+      (s.decision === 'block' && s.scope === 'full' && REUSABLE_PASSED_BLOCK_REASONS.has(s.reason))))
 
   const makeReuseResult = prev => {
     if (prev.decision === 'pass') {
@@ -1249,6 +1533,19 @@ function evaluateGate(projectRoot, context) {
         runner: plan.runner,
         reuseRunId: prev.id,
         messages: ['工作区内容与上次通过的验证完全一致（无新增改动），已跳过重复跑测。'],
+      })
+    }
+    if (prev.decision === 'block') {
+      return R('block', prev.reason, {
+        duplicate: true,
+        reused: true,
+        repeatOf: prev.id,
+        runId: prev.id,
+        testResult: 'passed',
+        runner: plan.runner,
+        reuseRunId: prev.id,
+        ...(prev.nextAction ? { nextAction: prev.nextAction } : {}),
+        messages: [...(prev.messages || []), `工作区内容与上次全量通过的检查完全一致（${prev.reason}，无新增改动），已跳过重复全量跑测。`],
       })
     }
     return R('unevaluated', 'verified-unchanged', {
@@ -1261,15 +1558,57 @@ function evaluateGate(projectRoot, context) {
     })
   }
 
-  // 快路径：若最近一条是全量已绿（含 adaptive 非阻塞 unevaluated）且整仓指纹一致，零成本跳过依赖图构建
-  if (canReuseVerified) {
+  // 互斥检查：同一项目已有匹配当前改动的后台/并发运行中 → 立即跳过重复启动
+  if (!force && !ci && !context.prepare && !context.taskId && !injectedPlan && !context.feedbackOnly) {
+    const activeRun = findActiveRun(projectRoot)
+    if (activeRun && ((activeRun.verifiedKey && context.verifiedKey && activeRun.verifiedKey === context.verifiedKey) ||
+      (activeRun.scope === 'full' && !fs.existsSync(st.markerPath)))) {
+      return R('unevaluated', 'run-in-progress', {
+        duplicate: true,
+        runner: plan.runner,
+        activeRun: { owner: activeRun.owner, pid: activeRun.pid, scope: activeRun.scope, startedAt: activeRun.startedAt },
+        messages: ['当前改动的测试已在后台运行中，已跳过重复启动。'],
+      })
+    }
+  }
+
+  // 快路径：若最近一条是全量已绿（含 adaptive 非阻塞 unevaluated 与已通过待确认 block）且整仓指纹一致，零成本跳过依赖图构建
+  const staleMarkerAllowed = !canReuseVerified && !requireFull && context.verifiedKey && !force && !ci && !context.prepare &&
+    !context.taskId && !context.explicitDelivery && !context.feedbackOnly && !injectedPlan && fs.existsSync(st.markerPath)
+  if (canReuseVerified || staleMarkerAllowed) {
     const prevSummary = listRuns(context.workspace || projectRoot, { limit: 1 }).items[0]
-    if (isReusablePrevSummary(prevSummary) && prevSummary.scope === 'full') {
+    const eligibleSummary = canReuseVerified
+      ? (isReusablePrevSummary(prevSummary) && prevSummary.scope === 'full')
+      : (prevSummary?.decision === 'block' && prevSummary?.scope === 'full' && prevSummary?.testResult === 'passed' && REUSABLE_PASSED_BLOCK_REASONS.has(prevSummary?.reason))
+    if (eligibleSummary) {
       let prev = null
       try { prev = runDetail(context.workspace || projectRoot, prevSummary.id) } catch {}
+      const sameBgCardFiles = (() => {
+        if (!(prev?.trigger === 'background-card' && prev?.scope === 'full' && prev?.testResult === 'passed' &&
+          prev?.commit === context.commit && prev?.runner === plan.runner && prev?.module === moduleRel &&
+          prev?.verifiedFiles && fileHashes)) return false
+        if ((prev.protection?.id || null) !== (protection?.id || null)) return false
+        if (prev.policy?.values?.profile !== policy.values.profile) return false
+        if (prev.policy?.values?.deliveryMode !== policy.values.deliveryMode) return false
+        const prevFiles = prev.verifiedFiles
+        if (typeof prevFiles !== 'object' || Array.isArray(prevFiles)) return false
+        for (const rel of dirtyFiles) {
+          if (!Object.hasOwn(prevFiles, rel) || prevFiles[rel] !== fileHashes[rel]) return false
+        }
+        const extra = Object.keys(prevFiles).filter(f => !Object.hasOwn(fileHashes, f))
+        if (extra.length > 0) {
+          const extraHashes = workspaceFileHashes(projectRoot, extra)
+          if (!extraHashes) return false
+          for (const rel of extra) {
+            if (extraHashes[rel] !== prevFiles[rel]) return false
+          }
+        }
+        return true
+      })()
       if (prev?.module === moduleRel && (
         prev?.verifiedKey === context.verifiedKey ||
-        matchesFullVerifiedSnapshot(projectRoot, dirtyFiles, fileHashes, context.verifiedEnvKey, prev)
+        matchesFullVerifiedSnapshot(projectRoot, dirtyFiles, fileHashes, context.verifiedEnvKey, prev) ||
+        sameBgCardFiles
       )) {
         return makeReuseResult(prev)
       }
@@ -1286,10 +1625,12 @@ function evaluateGate(projectRoot, context) {
         (r.module || '.') === moduleRel &&
         r.scope === 'full' &&
         r.testResult === 'passed' &&
-        (r.decision === 'pass' || (r.decision === 'unevaluated' && FULL_PASSED_DELIVERY_ESCALATIONS.has(r.reason))))
+        (r.decision === 'pass' ||
+          (r.decision === 'unevaluated' && FULL_PASSED_DELIVERY_ESCALATIONS.has(r.reason)) ||
+          (r.decision === 'block' && REUSABLE_PASSED_BLOCK_REASONS.has(r.reason))))
       if (candidate?.id) {
         prevFullRun = runDetail(context.workspace || projectRoot, candidate.id)
-        deltaFiles = computeIncrementalDelta(dirtyFiles, fileHashes, prevFullRun, {
+        if (context.verifiedEnvKey && context.verifiedEnvKey===prevFullRun.verifiedEnvKey) deltaFiles = computeIncrementalDelta(dirtyFiles, fileHashes, prevFullRun, {
           commit: context.commit, moduleRel, runner: plan.runner, protection,
         })
       }
@@ -1307,7 +1648,9 @@ function evaluateGate(projectRoot, context) {
     if (newTests?.length) {
       const ntSel = plan.runner === 'node-test'
         ? { cmd: process.execPath, args: ['--test', ...newTests.map(f => './' + f)], targets: newTests, note: `${newTests.length} 个新增独立测试` }
-        : { args: ['-m', 'pytest', '-vv', '--no-header', '-rf', '--', ...newTests], targets: newTests, note: `${newTests.length} 个新增独立测试` }
+        : plan.runner === 'unittest'
+          ? { args: [...plan.test.args, '--', ...newTests], targets: newTests, note: `${newTests.length} 个新增独立测试` }
+          : { args: ['-m', 'pytest', '-vv', '--no-header', '-rf', '--', ...newTests], targets: newTests, note: `${newTests.length} 个新增独立测试` }
       selection = ntSel
       testStep = { ...plan.test, ...(ntSel.cmd ? { cmd: ntSel.cmd } : {}), args: ntSel.args }
       context.schedule.reason = 'new-tests-only'
@@ -1317,18 +1660,110 @@ function evaluateGate(projectRoot, context) {
     }
   }
 
-  // Pillar 4A：慢套件日常开发态 → 优先只验直接关联测试，完整全量回归留给提交/共享配置/手动或任务验收
+  // Pillar 4：按文件运行时依赖图 + 内容寻址缓存（file-cache-v1.json）作为单一事实来源
   const fullMs = (!ci && !context.prepare && !context.feedbackOnly && !injectedPlan)
     ? typicalFullDurationMs(context.workspace || projectRoot, moduleRel)
     : null
   const isSlowSuite = fullMs !== null && fullMs >= slowSuiteThresholdMs()
-  if (!selection && isAutoStop && isSlowSuite &&
+  const bgThreshold = backgroundHandoffThresholdMs()
+  const rerunThreshold = Math.min(slowSuiteThresholdMs(), bgThreshold)
+
+  let cachePlan = null
+  const canUseFileCache = Boolean(
+    !selection &&
+    isAutoStop &&
+    !requireFull &&
+    ['node-test', 'unittest', 'pytest'].includes(plan.runner) &&
+    (plan.runner !== 'node-test' || isSafeNodeSubsetEntry(projectRoot)) &&
+    context.runtime &&
+    context.trackedConfigHash &&
+    policy.values.profile !== 'strict' &&
+    policy.values.testScope !== 'full' &&
+    (!context.delivery || (context.check?.issue && context.check.issue !== 'frozen-test' && context.check.issue !== 'new-test-required'))
+  )
+  if (canUseFileCache) {
+    try {
+      const allTestFiles = discoverTestFiles(projectRoot, plan.runner)
+      if (allTestFiles.length > 0) {
+        cachePlan = planFromFileCache(projectRoot, plan.runner, {
+          runtimeFingerprint: context.runtime,
+          trackedConfigHash: context.trackedConfigHash,
+          allTestFiles,
+          budgetMs: Number.isFinite(bgThreshold) ? bgThreshold : slowSuiteThresholdMs(),
+          dirtyFiles,
+        })
+      }
+    } catch { cachePlan = null }
+  }
+
+  if (!selection && cachePlan?.ready) {
+    const { staleFiles, freshFiles, allTestFiles, budgetedFiles, estimatedMs, configChanged } = cachePlan
+    const buildFileSel = (targets, note) => plan.runner === 'node-test'
+      ? { cmd: process.execPath, args: ['--test', ...targets.map(f => './' + f)], targets, note }
+      : plan.runner === 'pytest'
+        ? { args: ['-m', 'pytest', '-vv', '--no-header', '-rf', '--', ...targets], targets, note }
+        : { args: [...plan.test.args, '--', ...targets], targets, note }
+    if (staleFiles.length === 0) {
+      if (context.delivery && context.check?.issue && context.check.issue !== 'frozen-test' && context.check.issue !== 'new-test-required') {
+        return R('unevaluated', 'verified-unchanged', {
+          duplicate: true,
+          testResult: 'passed',
+          runner: plan.runner,
+          priorReason: context.check.issue,
+          messages: [`所有 ${freshFiles.length} 个测试文件的运行时依赖内容、环境与配置均未变化（file-cache 命中），已跳过重复跑测。`],
+        })
+      }
+      return R('pass', 'verified-unchanged', {
+        duplicate: true,
+        runner: plan.runner,
+        messages: [`所有 ${freshFiles.length} 个测试文件的运行时依赖内容、环境与配置均未变化（file-cache 命中），已跳过重复跑测。`],
+      })
+    }
+    const withinBlastRadius = staleFiles.length < allTestFiles.length &&
+      (allTestFiles.length <= 2 || staleFiles.length / allTestFiles.length < 0.5)
+    const effectiveStaleMs = Math.max(estimatedMs, Math.round((fullMs || 0) * (staleFiles.length / allTestFiles.length)))
+    let effectiveBudgeted = budgetedFiles
+    if (isSlowSuite && effectiveStaleMs > bgThreshold && !configChanged && Number.isFinite(bgThreshold) &&
+        effectiveBudgeted.length >= staleFiles.length && staleFiles.length > 1) {
+      const scaled = planFromFileCache(projectRoot, plan.runner, {
+        runtimeFingerprint: context.runtime,
+        trackedConfigHash: context.trackedConfigHash,
+        allTestFiles,
+        budgetMs: Math.max(50, Math.floor(bgThreshold / Math.max(1, effectiveStaleMs / Math.max(1, estimatedMs)))),
+        dirtyFiles,
+      })
+      effectiveBudgeted = scaled.budgetedFiles
+    }
+    if (withinBlastRadius && (!isSlowSuite || effectiveStaleMs <= bgThreshold)) {
+      const note = `依赖缓存命中：${staleFiles.length}/${allTestFiles.length} 个受影响测试（跳过 ${freshFiles.length} 个未变）`
+      const sel = buildFileSel(staleFiles, note)
+      selection = sel
+      testStep = { ...plan.test, ...(sel.cmd ? { cmd: sel.cmd } : {}), args: sel.args }
+      context.schedule.reason = (isSlowSuite && !effectiveRisk && deltaFiles) ? 'smart-slow-suite' : 'file-cache-affected'
+      context.adaptiveFallback = true
+      context.smartSubset = true
+      log(st, `智能调度（${context.schedule.reason}）：${note}`)
+    } else if (isSlowSuite && effectiveStaleMs > bgThreshold && !configChanged &&
+               effectiveBudgeted.length > 0 && effectiveBudgeted.length < staleFiles.length && effectiveBudgeted.length <= 8) {
+      const note = `预算优先快验：${effectiveBudgeted.length}/${staleFiles.length} 个高优受影响测试`
+      const sel = buildFileSel(effectiveBudgeted, note)
+      selection = sel
+      testStep = { ...plan.test, ...(sel.cmd ? { cmd: sel.cmd } : {}), args: sel.args }
+      context.schedule.reason = 'file-cache-budgeted'
+      context.adaptiveFallback = true
+      context.smartSubset = true
+      log(st, `智能调度（file-cache-budgeted）：${note}`)
+    }
+  }
+
+  // 冷缓存回退（!cachePlan?.ready）：仅在尚无按文件依赖缓存时启用静态直接关联/核心单测快验
+  if (!selection && !cachePlan?.ready && isAutoStop && isSlowSuite &&
       policy.values.profile !== 'strict' && policy.values.testScope !== 'full' && !effectiveRisk &&
       Boolean(protection || fs.existsSync(st.everGreenPath)) &&
       (!context.delivery || (context.check?.issue && context.check.issue !== 'frozen-test' && context.check.issue !== 'new-test-required'))) {
     const baseDirect = plan.runner === 'node-test'
       ? collectSmartNodeTargets(projectRoot, activeSeedFiles, { mode: 'direct', maxRatio: 0.45, requireAllCovered: true, gitSnap: context.gitSnap })
-      : plan.runner === 'pytest' ? plan.select?.(projectRoot, activeSeedFiles) : null
+      : (plan.runner === 'pytest' || plan.runner === 'unittest') ? plan.select?.(projectRoot, activeSeedFiles) : null
     const smartDirect = applyL5SelectionRules(projectRoot, activeSeedFiles, plan, baseDirect)
     if (smartDirect?.args) {
       selection = smartDirect
@@ -1337,6 +1772,34 @@ function evaluateGate(projectRoot, context) {
       context.adaptiveFallback = true
       context.smartSubset = true
       log(st, `智能调度（smart-slow-suite）：${smartDirect.note}`)
+    }
+  }
+
+  // 冷缓存回退（!cachePlan?.ready）：慢套件核心模块日常编辑 → 优先跑匹配的核心单测快验
+  if (!selection && !cachePlan?.ready && isAutoStop && fullMs !== null && fullMs >= rerunThreshold &&
+      policy.values.profile !== 'strict' && policy.values.testScope !== 'full' &&
+      Boolean(protection || fs.existsSync(st.everGreenPath)) &&
+      (!context.delivery || (context.check?.issue && context.check.issue !== 'frozen-test' && context.check.issue !== 'new-test-required'))) {
+    const markedList = marker ? marker.split('\n').filter(Boolean) : []
+    const smokeSeed = deltaFiles?.length
+      ? deltaFiles
+      : markedList.length
+        ? markedList
+        : (dirtyFiles.length <= 8 ? dirtyFiles : [])
+    if (smokeSeed.length && riskReason(smokeSeed) !== 'shared-config') {
+      const smokeSel = plan.runner === 'node-test' && isSafeNodeSubsetEntry(projectRoot)
+        ? collectSmartNodeTargets(projectRoot, smokeSeed, { mode: 'unit-smoke', gitSnap: context.gitSnap })
+        : (plan.runner === 'pytest' || plan.runner === 'unittest')
+          ? plan.select?.(projectRoot, smokeSeed, context.gitSnap)
+          : null
+      if (smokeSel?.args) {
+        selection = smokeSel
+        testStep = { ...plan.test, ...(smokeSel.cmd ? { cmd: smokeSel.cmd } : {}), args: smokeSel.args }
+        context.schedule.reason = 'smart-hub-smoke'
+        context.adaptiveFallback = true
+        context.smartSubset = true
+        log(st, `智能调度（smart-hub-smoke）：${smokeSel.note}`)
+      }
     }
   }
 
@@ -1387,15 +1850,60 @@ function estimateExpectedTotal(projectRoot, workspace, protection, selection, ex
   return null
 }
 
+  // 非阻塞移交：自动收工遇到重型全量测试时，交由宿主原生后台任务卡执行，不阻塞对话结束
+  const estimatedTotalForHandoff = (context.allowBackgroundHandoff && !selection)
+    ? estimateExpectedTotal(projectRoot, context.workspace || projectRoot, protection, selection, expected)
+    : null
+  const shouldHandoff = Boolean(
+    context.allowBackgroundHandoff &&
+    !force && !ci && !context.prepare && !context.taskId && !context.feedbackOnly && !injectedPlan &&
+    !selection &&
+    Number.isFinite(bgThreshold) &&
+    ((fullMs !== null && fullMs >= bgThreshold) || (fullMs === null && estimatedTotalForHandoff !== null && estimatedTotalForHandoff >= 80))
+  )
+  if (shouldHandoff) {
+    const isMilestoneFull = Boolean(
+      context.committedEdit ||
+      policy.values.profile === 'strict' ||
+      policy.values.testScope === 'full' ||
+      process.env.E2E_SUITE_AUTO_BG_FULL === '1'
+    )
+    if (!isMilestoneFull) {
+      return R('unevaluated', 'deferred-full-run', {
+        runner: plan.runner,
+        scope: 'none',
+        estimatedMs: fullMs,
+        estimatedTotal: estimatedTotalForHandoff,
+        messages: [`本次改动影响面较广且完整测试预计约 ${fullMs ? Math.round(fullMs / 1000) + ' 秒' : estimatedTotalForHandoff + ' 项'}，日常编辑已暂缓自动全量；提交代码、执行 task_verify 或手动运行 project_run 时将自动通过后台任务卡执行完整回归。`],
+      })
+    }
+    return R('unevaluated', 'background-handoff', {
+      runner: plan.runner,
+      scope: 'full',
+      estimatedMs: fullMs,
+      estimatedTotal: estimatedTotalForHandoff,
+      verifiedKey: context.verifiedKey || null,
+      handoff: {
+        cliPath: CLI_PATH,
+        projectRoot,
+        args: ['run', projectRoot, '--full', '--stream'],
+        estimatedSec: fullMs ? Math.round(fullMs / 1000) : null,
+      },
+      messages: [`本次改动需要运行完整测试（${fullMs ? `预计约 ${Math.round(fullMs / 1000)} 秒` : `约 ${estimatedTotalForHandoff} 项`}），将交由会话原生后台任务卡执行以避免阻塞对话。`],
+    })
+  }
+
   // 首跑、补全和重跑使用相同的执行证据与异常检查。
   function attempt(step) {
-    const execute = env => executeStep(step, (context.prepare || context.taskId) && plan.runner === 'pytest' ? { PYTHONDONTWRITEBYTECODE: '1', ...env } : env)
+    const execute = env => executeStep(step, (context.prepare || context.taskId) && (plan.runner === 'pytest' || plan.runner === 'unittest') ? { PYTHONDONTWRITEBYTECODE: '1', ...env } : env)
     const progressId = process.env.E2E_RUN_OWNER || crypto.randomUUID()
     const runProgressBase = {
       active: true,
       startedAt: new Date(context.startedAt || Date.now()).toISOString(),
       runner: plan.runner,
       scope: selection ? 'subset' : 'full',
+      verifiedKey: context.verifiedKey || null,
+      commit: context.commit || null,
       expectedTotal: estimateExpectedTotal(projectRoot, context.workspace || projectRoot, protection, selection, expected),
       cancellable: process.env.E2E_RUN_CANCELLABLE === '1',
     }
@@ -1404,10 +1912,21 @@ function estimateExpectedTotal(projectRoot, workspace, protection, selection, ex
       try {
         result = observeMethods(plan.runner, context.check?.targets || context.methods, env =>
           observeNode(extra => execute({ ...env, ...extra }), !!context.replayFile, {
+            projectRoot,
             onTrace: casesFile => writeRunningProgress(projectRoot, { ...runProgressBase, casesFile },progressId),
           }), context.check?.testFiles)
       } finally {
         clearRunningProgress(projectRoot,progressId)
+      }
+    } else if (plan.runner === 'unittest') {
+      try {
+        result = observeMethods(plan.runner, context.check?.targets || context.methods, env =>
+          observeUnittest(extra => execute({ ...env, ...extra }), {
+            projectRoot,
+            onTrace: casesFile => writeRunningProgress(projectRoot, { ...runProgressBase, casesFile }, progressId),
+          }), context.check?.testFiles)
+      } finally {
+        clearRunningProgress(projectRoot, progressId)
       }
     } else {
       writeRunningProgress(projectRoot, runProgressBase,progressId)
@@ -1422,10 +1941,32 @@ function estimateExpectedTotal(projectRoot, workspace, protection, selection, ex
     const targets = context.check?.files ? [...new Set([...expected,...context.check.files])] : expected
     const { evidence: observed, issue } = checkEvidence(projectRoot, plan.runner, result, out, selection?.targets || targets)
     evidence = observed
-    const caseEvents = plan.runner === 'node-test' ? result.caseEvents : undefined
+    const caseEvents = (plan.runner === 'node-test' || plan.runner === 'unittest') ? result.caseEvents : undefined
+    const parsedFailRows = (plan.parse?.(out) || [])
     const names = (caseEvents && caseEvents.length)
       ? observedFailureNames(plan.runner, out, caseEvents, result.status)
-      : [...new Set((plan.parse?.(out) || []).map(x => x.name))]
+      : [...new Set(parsedFailRows.map(x => x.name))]
+    const failingFileSet = new Set()
+    const rootAbs = path.resolve(projectRoot)
+    const addFailFile = rawFile => {
+      if (!rawFile || typeof rawFile !== 'string') return
+      const rel = path.isAbsolute(rawFile)
+        ? path.relative(rootAbs, rawFile).replaceAll('\\', '/')
+        : rawFile.replaceAll('\\', '/').replace(/^\.\//, '')
+      if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) failingFileSet.add(rel)
+    }
+    if (caseEvents?.length) {
+      for (const ev of caseEvents) {
+        if (ev?.outcome === 'failing' && ev.file) addFailFile(ev.file)
+      }
+    }
+    if (!failingFileSet.size && plan.runner === 'pytest') {
+      for (const row of parsedFailRows) {
+        if (row?.file) addFailFile(row.file)
+      }
+    }
+    const failingFiles = [...failingFileSet].sort()
+    if (failingFiles.length) context.failingFiles = failingFiles
     const failedCount = plan.failCount?.(out) ?? null
     const parseIncomplete = failedCount !== null && failedCount > names.length
     const toolError = failure || result.signal || result.status === null ||
@@ -1439,12 +1980,28 @@ function estimateExpectedTotal(projectRoot, workspace, protection, selection, ex
     if (result.timing?.startupMs != null) {
       for (const key of ['startupMs','workersMs','drainMs']) count(key,result.timing[key])
     }
+    count(selection?'subsetRuns':'fullRuns')
+    if (result.fileDeps && typeof result.fileDeps === 'object') {
+      context.fileDeps = Object.assign(context.fileDeps || Object.create(null), result.fileDeps)
+    }
+    if (result.fileDurations && typeof result.fileDurations === 'object') {
+      context.fileDurations = Object.assign(context.fileDurations || Object.create(null), result.fileDurations)
+    }
+    if (Array.isArray(result.files) && result.files.length) {
+      const prevFiles = new Set(context.executedFiles || [])
+      for (const f of result.files) prevFiles.add(f)
+      context.executedFiles = [...prevFiles]
+    }
+    if (Array.isArray(caseEvents) && caseEvents.length) {
+      context.lastCaseEvents = caseEvents
+    }
+    context.lastRunProblem = problem || null
     attempts.push({ stage: 'test', scope: selection ? 'subset' : 'full', status: result.status,
       ...(result.timing ? {timing:result.timing,entry:step.cmd===process.execPath?'node':step.cmd} : {}),
       problem, evidence: observed, failing: names,
-      targets: selection && ['pytest', 'gotest', 'node-test'].includes(plan.runner)
+      targets: selection && ['pytest', 'unittest', 'gotest', 'node-test'].includes(plan.runner)
         ? (selection.targets || selection.args.slice(plan.runner === 'gotest' ? 1 : plan.test.args.length)) : undefined })
-    return { result, out, names, passed: [...observedPassedNames(plan.runner, out, caseEvents)], caseEvents, failedCount, parseIncomplete, problem, message: failure?.message }
+    return { result, out, names, failingFiles, passed: [...observedPassedNames(plan.runner, out, caseEvents)], caseEvents, failedCount, parseIncomplete, problem, message: failure?.message }
   }
   const unknown = (run, reason = run.problem) => {
     const missing = evidence.missing || []
@@ -1488,7 +2045,7 @@ function estimateExpectedTotal(projectRoot, workspace, protection, selection, ex
     }
   }
   if (!force && !ci && !context.prepare && !context.taskId && !context.explicitDelivery && !context.feedbackOnly && !selection) {
-    if (context.commit && !context.gitError) context.timeoutKey = timeoutIdentity(projectRoot, dirtyFiles, plan, policy, protection)
+    if (context.commit && !context.gitError) context.timeoutKey = timeoutIdentity(projectRoot, dirtyFiles, plan, policy, protection, context.runtime)
     const prevSummary = listRuns(context.workspace || projectRoot, { limit: 1 }).items[0]
     if (prevSummary?.trigger === 'stop' && prevSummary?.reason === 'test-timeout' && prevSummary?.scope === 'full') {
       let prev = null
@@ -1509,7 +2066,7 @@ function estimateExpectedTotal(projectRoot, workspace, protection, selection, ex
   }
   // Pillar 4B：慢套件需要跑全量时，先跑直接关联测试快筛；若命中真实失败立即拦截，避免白等全量
   let run = null
-  if (!selection && !context.prepare && !ci && !context.feedbackOnly && !injectedPlan && isSlowSuite && plan.runner === 'node-test') {
+  if (!requireFull && !selection && !context.prepare && !ci && !context.feedbackOnly && !injectedPlan && isSlowSuite && plan.runner === 'node-test') {
     const ff = collectSmartNodeTargets(projectRoot, activeSeedFiles, { mode: 'direct', maxRatio: 0.35, maxTargets: 12, requireAllCovered: false, gitSnap: context.gitSnap })
     if (ff?.targets?.length) {
       const ffStep = { ...plan.test, ...(ff.cmd ? { cmd: ff.cmd } : {}), args: ff.args }
@@ -1631,7 +2188,7 @@ function estimateExpectedTotal(projectRoot, workspace, protection, selection, ex
       const regression = attempted.result.status !== 0 && !attempted.parseIncomplete && fresh.length > 0
       return R(regression ? 'block' : 'unevaluated', 'coverage-reduced', { runner: plan.runner, missingCases, failing: attempted.names,
         ...(regression ? { testResult:'failed', fresh } : {}),
-        ...(attempted.out ? { tail: redactDiagnostic(attempted.out).slice(-3000) } : {}),
+        ...(attempted.out ? { tail: extractFailureTail(attempted.out, attempted.names) } : {}),
         nextAction: {
           action: regression ? 'fix-regression-and-coverage' : 'review-coverage-drop',
           missingCases: missingCases.slice(0, 10),
@@ -1658,7 +2215,7 @@ function estimateExpectedTotal(projectRoot, workspace, protection, selection, ex
       const arTestResult=t.status===0?'passed':'failed'
       return R(newFailure ? 'block' : 'unevaluated','assertion-review',{
       runner:plan.runner,changedAssertions:changed,reviewFiles,assetChanges,failing:names,testResult:arTestResult,
-      ...(out ? { tail: redactDiagnostic(out).slice(-3000) } : {}),
+      ...(out ? { tail: extractFailureTail(out, names) } : {}),
       nextAction:{action:'restore-or-confirm-assertion',files:arFiles,hint:'请恢复被弱化或修改的旧测试断言，或另建独立测试文件覆盖新预期。',askPrompt:buildHumanDecisionPrompt('assertion-review',{files:arFiles,failingCount:names.length,testResult:arTestResult})},
       messages:['旧测试的断言、输入范围、入口或位置发生变化，请核对原预期。未确认等价：'+changed.slice(0,5).join(', ')]})
     }
@@ -1718,7 +2275,15 @@ function estimateExpectedTotal(projectRoot, workspace, protection, selection, ex
           messages: [
             context.schedule.reason === 'new-tests-only'
               ? `新增独立测试全部通过（${selection.note}）；未改动既有代码，已跳过无关全量回归。`
-              : `已智能快验 ${selection.note}通过；完整全量回归将在提交、触及共享配置或手动/任务验收时自动执行。`,
+              : context.schedule.reason === 'file-cache-affected'
+                ? `受影响测试全部通过（${selection.note}）；其余测试文件的运行时依赖内容未变化，已跳过重复执行。`
+                : context.schedule.reason === 'file-cache-budgeted'
+                  ? `已优先执行预算内高优受影响测试（${selection.note}）全部通过；剩余全量回归将在提交、触及配置或手动/任务验收时执行。`
+                  : context.schedule.reason === 'rerun-failed'
+                    ? `上次失败的测试文件已复验通过（${selection.note}）；其余已通过范围未改动，完整全量回归将在提交或手动验收时执行。`
+                    : context.schedule.reason === 'smart-hub-smoke'
+                      ? `已执行核心关联单测快验（${selection.note}）通过；完整全量回归将在提交代码或手动/任务验收时执行。`
+                      : `已智能快验 ${selection.note}通过；完整全量回归将在提交、触及共享配置或手动/任务验收时自动执行。`,
           ],
         })
       }
@@ -1728,7 +2293,7 @@ function estimateExpectedTotal(projectRoot, workspace, protection, selection, ex
     if (!names.length || parseIncomplete) return unknown(run, 'unparsable')
     const diagnostic = redactDiagnostic(out)
     return R('block', ci ? 'ci-failures' : 'strict-failures', {
-      runner: plan.runner, failing: names, ...taskEvidence, tail: diagnostic.slice(-3000),
+      runner: plan.runner, failing: names, ...taskEvidence, tail: extractFailureTail(out, names),
       ...(context.taskId ? { failureOutput: diagnostic.length<=65536 ? diagnostic : diagnostic.slice(0,32768)+'\n=== truncated ===\n'+diagnostic.slice(-32768) } : {})
     })
   }
@@ -1762,7 +2327,7 @@ function estimateExpectedTotal(projectRoot, workspace, protection, selection, ex
     if (qChanged) saveQuarantine(st, freshQ)
     log(st, had ? '全绿 — 基线自动清除，绿史已立' : '全绿 — 脏标记已清，绿史已立')
     return R('pass', 'green', { runner: plan.runner, reintegrated,
-      messages: [had ? '全绿，基线已自动清除，门禁收紧为一红即拦' : '全绿', ...reintegrated.map(n => `抖动测试 ${n} 连续 ${REINTEGRATE_GREEN_STREAK} 绿，已回炉主集`)] })
+      messages: [had ? '完整测试通过，基线已自动清除，门禁收紧为一红即拦' : '完整测试通过，业务需求以任务验收为准', ...reintegrated.map(n => `抖动测试 ${n} 连续 ${REINTEGRATE_GREEN_STREAK} 绿，已回炉主集`)] })
   }
 
   // 已有版本的签名基线仍可由全量结果补全。新的不可解析输出不能建立已知失败。
@@ -1775,17 +2340,17 @@ function estimateExpectedTotal(projectRoot, workspace, protection, selection, ex
       log(st, '有绿史且现红 — 回归，打回')
       return R('block', 'regression-after-green', { runner: plan.runner, failing: names,
         messages: ['出现回归，请检查本次改动和失败用例：' + names.join(', ')],
-        tail: redactDiagnostic(out).slice(-3000) })
+        tail: extractFailureTail(out, names) })
     }
     if (dirtyFiles.length) return R('unevaluated', 'baseline-unknown', { runner: plan.runner, failing: names,
-      ...(out ? { tail: redactDiagnostic(out).slice(-3000) } : {}),
+      ...(out ? { tail: extractFailureTail(out, names) } : {}),
       messages: ['缺少修改前证据，本次失败待核实，不计入历史失败：' + names.join(', ')] })
     // 未检测到改动时兼容旧的本地观察基线。它不是显式的修改前证据。
     saveBaseline(st, projectRoot, { failing: names, signature: outSig, failedCount })
     clearMarker()
     log(st, `基线登记：${names.length} 个已知失败 — 首放`)
     return R('pass', 'baseline-created', { runner: plan.runner, failing: names,
-      ...(out ? { tail: redactDiagnostic(out).slice(-3000) } : {}),
+      ...(out ? { tail: extractFailureTail(out, names) } : {}),
       messages: [`已记录首次完整观察的 ${names.length} 个失败，修改前状态未知`] })
   }
 
@@ -1811,7 +2376,7 @@ function estimateExpectedTotal(projectRoot, workspace, protection, selection, ex
   if (fresh.length) {
     if (policy.values.profile === 'light') {
       return R('unevaluated', 'retry-pending', { runner: plan.runner, fresh,
-        ...(out ? { tail: redactDiagnostic(out).slice(-3000) } : {}),
+        ...(out ? { tail: extractFailureTail(out, fresh) } : {}),
         messages: ['轻量检查发现新增失败，待复验：' + fresh.join(', ')] })
     }
     log(st, `新增失败 ${fresh.length} 个 — 重跑一次甄别抖动`)
@@ -1826,7 +2391,7 @@ function estimateExpectedTotal(projectRoot, workspace, protection, selection, ex
     const realFresh = still.filter(n => !known.has(n) && !quarantined.has(n))
     // 重跑仍红时不能从失败名消失推断恢复，更不能遗漏第二轮新出现的失败。
     if (realFresh.length) return R('block', 'new-failures', { runner: plan.runner, failing: still,
-      fresh: realFresh, tail: redactDiagnostic(second.out).slice(-3000), messages: ['重跑出现基线外失败：' + realFresh.join(', ')] })
+      fresh: realFresh, tail: extractFailureTail(second.out, realFresh), messages: ['重跑出现基线外失败：' + realFresh.join(', ')] })
     const passed = new Set(second.passed || [...passedNames(plan.runner, second.out)])
     if (!fresh.every(name => passed.has(name))) return unknown(second, 'rerun-inconclusive')
     const freshQ = loadQuarantine(st)
@@ -1849,7 +2414,7 @@ function estimateExpectedTotal(projectRoot, workspace, protection, selection, ex
   clearMarker()
   log(st, `失败 ${names.length} 个均在基线/隔离内 — 放行`)
   return R('pass', 'known-failures', { runner: plan.runner, failing: names,
-    ...(out ? { tail: redactDiagnostic(out).slice(-3000) } : {}) })
+    ...(out ? { tail: extractFailureTail(out, names) } : {}) })
 }
 
 export function status(projectRoot, opts = {}) {
@@ -1900,6 +2465,7 @@ export function reset(projectRoot) {
   for (const [f, name] of [[st.baselinePath, 'baseline'], [st.everGreenPath, 'ever-green'], [st.markerPath, 'marker'], [st.markerHeadPath, 'marker-head'], [st.obligationPath, 'pending-edit'], [st.quarantinePath, 'quarantine'], [st.lastRunPath, 'last-run'], [path.join(projectDir(projectRoot), 'auto-baseline.json'), 'auto-baseline']]) {
     try { fs.unlinkSync(f); removed.push(name) } catch {}
   }
+  try { clearFileCache(projectRoot); removed.push('file-cache') } catch {}
   log(st, 'RESET — 基线/绿史/脏标记/隔离区已清')
   invalidateGitStatusCache(projectRoot)
   return { removed }

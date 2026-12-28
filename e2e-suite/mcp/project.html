@@ -1955,6 +1955,7 @@
     'unrelated-baseline':'无法确认基线所属分支', 'incomplete-case-evidence':'用例标识不完整或重复',
     'ambiguous-test-identity':'无法唯一识别用例', 'retry-pending':'待复验',
     'unsupported-protection':'不支持采集基线', 'workspace-changed':'采集期间项目有改动',
+    'run-in-progress':'后台测试运行中', 'background-handoff':'已转入会话后台运行卡', 'deferred-full-run':'日常编辑暂缓全量', 'unrecognized-test-stack':'发现测试文件但未识别入口',
     'green':'通过', 'subset-green':'选中用例通过', 'verified-unchanged':'工作区未变化，复用上次验证', 'baseline-created':'首次登记失败',
     'known-failures':'已有失败', 'no-test-stack':'未检测到测试入口',
     'test-timeout':'等待测试超时（预算不够或测试较慢）', 'missing-test-summary':'测试跑完但没有可识别的结果汇总',
@@ -5069,6 +5070,9 @@
       'full-requested':'指定全量', 'shared-config':'配置或依赖变化', 'shared-code':'公共代码变化',
       'large-change':'大范围改动', 'subset-fallback':'子集失败，回退全量',
       'new-tests-only':'仅新增独立测试，快验新用例',
+      'file-cache-affected':'运行时依赖缓存命中，仅验受影响测试',
+      'file-cache-budgeted':'预算优先快验高优受影响测试',
+      'smart-hub-smoke':'核心模块编辑，先验核心单测',
       'smart-slow-suite':'慢套件开发态，先验直接关联测试',
       'fast-fail':'快筛优先命中失败，提前拦截'
     })[run.schedule.reason] || run.schedule.reason)

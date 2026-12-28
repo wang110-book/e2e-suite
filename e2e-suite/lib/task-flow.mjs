@@ -47,7 +47,7 @@ export function summarizeFlow(events) {
   let rejected = 0, repeated = 0, recovered = 0, durationMs = 0
   for (const {key, code, ms, cost} of events) {
     for (const [k,v] of Object.entries(cost || {})) {
-      if (/^[a-z]+(?:Ms|Files)$/.test(k) && Number.isFinite(v) && v >= 0) totals[k] = (totals[k] || 0) + v
+      if (/^[a-z]+(?:Ms|Files|Runs)$/.test(k) && Number.isFinite(v) && v >= 0) totals[k] = (totals[k] || 0) + v
     }
     durationMs += ms
     if (code) {

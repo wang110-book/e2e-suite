@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
+import { spawnSync } from 'node:child_process'
 import {redactDiagnostic} from './diagnostics.mjs'
 
 export const defaults = {
@@ -191,7 +192,7 @@ export function capabilities(settings, hasRunner = true, protectedProject = fals
   const automatic = level >= 2 && settings.mode !== 'assisted'
   const reasons = []
   if (level < requested) reasons.push('任务写入受个人和本机授权限制')
-  if (settings.level > 2 && !protectedProject) reasons.push('任务补测需要 Node 原生测试或 pytest 保护基线')
+  if (settings.level > 2 && !protectedProject) reasons.push('任务补测需要 Node 原生测试或 Python (pytest / unittest) 保护基线')
   if (settings.level >= 4 && !canRepair) reasons.push('任务内修复需开启自主模式、任务修复和正数修复预算')
   if (settings.level === 5 && (!protectedProject || !canRepair)) reasons.push('L5 资产维护需开启自主模式、任务修复、正数修复预算与保护基线')
   if (settings.level >= 2 && !hasRunner) reasons.push('未识别到项目根目录的测试入口')
@@ -501,6 +502,56 @@ export function clearRunningProgress(root, owner=localOwner) {
     fs.unlinkSync(file)
   } catch {}
 }
+export function killProcessTree(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return
+  if (process.platform === 'win32') {
+    try {
+      const r = spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], {
+        windowsHide: true, timeout: 5000, stdio: 'ignore',
+      })
+      if (r.status === 0) return
+    } catch {}
+    try { process.kill(pid, 'SIGKILL') } catch {}
+    return
+  }
+  try { process.kill(-pid, 'SIGTERM') } catch {
+    try { process.kill(pid, 'SIGTERM') } catch {}
+  }
+}
+
+export function findActiveRun(root, { excludePid = process.pid, excludeOwner = null } = {}) {
+  if (!root) return null
+  let files
+  try {
+    files = fs.readdirSync(progressDir(root))
+      .filter(f => /^[a-f0-9-]{36}\.json$/.test(f))
+      .map(f => path.join(progressDir(root), f))
+  } catch { return null }
+  let best = null
+  for (const file of files) {
+    try {
+      const item = JSON.parse(fs.readFileSync(file, 'utf8'))
+      if (!item || !item.active || item.expiresAt <= Date.now() || path.basename(file) !== item.owner + '.json') {
+        try { fs.unlinkSync(file) } catch {}
+        continue
+      }
+      if (excludeOwner && item.owner === excludeOwner) continue
+      if (excludePid && item.pid === excludePid) continue
+      if (!Number.isInteger(item.pid) || item.pid <= 0) continue
+      try {
+        process.kill(item.pid, 0)
+      } catch (e) {
+        if (e?.code === 'ESRCH') {
+          try { fs.unlinkSync(file) } catch {}
+          continue
+        }
+      }
+      if (!best || String(item.updatedAt || '') > String(best.updatedAt || '')) best = item
+    } catch {}
+  }
+  return best
+}
+
 export function readRunningProgress(root, owner) {
   if (!root) return null
   let files

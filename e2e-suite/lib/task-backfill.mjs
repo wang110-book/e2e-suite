@@ -3,7 +3,8 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { protectionFor, runDetail, sleepSync, projectDir } from './project-store.mjs'
 import { generateCase, renderGenerated, hash, ignoredFiles, localFile, readExample, renderCase, templateMethod, publicEntry } from './task-assets.mjs'
-import { missingCheck, refuse } from './task-guidance.mjs'
+import { crossCheck } from './expectations.mjs'
+import { missingCheck, refuse, recommend } from './task-guidance.mjs'
 import { samplingPlan, combinations, historyInputs, mergeHistory, correctedSamples } from './behavior-plan.mjs'
 import { candidateRunner } from './candidate.mjs'
 import { planBehavior } from './behavior.mjs'
@@ -107,6 +108,24 @@ export function createBackfillOps(ctx) {
       const batch = { ...combinations(rule, sampling.limit, sampling.sampleLimit, history, { diffInputs, faultInputs }), sampling, primary }
       for (const p of group) shared.set(p.test, batch)
     }
+    // Keep an explicit opening example executable even when an independently written
+    // case occupies its name. Reuse the normal exclusive writer and the same full run.
+    for (const anchor of task.anchors || []) {
+      if (task.added.some(a=>a.test===anchor.test || a.exampleFor===anchor.test) ||
+          !assets.tests.some(t=>t.names.includes(anchor.test)) || !hints.methodIds.includes(anchor.method)) continue
+      // A conflicting handwritten case is diagnosed by verify. Do not add a second
+      // failing test or freeze a disputed result into the project.
+      if (crossCheck(root,{runner:task.runner,anchors:[anchor]},new Set([anchor.test]),config.budgetMs).length) continue
+      const key=hash(JSON.stringify(anchor)).slice(0,16)
+      const test=task.runner==='pytest'?'tests/test_example_'+key+'.py::test_example_'+key:'example-'+key
+      if (assets.tests.some(t=>t.names.includes(test))) continue
+      const [rec]=recommend(root,assets,task.runner,[test])
+      if (!rec || task.checks.some(c=>c.test===test)) continue
+      backfill(root,task,{...rec,method:anchor.method,matrix:{examples:anchor.samples.map(s=>[s.args,s.expected])}},
+        assets,config,undefined,true,anchor)
+      assets=taskInventory(root,task)
+      inspect(root,task,assets)
+    }
     for (const plan of task.testPlan) {
       const rec = hints.recommendations.find(r => r.test === plan.test)
       if (!rec || !hints.methodIds.includes(plan.method)) continue
@@ -147,8 +166,8 @@ export function createBackfillOps(ctx) {
     }
   }
 
-  function backfill(root, task, args, assets, config, generated, integrated = false) {
-    let check = missingCheck(task, assets, args.test)
+  function backfill(root, task, args, assets, config, generated, integrated = false, supplement) {
+    let check = supplement ? {test:args.test,behavior:'开工样例'} : missingCheck(task, assets, args.test)
     let isBoundarySupplement = false
     if (!check) {
       const gap = !integrated && task.assessment?.boundaryGaps?.find(g => g.method === args.method)
@@ -236,7 +255,10 @@ export function createBackfillOps(ctx) {
       task.originals ??= Object.create(null)
       task.originals[args.file] = matrix.samples
     }
-    task.pendingTest = { file: args.file, method: args.method, test: check.test, digest: hash(content),
+    const exampleFor=supplement?.test || (integrated && !args.manualMatrix &&
+      task.anchors?.find(a=>a.test===args.test && a.method===args.method &&
+        JSON.stringify(args.matrix?.examples)===JSON.stringify(a.samples.map(s=>[s.args,s.expected])))?.test)
+    task.pendingTest = { ...(exampleFor?{exampleFor}:{}), ...(supplement?{exampleSupplement:true}:{}), file: args.file, method: args.method, test: check.test, digest: hash(content),
       ...(generated?.primary ? { matrixDigest: hash(JSON.stringify(generated.examples)), sharedRule: generated.primary } : {}),
       origin: isBoundarySupplement ? 'boundary-supplement' : generated || (integrated && !args.manualMatrix) ? 'plan' : integrated ? 'combined' : 'explicit',
       ...(isBoundarySupplement ? { boundarySupplement: true } : {}),
@@ -251,7 +273,7 @@ export function createBackfillOps(ctx) {
       save(root, task)
       writeNewAtomic(root, args.file, content)
       task.added.push(task.pendingTest)
-      if (isBoundarySupplement) {
+      if (isBoundarySupplement || supplement) {
         task.boundaryChecks = [...new Set([...(task.boundaryChecks || []), check.test])]
       }
       delete task.pendingTest

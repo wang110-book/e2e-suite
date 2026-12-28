@@ -31,7 +31,7 @@ function candidates(assets, runner, checks) {
   })
 }
 
-function recommend(root, assets, runner, checks) {
+export function recommend(root, assets, runner, checks) {
   if (!checks.length || !['node-test', 'pytest'].includes(runner)) return []
   const groups = candidates(assets, runner, checks)
   const paths = new Set(groups.flatMap(g => g.paths))

@@ -6,8 +6,10 @@ import { fileURLToPath } from 'node:url'
 import { detect, headRevision, runGate, stateFor, status } from './gate-core.mjs'
 import { getGitStatusSync } from './git-status-cache.mjs'
 import { appendRun, atomicWriteJson, projectDir, protectionFor, publishProtection, safeRmSync, settingsFor } from './project-store.mjs'
+import { runtimeKey } from './smart-schedule.mjs'
+import { importFileCache } from './test-cache.mjs'
 
-export const PROTECTED_RUNNERS = new Set(['node-test', 'pytest', 'vitest', 'jest'])
+export const PROTECTED_RUNNERS = new Set(['node-test', 'pytest', 'unittest', 'vitest', 'jest'])
 const DEFAULT_BG_BUDGET_MS = 600_000
 const RUNNING_STALE_MS = 15 * 60 * 1000
 const COOLDOWN_MS = 10 * 60 * 1000
@@ -116,7 +118,7 @@ export function prepareBaselineFromHead(root, options = {}) {
 
   const plan = detect(root)
   if (!plan || !PROTECTED_RUNNERS.has(plan.runner)) {
-    return { decision: 'unevaluated', reason: 'unsupported-protection', messages: ['当前支持有用例证据的 Node、pytest、Vitest 与 Jest 修改前基线。'] }
+    return { decision: 'unevaluated', reason: 'unsupported-protection', messages: ['当前支持有用例证据的 Node、pytest、unittest、Vitest 与 Jest 修改前基线。'] }
   }
 
   if (isWorktreeClean(root)) {
@@ -171,27 +173,35 @@ export function prepareBaselineFromHead(root, options = {}) {
     }
 
     const cfg = settingsFor(rootReal, session)
-    const child = spawnSync(process.execPath, [RUNNER_PATH, '--isolated-prepare', cloneModule], {
+    const outFile = path.join(tmpBase, 'isolated-result.json')
+    const childEnv = {
+      ...process.env,
+      E2E_SUITE_HOME: tmpHome,
+      E2E_SUITE_AUTO_BASELINE: '0',
+      E2E_SUITE_SESSION_ID: session || '',
+      E2E_AUTO_BASELINE_OUT: outFile,
+    }
+    if ((plan.runner === 'pytest' || plan.runner === 'unittest') && plan.test?.cmd && path.isAbsolute(plan.test.cmd) && fs.existsSync(plan.test.cmd)) {
+      childEnv.E2E_SUITE_PYTHON = plan.test.cmd
+    }
+    const child = spawnSync(process.execPath, [RUNNER_PATH, '--isolated-prepare', cloneModule, '--output-file', outFile], {
       cwd: cloneModule,
-      env: {
-        ...process.env,
-        E2E_SUITE_HOME: tmpHome,
-        E2E_SUITE_AUTO_BASELINE: '0',
-        E2E_SUITE_SESSION_ID: session || '',
-      },
+      env: childEnv,
       input: JSON.stringify({
         requirement: requirement || '自动基线（HEAD 快照）',
         budgetMs,
         profile: cfg.values.profile,
       }),
+      stdio: ['pipe', 'ignore', 'ignore'],
       encoding: 'utf8',
       timeout: budgetMs + 30_000,
       windowsHide: true,
-      maxBuffer: 8 * 1024 * 1024,
     })
 
     let payload = null
-    try { payload = JSON.parse(child.stdout || '') } catch {}
+    try { payload = JSON.parse(fs.readFileSync(outFile, 'utf8')) } catch {
+      try { payload = JSON.parse(child.stdout || '') } catch {}
+    }
     const res = payload?.result
     const iso = payload?.protection
     if (res?.decision === 'pass' && iso && iso.commit === head && iso.runner === plan.runner && iso.total > 0) {
@@ -214,6 +224,24 @@ export function prepareBaselineFromHead(root, options = {}) {
         origin: 'auto-head',
       })
       const published = protectionFor(rootReal)
+      try {
+        if (payload?.fileCache?.files && Object.keys(payload.fileCache.files).length > 0) {
+          const dotenvFiles = ['.env', '.env.local', '.env.test', '.env.test.local']
+          let envMatches = true
+          for (const f of dotenvFiles) {
+            const pA = path.join(cloneModule, f)
+            const pB = path.join(rootReal, f)
+            const exA = fs.existsSync(pA)
+            const exB = fs.existsSync(pB)
+            if (exA !== exB) { envMatches = false; break }
+            if (exA && !fs.readFileSync(pA).equals(fs.readFileSync(pB))) { envMatches = false; break }
+          }
+          if (envMatches) {
+            const rt = runtimeKey(rootReal)
+            importFileCache(rootReal, published.runner, payload.fileCache, { runtimeFingerprint: rt })
+          }
+        }
+      } catch {}
       const failingSet = new Set(published.failing)
       const passed = published.cases.filter(c => !failingSet.has(c))
       const durationMs = Math.max(0, Date.now() - startedAt)

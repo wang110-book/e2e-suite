@@ -18,6 +18,10 @@
 // 测试器缺失、超时、输出溢出、输出不可解析——CI 应视为"未通过"或单独告警）。
 // stdout 输出 JSON（可被任意 CI 解析），stderr 输出人读摘要。
 import fs from 'node:fs'
+import path from 'node:path'
+import crypto from 'node:crypto'
+import { spawn } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { reviewExpectation } from './expectations.mjs'
 import { diagnose } from './test-safety.mjs'
 import { inventory } from './task-assets.mjs'
@@ -25,13 +29,15 @@ import { methodTargets } from './method-evidence.mjs'
 import { findRoot, runGate, status, reset, detect } from './gate-core.mjs'
 import { ensureAutoBaseline, prepareBaselineFromHead } from './auto-baseline.mjs'
 import { detectHost, hostCompatibilityMatrix } from './host-compat.mjs'
-import { settingsFor, protectionFor, capabilities } from './project-store.mjs'
+import { settingsFor, protectionFor, capabilities, writeRunningProgress, readRunningProgress, clearRunningProgress, killProcessTree } from './project-store.mjs'
 import { l5Summary } from './l5-assets.mjs'
 import { gateModelConfig } from './gate-model.mjs'
 
+const SELF_PATH = fileURLToPath(import.meta.url)
+
 const rawArgs = process.argv.slice(2)
 let ci = /^(true|1)$/i.test(process.env.CI || '')
-let fromHead = false, bgPrepare = false
+let fromHead = false, bgPrepare = false, fullFlag = false, streamFlag = false, streamWorker = false
 let replayFile, replayMethod
 const positional = []
 for (let i = 0; i < rawArgs.length; i++) {
@@ -39,6 +45,9 @@ for (let i = 0; i < rawArgs.length; i++) {
   if (arg === '--ci') { ci = true; continue }
   if (arg === '--from-head') { fromHead = true; continue }
   if (arg === '--background') { bgPrepare = true; continue }
+  if (arg === '--full') { fullFlag = true; continue }
+  if (arg === '--stream') { streamFlag = true; continue }
+  if (arg === '--stream-worker') { streamWorker = true; continue }
   if (arg === '--replay-method') { replayMethod = rawArgs[++i]; continue }
   if (arg === '--replay-file') {
     if (i + 1 >= rawArgs.length) {
@@ -78,7 +87,86 @@ if (!['run', 'prepare', 'status', 'reset', 'doctor', 'diagnose', 'review-expecta
   if (validRoot && root) {
     let out, code = 0
     try {
-      if (cmd === 'run' || cmd === 'prepare') {
+      if (cmd === 'run' && streamFlag && !streamWorker) {
+        const owner = crypto.randomUUID()
+        const plan = detect(root)
+        const startedAt = new Date().toISOString()
+        const startedMs = Date.now()
+        writeRunningProgress(root, {
+          active: true,
+          startedAt,
+          runner: plan?.runner || null,
+          scope: 'full',
+          trigger: 'background-card',
+          cancellable: true,
+        }, owner)
+        console.log(`[e2e-suite] 后台全量测试已启动 | 项目: ${path.basename(root)} | 运行器: ${plan?.runner || 'unknown'}`)
+        const childArgs = [SELF_PATH, 'run', root, ...(fullFlag ? ['--full'] : []), '--stream-worker']
+        const child = spawn(process.execPath, childArgs, {
+          cwd: root,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true,
+          env: {
+            ...process.env,
+            E2E_RUN_OWNER: owner,
+            E2E_RUN_CANCELLABLE: '1',
+          },
+        })
+        let childOut = ''
+        let childErr = ''
+        child.stdout?.on('data', chunk => { childOut += chunk.toString('utf8') })
+        child.stderr?.on('data', chunk => { childErr += chunk.toString('utf8') })
+        let lastCompleted = 0
+        let lastFailed = 0
+        let lastFile = ''
+        const pollTimer = setInterval(() => {
+          const prog = readRunningProgress(root, owner)
+          if (!prog) return
+          const curFile = prog.currentFile || ''
+          if (prog.completed === 0 && !curFile) return
+          const changed = prog.completed !== lastCompleted || prog.failed !== lastFailed || (curFile && curFile !== lastFile)
+          if (!changed) return
+          lastCompleted = prog.completed
+          lastFailed = prog.failed
+          if (curFile) lastFile = curFile
+          const elapsedSec = Math.round((Date.now() - startedMs) / 1000)
+          const ratio = prog.total ? `${prog.completed}/${prog.total}` : `${prog.completed}`
+          const filePart = curFile ? ` · ${curFile}` : ''
+          console.log(`[e2e-suite] 进度: ${ratio} (通过 ${prog.passed}, 失败 ${prog.failed}) · ${elapsedSec}s${filePart}`)
+        }, 2000)
+        pollTimer.unref?.()
+        let terminating = false
+        const onSignal = () => {
+          if (terminating) return
+          terminating = true
+          clearInterval(pollTimer)
+          console.log('[e2e-suite] 收到终止信号，正在停止测试进程树…')
+          if (child.pid) killProcessTree(child.pid)
+          clearRunningProgress(root, owner)
+          process.exit(130)
+        }
+        process.on('SIGINT', onSignal)
+        process.on('SIGTERM', onSignal)
+        process.on('SIGHUP', onSignal)
+        const exitCode = await new Promise(resolve => {
+          child.on('error', err => {
+            childErr += String(err?.message || err) + '\n'
+            resolve(3)
+          })
+          child.on('close', c => resolve(c ?? 3))
+        })
+        clearInterval(pollTimer)
+        process.off('SIGINT', onSignal)
+        process.off('SIGTERM', onSignal)
+        process.off('SIGHUP', onSignal)
+        clearRunningProgress(root, owner)
+        if (childOut.trim()) console.log(childOut.trim())
+        if (childErr.trim()) console.error(childErr.trim())
+        const totalSec = Math.round((Date.now() - startedMs) / 1000)
+        console.log(`[e2e-suite] 后台测试已结束 | 退出码: ${exitCode} | 耗时: ${totalSec}s`)
+        process.exitCode = exitCode
+        process.exit(exitCode)
+      } else if (cmd === 'run' || cmd === 'prepare') {
         if (cmd === 'prepare' && bgPrepare) {
           out = ensureAutoBaseline(root, { requirement, force: true })
           code = out.status === 'ready' || out.triggered || out.status === 'running' ? 0 : 3
@@ -88,7 +176,17 @@ if (!['run', 'prepare', 'status', 'reset', 'doctor', 'diagnose', 'review-expecta
         } else {
           const methods = ci && replayMethod ? methodTargets(root,inventory(root),[{id:replayMethod}])
             .map(m=>({...m,traceCallers:root})) : undefined
-          const r = runGate(root, { methods, force: true, full: true, ci, prepare: cmd === 'prepare', requirement, replayFile: cmd === 'run' && ci ? replayFile : undefined })
+          const r = runGate(root, {
+            methods,
+            force: true,
+            full: true,
+            ci,
+            prepare: cmd === 'prepare',
+            requirement,
+            trigger: streamWorker ? 'background-card' : undefined,
+            allowBackgroundHandoff: false,
+            replayFile: cmd === 'run' && ci ? replayFile : undefined,
+          })
           out = r
           code = r.decision === 'pass' ? 0 : r.decision === 'block' ? 1 : 3
         }

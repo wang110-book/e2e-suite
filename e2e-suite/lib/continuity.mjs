@@ -4,6 +4,7 @@ import {createHash} from 'node:crypto'
 import {git, hash, localFile} from './task-assets.mjs'
 import {projectDir, publish, runDetail, listRuns, sessionKey} from './project-store.mjs'
 import {baselineAssertions, fingerprint} from './assertion-history.mjs'
+import {runtimeKey} from './smart-schedule.mjs'
 import {methodWasCalled} from './method-evidence.mjs'
 
 const directory=(root,baseline)=>path.join(projectDir(root),'coverage',baseline.id)
@@ -141,7 +142,7 @@ export function matchingRun(root,session,task,id,baseline,config,current) {
     const latest=listRuns(root,{limit:1})
     if (latest.unreadable || latest.items[0]?.id!==id) return false
     const run=runDetail(root,id)
-    if (run.session!==sessionKey(session) || run.taskId!==task.id || run.commit!==current.head ||
+    if (!run.runtime || run.runtime!==runtimeKey(root) || run.session!==sessionKey(session) || run.taskId!==task.id || run.commit!==current.head ||
         run.protection?.id!==baseline.id || run.runner!==task.runner || run.scope!=='full' ||
         run.policy?.revision!==config.revision || !run.policy.strict || run.decision!=='pass' ||
         run.testResult!=='passed' || run.pending || run.failing?.length || !run.passed?.length) return false

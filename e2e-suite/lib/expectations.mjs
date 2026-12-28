@@ -31,7 +31,7 @@ export function bindExamples(task, checks) {
     }
     task.anchors ??= []
     task.anchors.push({test:name,method:id,samples})
-    if (!plan && !task.protectedCases.includes(name) && !task.existing.includes(name)) {
+    if (!plan && !task.existing.includes(name)) {
       task.testPlan ??= []
       task.testPlan.push({test:name,method:id,strategy:'examples',maxInputs:samples.length})
     }
@@ -156,4 +156,36 @@ export function unresolved(root,baseline,passed,deadline) {
     blocked.push(...crossCheck(root,{anchors:[anchor],runner},passed,deadline-Date.now()))
   }
   return blocked
+}
+
+function emptyAssertion(root,file,name) {
+  const py=file.endsWith('.py')
+  const source=fs.readFileSync(localFile(root,file),'utf8')
+  const entries=[...source.matchAll(py ? /^\s*(?:async\s+)?def\s+(test_\w+)\s*\([^)]*\)\s*:/gm :
+    /\b(?:test|it)\s*\(\s*['"]([^'"]+)['"]\s*,/g)]
+  const i=entries.findIndex(m=>(py?file+'::':'')+m[1]===name)
+  if (i<0) return false
+  const body=source.slice(entries[i].index+entries[i][0].length,entries[i+1]?.index)
+    .replace(py ? /#.*$/gm : /\/\/.*$|\/\*[\s\S]*?\*\//gm,'').trim()
+  if (py) return /^(?:pass|assert\s+(?:True|1|(\d+)\s*==\s*\1))\s*$/.test(body)
+  const code=body.replace(/^(?:async\s*)?(?:\(\s*\)\s*=>|function\s*\(\s*\))\s*\{?\s*/,'')
+    .replace(/[\s;})]+$/,'')
+  return !code || /^(?:return\s+)?assert(?:\.ok)?\(\s*(?:true|1)$/.test(code) ||
+    /^assert\.(?:strictEqual|equal|deepStrictEqual)\(\s*(true|false|\d+)\s*,\s*\1$/.test(code)
+}
+
+export function checkEvidence(root,task,assets,passed,trace) {
+  const issues=[]
+  const single=task.methods.length===1 && task.methods[0].sideEffects===false && task.checks.length===1
+  for (const c of task.checks) {
+    if (!passed.has(c.test) || task.added.some(a=>a.test===c.test)) continue
+    const files=assets.tests.filter(t=>t.names.includes(c.test))
+    if (files.length>1) issues.push({test:c.test,reason:'ambiguous-case'})
+    if (files.length!==1) continue // Dynamic cases retain the runner's evidence level.
+    const file=files[0].file
+    const callers=single && trace?.methods?.find(m=>m.id===task.methods[0].id)?.callers
+    if (emptyAssertion(root,file,c.test)) issues.push({test:c.test,reason:'empty-assertion',file})
+    else if (callers?.length && !callers.includes(file)) issues.push({test:c.test,reason:'unrelated-test',file})
+  }
+  return issues
 }

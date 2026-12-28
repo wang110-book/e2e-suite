@@ -1,0 +1,583 @@
+/**
+ * Per-Test-File Runtime Dependency Graph + Content-Addressable Result Cache.
+ *
+ * Grounded in Datadog ITR, pytest-testmon, and Bazel/Nx CAS:
+ *   - Every test file stores the exact runtime dependency set it executed/read,
+ *     each dependency's SHA-256 content hash, the runtime/env fingerprint,
+ *     and the tracked root config hash.
+ *   - On the next run, a test file is fresh iff it previously PASSED with verified
+ *     non-empty runtime deps and cases > 0, and every hash still matches.
+ *   - Previous failures, new files, and dependency/config/runtime changes are
+ *     deterministically marked stale and prioritized:
+ *       previous-failure -> new-test -> unit/ -> fastest durationMs.
+ */
+import fs from 'node:fs'
+import path from 'node:path'
+import crypto from 'node:crypto'
+import { projectDir } from './project-store.mjs'
+
+export const CACHE_VERSION = 1
+const MAX_HASH_BYTES = 16 * 1024 * 1024
+const DEFAULT_UNKNOWN_MS = 1500
+const SKIP_DIRS = new Set([
+  '.git',
+  'node_modules',
+  'dist',
+  'build',
+  'coverage',
+  '__pycache__',
+  '.venv',
+  'venv',
+  '.pytest_cache',
+  '.mypy_cache',
+  '.ruff_cache',
+  '.next',
+  '.nuxt',
+  '.turbo',
+  'tmp',
+  'temp',
+])
+
+export const TRACKED_CONFIG_FILES = [
+  'package.json',
+  'package-lock.json',
+  'pnpm-lock.yaml',
+  'yarn.lock',
+  'bun.lock',
+  'bun.lockb',
+  'tsconfig.json',
+  'jsconfig.json',
+  'pyproject.toml',
+  'setup.py',
+  'setup.cfg',
+  'requirements.txt',
+  'requirements-dev.txt',
+  'poetry.lock',
+  'Pipfile',
+  'Pipfile.lock',
+  'uv.lock',
+  'pytest.ini',
+  'tox.ini',
+  'conftest.py',
+  'tests/conftest.py',
+  'test/conftest.py',
+  '.e2e-suite.json',
+]
+
+const NODE_TEST_RE = /(?:^|\/)(?:test\.[cm]?js|[^/]+\.(?:test|spec)\.[cm]?js)$/
+const PY_TEST_RE = /(?:^|\/)(?:test_[^/]+\.py|[^/]+_test\.py)$/
+const SUPPORT_DIR_RE = /(?:^|\/)(?:fixtures|mocks|__mocks__|factories|testdata|__fixtures__|__snapshots__|harness)\//i
+
+const isWin = process.platform === 'win32'
+
+function realpathSafe(p) {
+  let resolved = path.resolve(p)
+  try {
+    resolved = fs.realpathSync.native(resolved)
+  } catch {
+    try { resolved = fs.realpathSync(resolved) } catch {}
+  }
+  return resolved
+}
+
+function normalizeRepoRel(projectRoot, filePath) {
+  if (!filePath || typeof filePath !== 'string') return null
+  const trimmed = filePath.trim()
+  if (!trimmed || trimmed.includes('\0')) return null
+  const rootReal = realpathSafe(projectRoot).replace(/[\\/]+$/, '')
+  const rootCmp = isWin ? rootReal.toLowerCase() : rootReal
+  const abs = path.isAbsolute(trimmed) ? realpathSafe(trimmed) : realpathSafe(path.join(rootReal, trimmed))
+  const absCmp = isWin ? abs.toLowerCase() : abs
+  const sep = path.sep
+  if (!absCmp.startsWith(rootCmp + sep)) return null
+  const rel = abs.slice(rootReal.length + 1).replace(/\\/g, '/')
+  if (!rel || rel === '.git' || rel.startsWith('.git/') || rel.startsWith('node_modules/') || rel.includes('/node_modules/')) {
+    return null
+  }
+  return rel
+}
+
+function hashFile(projectRoot, rel, memo) {
+  if (memo && memo.has(rel)) return memo.get(rel)
+  let out = null
+  try {
+    const full = path.join(projectRoot, rel)
+    const st = fs.lstatSync(full, { throwIfNoEntry: false })
+    if (!st) {
+      out = null
+    } else if (!st.isFile() || st.isSymbolicLink() || st.size > MAX_HASH_BYTES) {
+      out = '__UNCACHEABLE__'
+    } else {
+      out = crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex')
+    }
+  } catch {
+    out = '__UNCACHEABLE__'
+  }
+  if (memo) memo.set(rel, out)
+  return out
+}
+
+export function cachePath(projectRoot) {
+  return path.join(projectDir(projectRoot), 'gate-state', 'file-cache-v1.json')
+}
+
+export function clearFileCache(projectRoot) {
+  try {
+    fs.rmSync(cachePath(projectRoot), { force: true })
+  } catch {}
+}
+
+export function computeTrackedConfigHash(projectRoot) {
+  const h = crypto.createHash('sha256')
+  const memo = new Map()
+  const rows = []
+  for (const rel of TRACKED_CONFIG_FILES) {
+    rows.push([rel, hashFile(projectRoot, rel, memo)])
+  }
+  h.update(JSON.stringify({ v: CACHE_VERSION, rows }))
+  return h.digest('hex')
+}
+
+export function discoverTestFiles(projectRoot, runner) {
+  const re = runner === 'node-test'
+    ? NODE_TEST_RE
+    : (runner === 'unittest' || runner === 'pytest')
+      ? PY_TEST_RE
+      : null
+  if (!re) return []
+  const root = path.resolve(projectRoot)
+  const out = []
+  const stack = ['']
+  while (stack.length > 0 && out.length < 5000) {
+    const relDir = stack.pop()
+    const absDir = relDir ? path.join(root, relDir) : root
+    let entries
+    try {
+      entries = fs.readdirSync(absDir, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const ent of entries) {
+      const name = ent.name
+      if (ent.isDirectory()) {
+        if (SKIP_DIRS.has(name)) continue
+        stack.push(relDir ? `${relDir}/${name}` : name)
+      } else if (ent.isFile()) {
+        const rel = relDir ? `${relDir}/${name}` : name
+        if (SUPPORT_DIR_RE.test(rel)) continue
+        if (re.test(rel)) out.push(rel)
+      }
+    }
+  }
+  return out.sort()
+}
+
+function emptyCache(runner) {
+  return {
+    version: CACHE_VERSION,
+    runner: runner || '',
+    runtimeFingerprint: null,
+    trackedConfigHash: null,
+    updatedAt: null,
+    files: Object.create(null),
+  }
+}
+
+export function loadFileCache(projectRoot, runner) {
+  const file = cachePath(projectRoot)
+  try {
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8'))
+    if (!raw || raw.version !== CACHE_VERSION || raw.runner !== runner || !raw.files || typeof raw.files !== 'object' || Array.isArray(raw.files)) {
+      return emptyCache(runner)
+    }
+    const files = Object.create(null)
+    for (const [k, v] of Object.entries(raw.files)) {
+      if (v && typeof v === 'object' && !Array.isArray(v)) files[k] = v
+    }
+    return {
+      version: CACHE_VERSION,
+      runner: raw.runner,
+      runtimeFingerprint: typeof raw.runtimeFingerprint === 'string' ? raw.runtimeFingerprint : null,
+      trackedConfigHash: typeof raw.trackedConfigHash === 'string' ? raw.trackedConfigHash : null,
+      updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : null,
+      files,
+    }
+  } catch {
+    return emptyCache(runner)
+  }
+}
+
+function writeCacheAtomic(projectRoot, data) {
+  const file = cachePath(projectRoot)
+  const dir = path.dirname(file)
+  fs.mkdirSync(dir, { recursive: true })
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`
+  fs.writeFileSync(tmp, JSON.stringify(data))
+  fs.renameSync(tmp, file)
+}
+
+export function importFileCache(projectRoot, runner, snapshot, opts = {}) {
+  if (!runner || !snapshot || snapshot.version !== CACHE_VERSION || snapshot.runner !== runner) return false
+  if (!snapshot.files || typeof snapshot.files !== 'object' || Array.isArray(snapshot.files)) return false
+  const existing = loadFileCache(projectRoot, runner)
+  if (Object.keys(existing.files).length > 0) return false
+  const rt = typeof opts?.runtimeFingerprint === 'string' && opts.runtimeFingerprint
+    ? opts.runtimeFingerprint
+    : (typeof snapshot.runtimeFingerprint === 'string' ? snapshot.runtimeFingerprint : null)
+  const files = Object.create(null)
+  let count = 0
+  for (const [k, v] of Object.entries(snapshot.files)) {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) continue
+    files[k] = rt ? { ...v, runtimeFingerprint: rt } : { ...v }
+    count += 1
+  }
+  if (count === 0) return false
+  const data = {
+    version: CACHE_VERSION,
+    runner,
+    runtimeFingerprint: rt,
+    trackedConfigHash: typeof snapshot.trackedConfigHash === 'string' ? snapshot.trackedConfigHash : null,
+    updatedAt: typeof snapshot.updatedAt === 'string' ? snapshot.updatedAt : new Date().toISOString(),
+    files,
+  }
+  try {
+    writeCacheAtomic(projectRoot, data)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function buildCaseStats(projectRoot, caseEvents) {
+  const stats = new Map()
+  if (!Array.isArray(caseEvents)) return stats
+  for (const ev of caseEvents) {
+    if (!ev || typeof ev !== 'object') continue
+    const rel = ev.file ? normalizeRepoRel(projectRoot, ev.file) : null
+    if (!rel) continue
+    let s = stats.get(rel)
+    if (!s) {
+      s = { total: 0, passed: 0, failing: 0, skipped: 0, failingCases: [] }
+      stats.set(rel, s)
+    }
+    s.total += 1
+    if (ev.outcome === 'passed') s.passed += 1
+    else if (ev.outcome === 'skipped') s.skipped += 1
+    else if (ev.outcome === 'failing') {
+      s.failing += 1
+      if (typeof ev.name === 'string' && ev.name && s.failingCases.length < 20) {
+        s.failingCases.push(ev.name)
+      }
+    }
+  }
+  return stats
+}
+
+export function updateFileCache(projectRoot, runner, opts = {}) {
+  if (!runner || !['node-test', 'unittest', 'pytest'].includes(runner)) return null
+  const {
+    runtimeFingerprint = null,
+    trackedConfigHash = computeTrackedConfigHash(projectRoot),
+    fileDeps = null,
+    fileDurations = null,
+    executedFiles = [],
+    caseEvents = [],
+    runProblem = null,
+    allTestFiles = null,
+  } = opts
+
+  const cache = loadFileCache(projectRoot, runner)
+  const now = new Date().toISOString()
+  const memo = new Map()
+  const caseStats = buildCaseStats(projectRoot, caseEvents)
+
+  // Determine the exact set of test files executed in this run.
+  const touched = new Set()
+  if (Array.isArray(executedFiles)) {
+    for (const f of executedFiles) {
+      const rel = normalizeRepoRel(projectRoot, f)
+      if (rel) touched.add(rel)
+    }
+  }
+  if (fileDeps && typeof fileDeps === 'object') {
+    for (const f of Object.keys(fileDeps)) {
+      const rel = normalizeRepoRel(projectRoot, f)
+      if (rel) touched.add(rel)
+    }
+  }
+  for (const rel of caseStats.keys()) touched.add(rel)
+
+  const normDepsByFile = new Map()
+  if (fileDeps && typeof fileDeps === 'object') {
+    for (const [k, list] of Object.entries(fileDeps)) {
+      const rel = normalizeRepoRel(projectRoot, k)
+      if (!rel || !Array.isArray(list)) continue
+      const set = normDepsByFile.get(rel) || new Set()
+      set.add(rel)
+      for (const d of list) {
+        const dRel = normalizeRepoRel(projectRoot, d)
+        if (dRel) set.add(dRel)
+      }
+      normDepsByFile.set(rel, set)
+    }
+  }
+
+  let updated = 0
+  for (const rel of touched) {
+    const prev = cache.files[rel] || null
+    const stats = caseStats.get(rel) || { total: 0, passed: 0, failing: 0, skipped: 0, failingCases: [] }
+    const depsSet = normDepsByFile.get(rel)
+    const rawDur = fileDurations && typeof fileDurations[rel] === 'number' && Number.isFinite(fileDurations[rel]) && fileDurations[rel] >= 0
+      ? Math.round(fileDurations[rel])
+      : null
+    const durationMs = rawDur !== null ? rawDur : (prev?.durationMs ?? null)
+
+    // Safety invariant: never cache a 'passed' entry if the run had a problem
+    // (timeout/overflow/unparsable), or had no cases, or had failures, or lacked runtime deps.
+    if (runProblem) {
+      if (stats.failing > 0) {
+        cache.files[rel] = {
+          outcome: 'failing',
+          cases: stats.total,
+          failing: stats.failing,
+          failingCases: stats.failingCases,
+          durationMs,
+          deps: prev?.deps || (depsSet ? [...depsSet].sort() : [rel]),
+          depHashes: prev?.depHashes || null,
+          runtimeFingerprint,
+          trackedConfigHash,
+          updatedAt: now,
+        }
+        updated += 1
+      }
+      continue
+    }
+
+    if (stats.failing > 0) {
+      const deps = depsSet ? [...depsSet].sort() : (prev?.deps || [rel])
+      const depHashes = Object.create(null)
+      for (const d of deps) {
+        const h = hashFile(projectRoot, d, memo)
+        if (h !== '__UNCACHEABLE__') depHashes[d] = h
+      }
+      cache.files[rel] = {
+        outcome: 'failing',
+        cases: stats.total,
+        failing: stats.failing,
+        failingCases: stats.failingCases,
+        durationMs,
+        deps,
+        depHashes,
+        runtimeFingerprint,
+        trackedConfigHash,
+        updatedAt: now,
+      }
+      updated += 1
+      continue
+    }
+
+    // Only store 'passed' when we have verified non-empty runtime deps and real executed cases.
+    if (stats.total > 0 && stats.passed > 0 && depsSet && depsSet.size > 0) {
+      const deps = [...depsSet].sort()
+      const depHashes = Object.create(null)
+      let uncacheable = false
+      for (const d of deps) {
+        const h = hashFile(projectRoot, d, memo)
+        if (h === '__UNCACHEABLE__') {
+          uncacheable = true
+          break
+        }
+        depHashes[d] = h
+      }
+      if (!uncacheable && runtimeFingerprint && trackedConfigHash) {
+        cache.files[rel] = {
+          outcome: 'passed',
+          cases: stats.total,
+          failing: 0,
+          failingCases: [],
+          durationMs,
+          deps,
+          depHashes,
+          runtimeFingerprint,
+          trackedConfigHash,
+          updatedAt: now,
+        }
+        updated += 1
+      }
+    }
+  }
+
+  // Prune deleted test files.
+  const validSet = Array.isArray(allTestFiles) && allTestFiles.length > 0 ? new Set(allTestFiles) : null
+  for (const key of Object.keys(cache.files)) {
+    if (validSet ? !validSet.has(key) : !fs.existsSync(path.join(projectRoot, key))) {
+      delete cache.files[key]
+    }
+  }
+
+  if (runtimeFingerprint) cache.runtimeFingerprint = runtimeFingerprint
+  if (trackedConfigHash) cache.trackedConfigHash = trackedConfigHash
+  cache.updatedAt = now
+
+  try {
+    writeCacheAtomic(projectRoot, cache)
+  } catch {
+    return null
+  }
+  return { updated, totalCached: Object.keys(cache.files).length, cachePath: cachePath(projectRoot) }
+}
+
+function median(values) {
+  const nums = values.filter(n => typeof n === 'number' && Number.isFinite(n) && n >= 0).sort((a, b) => a - b)
+  if (!nums.length) return DEFAULT_UNKNOWN_MS
+  const mid = Math.floor(nums.length / 2)
+  return nums.length % 2 ? nums[mid] : Math.round((nums[mid - 1] + nums[mid]) / 2)
+}
+
+function priorityRank(reason, rel, dirtySet) {
+  if (reason === 'previous-failure') return 0
+  if (reason === 'missing' && dirtySet.has(rel)) return 1
+  if (reason === 'missing') return 2
+  const lower = rel.toLowerCase()
+  if (lower.includes('/unit/') || lower.startsWith('unit/') || lower.includes('unit.')) return 3
+  return 4
+}
+
+export function planFromFileCache(projectRoot, runner, opts = {}) {
+  const {
+    runtimeFingerprint = null,
+    trackedConfigHash = computeTrackedConfigHash(projectRoot),
+    allTestFiles = discoverTestFiles(projectRoot, runner),
+    budgetMs = 25_000,
+    maxBudgetedCount = 8,
+    dirtyFiles = [],
+  } = opts
+
+  const cache = loadFileCache(projectRoot, runner)
+  const cachedEntries = Object.values(cache.files)
+  const cachedCount = cachedEntries.length
+
+  if (!allTestFiles.length || cachedCount === 0) {
+    return {
+      ready: false,
+      configChanged: false,
+      runtimeChanged: false,
+      allTestFiles,
+      cachedCount,
+      staleFiles: [...allTestFiles],
+      freshFiles: [],
+      staleReasons: Object.create(null),
+      budgetedFiles: [],
+      estimatedMs: allTestFiles.length * DEFAULT_UNKNOWN_MS,
+      budgetedEstimatedMs: 0,
+    }
+  }
+
+  const runtimeChanged = Boolean(runtimeFingerprint && cache.runtimeFingerprint && cache.runtimeFingerprint !== runtimeFingerprint)
+  const configChanged = Boolean(trackedConfigHash && cache.trackedConfigHash && cache.trackedConfigHash !== trackedConfigHash)
+  const memo = new Map()
+  const knownDurations = cachedEntries.map(e => e.durationMs).filter(d => typeof d === 'number' && Number.isFinite(d) && d >= 0)
+  const fallbackMs = Math.max(50, median(knownDurations))
+  const dirtySet = new Set(Array.isArray(dirtyFiles) ? dirtyFiles.map(f => f.replace(/\\/g, '/')) : [])
+
+  const staleFiles = []
+  const freshFiles = []
+  const staleReasons = Object.create(null)
+
+  for (const rel of allTestFiles) {
+    const entry = cache.files[rel]
+    if (!entry) {
+      staleFiles.push(rel)
+      staleReasons[rel] = 'missing'
+      continue
+    }
+    if (entry.outcome === 'failing') {
+      staleFiles.push(rel)
+      staleReasons[rel] = 'previous-failure'
+      continue
+    }
+    if (entry.outcome !== 'passed' || !(entry.cases > 0)) {
+      staleFiles.push(rel)
+      staleReasons[rel] = 'missing'
+      continue
+    }
+    if (!Array.isArray(entry.deps) || entry.deps.length === 0 || !entry.depHashes || typeof entry.depHashes !== 'object') {
+      staleFiles.push(rel)
+      staleReasons[rel] = 'no-deps'
+      continue
+    }
+    if (!runtimeFingerprint || entry.runtimeFingerprint !== runtimeFingerprint) {
+      staleFiles.push(rel)
+      staleReasons[rel] = 'runtime-changed'
+      continue
+    }
+    if (!trackedConfigHash || entry.trackedConfigHash !== trackedConfigHash) {
+      staleFiles.push(rel)
+      staleReasons[rel] = 'config-changed'
+      continue
+    }
+    let depReason = null
+    for (const dep of entry.deps) {
+      if (!Object.hasOwn(entry.depHashes, dep)) {
+        depReason = 'dep-missing'
+        break
+      }
+      const curHash = hashFile(projectRoot, dep, memo)
+      if (curHash === '__UNCACHEABLE__' || curHash !== entry.depHashes[dep]) {
+        depReason = curHash === null ? 'dep-missing' : 'dep-changed'
+        break
+      }
+    }
+    if (depReason) {
+      staleFiles.push(rel)
+      staleReasons[rel] = depReason
+    } else {
+      freshFiles.push(rel)
+    }
+  }
+
+  const estimateFileMs = rel => {
+    const d = cache.files[rel]?.durationMs
+    return typeof d === 'number' && Number.isFinite(d) && d >= 0 ? Math.max(50, d) : fallbackMs
+  }
+
+  staleFiles.sort((a, b) => {
+    const ra = priorityRank(staleReasons[a], a, dirtySet)
+    const rb = priorityRank(staleReasons[b], b, dirtySet)
+    if (ra !== rb) return ra - rb
+    const da = estimateFileMs(a)
+    const db = estimateFileMs(b)
+    if (da !== db) return da - db
+    return a.localeCompare(b)
+  })
+
+  let estimatedMs = 0
+  for (const rel of staleFiles) estimatedMs += estimateFileMs(rel)
+
+  const budgetedFiles = []
+  let budgetedEstimatedMs = 0
+  const effectiveBudget = Number.isFinite(budgetMs) && budgetMs > 0 ? budgetMs : 25_000
+  for (const rel of staleFiles) {
+    if (budgetedFiles.length >= maxBudgetedCount) break
+    const est = estimateFileMs(rel)
+    const isPrevFail = staleReasons[rel] === 'previous-failure'
+    if (budgetedFiles.length === 0 || isPrevFail || budgetedEstimatedMs + est <= effectiveBudget) {
+      budgetedFiles.push(rel)
+      budgetedEstimatedMs += est
+    }
+  }
+
+  return {
+    ready: true,
+    configChanged,
+    runtimeChanged,
+    allTestFiles,
+    cachedCount,
+    staleFiles,
+    freshFiles,
+    staleReasons,
+    budgetedFiles,
+    estimatedMs,
+    budgetedEstimatedMs,
+  }
+}

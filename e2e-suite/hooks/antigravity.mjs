@@ -62,19 +62,39 @@ async function check(root, session) {
     import('../lib/project-store.mjs'),
     import('../lib/auto-baseline.mjs'),
   ])
-  const result = finishManaged(root,root,session) || runGate(root,{workspace:root,session})
+  const hadMarker = fs.existsSync(st.markerPath)
+  const result = finishManaged(root,root,session) || runGate(root,{workspace:root,session,allowBackgroundHandoff:true})
   const {values} = settingsFor(root,session)
   if (values.level > 0 && values.autoBaseline !== false) {
     try { ensureAutoBaseline(root, { session }) } catch {}
+  }
+  for (const w of result.nsWarnings || []) {
+    warn(`[namespace] ${w.msg} ${w.fix}`)
+  }
+  if (result.reason === 'run-in-progress') {
+    return
+  }
+  if (result.reason === 'deferred-full-run') {
+    warn(result.messages?.[0] || '本次改动影响面较广，日常编辑已暂缓自动全量；提交前或手动运行将执行完整测试。')
+    return
+  }
+  if (result.reason === 'background-handoff') {
+    log(st,'Antigravity 移交原生后台任务卡执行全量测试')
+    return result
   }
   if (result.decision === 'unevaluated' && shouldBlockFakeGreen(result.reason, values)) {
     log(st,'Antigravity 收工检查拦截假绿 '+result.reason)
     return result
   }
   if (result.decision === 'unevaluated' && !result.duplicate) {
-    warn('本次收工检查未完成（'+result.reason+'），请在测试门禁面板核对。')
+    warn(result.pending && result.nextAction?.ids ? result.messages.at(-1) :
+      '本次收工检查未完成（'+result.reason+'），请在测试门禁面板核对。')
   }
   if (result.decision === 'block') {
+    if (result.duplicate && isCleanHumanDecision(result) && !hadMarker) {
+      warn('上次检查仍存在待确认项（'+result.reason+'），本轮无新改动，已跳过重复阻塞。')
+      return
+    }
     log(st,'Antigravity 收工检查拦截 '+result.reason)
     return result
   }
@@ -116,6 +136,16 @@ async function handle(input) {
   }
   // The reason is injected into the model as a system message. Do not
   // interpolate untrusted test output, file names, or user-provided text.
+  const handoff = failures.find(f => f.reason === 'background-handoff' && f.handoff?.cliPath && f.handoff?.projectRoot)
+  if (handoff && failures.length === 1) {
+    const cli = handoff.handoff.cliPath
+    const targetRoot = handoff.handoff.projectRoot
+    const est = handoff.handoff.estimatedSec ? `（预计约 ${handoff.handoff.estimatedSec} 秒）` : ''
+    return {
+      decision: 'continue',
+      reason: `e2e-suite 检测到本次需要运行完整测试${est}，为避免阻塞对话结束，请立刻调用 run_command（设置 WaitMsBeforeAsync: 500，IsDaemon: false）执行以下命令将其挂载到会话原生后台任务卡（用户可查看进度并点击终止）：\nnode "${cli}" run "${targetRoot}" --full --stream\n启动后用一句话告知用户后台测试已启动即可立即结束本轮，不要轮询等待。`,
+    }
+  }
   const ids = failures.map(f=>f.runId).filter(id=>/^\d{13}-[a-f0-9-]{36}$/.test(id)).slice(0,5)
   const humanFailures = failures.filter(isCleanHumanDecision)
   const codeFailures = failures.filter(f => !isCleanHumanDecision(f))

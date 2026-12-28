@@ -20,6 +20,7 @@ export const FULL_PASSED_DELIVERY_ESCALATIONS = new Set([
 ])
 
 const DEFAULT_SLOW_SUITE_MS = 45_000
+const DEFAULT_STOP_BG_MS = 25_000
 const MAX_CONTENT_HASH_BYTES = 16 * 1024 * 1024
 const NODE_TEST_FILE_RE = /(?:^|\/)(?:test\.[cm]?[jt]sx?|[^/]+\.(?:test|spec)\.[cm]?[jt]sx?)$/
 const NODE_SUBSET_TEST_RE = /(?:^|\/)(?:test\.[cm]?js|[^/]+\.(?:test|spec)\.[cm]?js)$/
@@ -29,6 +30,17 @@ const ALLOWED_WRAPPER_IMPORTS = new Set(['node:fs', 'node:path', 'node:child_pro
 const GENERIC_STEMS = new Set(['index', 'main', 'app', 'util', 'utils', 'helper', 'helpers', 'common', 'shared', 'config', 'types', 'constants', 'lib'])
 const BARE_NODE_TEST_RE = /^node\s+--test(?:\s+[^\s-][^\s]*)*$/
 const NODE_WRAPPER_RE = /^node\s+([^\s]+\.(?:mjs|js|cjs))$/
+
+export function backgroundHandoffThresholdMs() {
+  const raw = process.env.E2E_SUITE_STOP_BG_MS
+  if (raw !== undefined && raw !== '') {
+    const trimmed = String(raw).trim().toLowerCase()
+    if (trimmed === '0' || trimmed === 'off' || trimmed === 'false') return Infinity
+    const n = Number(trimmed)
+    if (Number.isFinite(n) && n > 0) return Math.floor(n)
+  }
+  return DEFAULT_STOP_BG_MS
+}
 
 export function slowSuiteThresholdMs() {
   const raw = process.env.E2E_SUITE_SLOW_SUITE_MS
@@ -85,11 +97,33 @@ export function workspaceFileHashes(projectRoot, dirtyFiles) {
   }
 }
 
-export function workspaceEnvKey(plan, policy, protection, commit) {
+const EPHEMERAL_ENV_RE = /^(?:E2E_RUN_|E2E_SUITE_(?:HOST|SESSION_ID|STOP_BG_MS|AUTO_BASELINE)|TEST_GATE_|PSModulePath|POWERSHELL_|PSExecutionPolicyPreference|PROMPT|SHLVL|OLDPWD|PWD|_|WT_|TERM|COLORTERM|VSCODE_|ANTIGRAVITY_|AGY_|CURSOR_|ZCODE_|CLAUDE_CODE_|CONEMU|MSYS|MINGW|__CF|npm_)/i
+
+// Keep only a digest. Ignored dotenv files can still affect the test process.
+export function runtimeKey(root) {
+  try {
+    const h=crypto.createHash('sha256')
+    const envEntries = Object.keys(process.env)
+      .filter(k => !EPHEMERAL_ENV_RE.test(k))
+      .sort()
+      .map(k => [k, process.env[k]])
+    h.update(JSON.stringify([process.execPath,process.version,envEntries]))
+    for (const file of ['.env','.env.local','.env.test','.env.test.local']) {
+      const p=path.join(root,file)
+      const stat=fs.lstatSync(p,{throwIfNoEntry:false})
+      if (!stat) continue
+      if (!stat.isFile() || stat.size>262144) return null
+      h.update(JSON.stringify([file,stat.size])).update(fs.readFileSync(p))
+    }
+    return h.digest('hex')
+  } catch { return null }
+}
+
+export function workspaceEnvKey(plan, policy, protection, commit, runtime) {
   if (!plan) return null
   try {
     return crypto.createHash('sha256').update(JSON.stringify([
-      commit || '',
+      runtime, commit || '',
       plan.runner || '',
       plan.test?.cmd || '',
       plan.test?.args || [],
@@ -124,26 +158,15 @@ export function matchesFullVerifiedSnapshot(projectRoot, dirtyFiles, currentHash
   return true
 }
 
-export function workspaceContentKey(projectRoot, dirtyFiles, plan, policy, protection, commit, precomputedHashes = null) {
+export function workspaceContentKey(projectRoot, dirtyFiles, plan, policy, protection, commit, precomputedHashes = null, envKey = workspaceEnvKey(plan,policy,protection,commit,runtimeKey(projectRoot))) {
   if (!plan || !Array.isArray(dirtyFiles)) return null
   try {
     const sorted = [...new Set(dirtyFiles)].sort()
     const fileHashes = precomputedHashes || workspaceFileHashes(projectRoot, sorted)
     if (!fileHashes) return null
     const digest = crypto.createHash('sha256')
-    digest.update(JSON.stringify([
-      commit || '',
-      plan.runner || '',
-      plan.test?.cmd || '',
-      plan.test?.args || [],
-      plan.build || [],
-      protection?.id || null,
-      Boolean(policy?.strict),
-      policy?.values?.profile || '',
-      policy?.values?.testScope || '',
-      policy?.values?.deliveryMode || '',
-      sorted,
-    ]))
+    if (!envKey) return null
+    digest.update(JSON.stringify([envKey,sorted]))
     for (const rel of sorted) {
       const h = fileHashes[rel]
       if (!h) return null
@@ -219,7 +242,7 @@ export function isSafeNodeSubsetEntry(projectRoot) {
 function isRecognizedTestFile(rel, runner) {
   if (typeof rel !== 'string' || !rel || EXEMPT_TEST_DIR_RE.test(rel)) return false
   if (runner === 'node-test') return NODE_TEST_FILE_RE.test(rel)
-  if (runner === 'pytest') return PYTEST_TEST_FILE_RE.test(rel)
+  if (runner === 'pytest' || runner === 'unittest') return PYTEST_TEST_FILE_RE.test(rel)
   return false
 }
 
@@ -424,6 +447,72 @@ export function collectSmartNodeTargets(projectRoot, dirtyFiles, opts = {}) {
       args: ['--test', ...list.map(f => './' + f)],
       targets: list,
       note: `${list.length} 个直接关联测试`,
+    }
+  }
+
+  if (mode === 'unit-smoke') {
+    const isUnit = tf => /(^|\/)unit\//i.test(tf)
+    const testByStem = new Map()
+    for (const tf of testFiles) {
+      const stem = fileStem(tf).replace(/^test[_-]/, '')
+      if (!stem || GENERIC_STEMS.has(stem) || stem.length < 3) continue
+      if (!testByStem.has(stem)) testByStem.set(stem, [])
+      testByStem.get(stem).push(tf)
+    }
+    for (const list of testByStem.values()) {
+      list.sort((a, b) => Number(isUnit(b)) - Number(isUnit(a)) || a.localeCompare(b))
+    }
+    let testContents = null
+    const loadTestContents = () => {
+      if (testContents) return testContents
+      testContents = new Map()
+      for (const tf of testFiles) {
+        try {
+          const full = path.join(projectRoot, tf)
+          const st = fs.lstatSync(full)
+          if (st.isFile() && !st.isSymbolicLink() && st.size <= 512 * 1024) {
+            testContents.set(tf, fs.readFileSync(full, 'utf8'))
+          }
+        } catch {}
+      }
+      return testContents
+    }
+    const targets = new Set()
+    for (const f of dirtyFiles) {
+      if (testFiles.has(f)) {
+        targets.add(f)
+        continue
+      }
+      const stem = fileStem(f)
+      if (/\.[cm]?[jt]sx?$/i.test(f)) {
+        if (stem && !GENERIC_STEMS.has(stem) && stem.length >= 3) {
+          const matches = testByStem.get(stem) || []
+          const unitMatches = matches.filter(isUnit)
+          const picked = unitMatches.length ? unitMatches : matches.slice(0, 2)
+          for (const tf of picked) targets.add(tf)
+        }
+      } else {
+        const base = path.posix.basename(f)
+        if (base.length >= 5 && !GENERIC_STEMS.has(stem)) {
+          const matched = []
+          for (const [tf, text] of loadTestContents()) {
+            if (text.includes(base)) matched.push(tf)
+          }
+          matched.sort((a, b) => Number(isUnit(b)) - Number(isUnit(a)) || a.localeCompare(b))
+          const unitMatches = matched.filter(isUnit)
+          const picked = unitMatches.length ? unitMatches.slice(0, 2) : matched.slice(0, 2)
+          for (const tf of picked) targets.add(tf)
+        }
+      }
+    }
+    const list = [...targets].sort()
+    const maxTargets = opts.maxTargets ?? Math.min(6, Math.max(1, Math.floor(testFiles.size * 0.35)))
+    if (!list.length || list.length > maxTargets || list.length >= testFiles.size) return null
+    return {
+      cmd: process.execPath,
+      args: ['--test', ...list.map(f => './' + f)],
+      targets: list,
+      note: `${list.length} 个核心单测快验`,
     }
   }
 

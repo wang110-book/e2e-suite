@@ -75,7 +75,7 @@ try {
     // 门禁自身崩溃绝不能变成会话阻塞（"门禁坏了不卡人"）：未捕获异常按 unevaluated 处理。
     let r
     try {
-      r = finishManaged(projectRoot,workspace,session,input.event_id) || runGate(projectRoot, { workspace, session })
+      r = finishManaged(projectRoot,workspace,session,input.event_id) || runGate(projectRoot, { workspace, session, allowBackgroundHandoff: true })
     } catch (e) {
       try { log(st, `门禁异常 — ${e?.stack || e}`) } catch {}
       process.stderr.write(`[test-gate] ⚠ 本次门禁无法评估（内部异常：${e?.message || e}）——未通过把关，请手动确认测试状态\n`)
@@ -90,6 +90,21 @@ try {
           process.stderr.write('[test-gate] 正在后台基于干净 HEAD 自动建立保护基线（不影响当前未提交改动）…\n')
         }
       } catch {}
+    }
+    if (r.reason === 'run-in-progress') {
+      process.stderr.write('[test-gate] 当前改动的测试已在后台运行中，本次跳过重复启动。\n')
+      process.exit(0)
+    }
+    if (r.reason === 'deferred-full-run') {
+      process.stderr.write(`[test-gate] ${r.messages?.[0] || '本次改动影响面较广，日常编辑已暂缓自动全量；提交前或手动运行将执行完整测试。'}\n`)
+      process.exit(0)
+    }
+    if (r.reason === 'background-handoff' && r.handoff?.cliPath && r.handoff?.projectRoot) {
+      const cli = r.handoff.cliPath
+      const targetRoot = r.handoff.projectRoot
+      const est = r.handoff.estimatedSec ? `（预计约 ${r.handoff.estimatedSec} 秒）` : ''
+      process.stderr.write(`[test-gate] 本次需要运行完整测试${est}，为避免阻塞会话结束，请用原生后台命令工具（如 Bash run_in_background: true）执行：\nnode "${cli}" run "${targetRoot}" --full --stream\n启动后用一句话告知用户并结束本轮，不要轮询等待。\n`)
+      process.exit(2)
     }
     const fakeGreenBlock = r.decision === 'unevaluated' && shouldBlockFakeGreen(r.reason, policyValues)
     if (r.repeatOf) {
@@ -117,7 +132,7 @@ try {
     }
     // unevaluated：无法评估（超时/工具缺失/输出不可解析）——默认不卡会话，但必须显式告警，
     // 绝不能让它看起来像一次绿色的把关
-    if (r.decision === 'unevaluated' && !r.duplicate) {
+    if (r.decision === 'unevaluated' && !r.duplicate && !r.nextAction?.ids) {
       log(st, `无法评估 reason=${r.reason}`)
       process.stderr.write(`[test-gate] ⚠ 本次门禁无法评估（${r.reason}）——未通过把关，请手动确认测试状态\n`)
     }

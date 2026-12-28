@@ -6,6 +6,8 @@ import { getGitStatusSync, invalidateGitStatusCache } from './git-status-cache.m
 
 // 仅在自动交付时使用。只读当前 Git 模块，不运行项目脚本或写入测试文件。
 const inTests = f => isTest(f) || /(^|\/)(tests?|spec|__tests__|fixtures|mocks|harness|testdata)\//i.test(f)
+const isExemptTestSupport = f => /(^|\/)(tests?|spec|__tests__)\/(harness|fixtures|mocks|__mocks__|factories|testdata|__fixtures__)\//i.test(f)
+const isProtectedTestFile = f => !isExemptTestSupport(f) && (isTest(f) || /(^|\/)(tests?|spec|__tests__)\//i.test(f))
 const sensitive = /(^|[\/._-])(auth|permissions?|security|billing|payments?|migrations?|schema|shared|common|config|database|db|index)([\/._-]|$)/i
 const split = s => s.split('\0').filter(Boolean)
 
@@ -41,8 +43,8 @@ function snapshot(root, baseline, head, risk, gitSnap = null) {
   const tracked = pathsAt(root,head)
   const original = split(git(root,'diff','--name-only','--relative','--no-renames','-z',baseline.commit,'--','.'))
   const originalFiles = pathsAt(root,baseline.commit)
-  const frozen = changed.find(f=>inTests(f) && tracked.has(f)) ||
-    original.find(f=>inTests(f) && originalFiles.has(f))
+  const frozen = changed.find(f => isProtectedTestFile(f) && tracked.has(f)) ||
+    original.find(f => isProtectedTestFile(f) && originalFiles.has(f))
   if (frozen) return { issue:'frozen-test', file:frozen }
   if (risk || entries.some(s=>!/^(\?\?| M|M |MM|A |AM)/.test(s)) ||
       changed.some(f=>!/\.[cm]?js$/.test(f) || sensitive.test(f))) return { issue:risk || 'sensitive-change' }

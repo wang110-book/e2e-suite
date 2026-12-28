@@ -31,6 +31,7 @@ description: 测试门禁和任务验收。当用户要求开发功能并保护�
 - MCP 默认只返回摘要。truncated 表示还有未展示内容，完整记录加 view: "full"。资产用 page.next 翻页。条件读取可传上次 etag 到 ifNoneMatch，unchanged 只表示读取结果未变。task_verify 成功可直接报告三项结论和 runId，不要例行再读 task_get。原样重发才复用 requestId。仅核对已完成任务的历史证据时可传 reuseRunId 和明确的任务版本，证据失效会重跑。duplicate 是旧收据，不能代替新验收。
 - 若 focus 中有 generated 且从未通过，检查有无重复编码。需要核对时按 id 读 full 的 added 和 history。
 - 明确唯一方法无副作用时可用 checks[].pure=true 省略 methods。重启后用 task_get 的 repair 视图核对当前任务。若有 resume，按提示只调用 task_verify，不重复提交矩阵。
+- 业务预期来自用户或项目。唯一授权纯函数有明确示例时，开工传 checks[].examples，例如 [[[3],75]]。仅有文字时不猜预期。assessment.basis=tests 只说明指定测试结果，不能据此声称业务需求全部满足。check-evidence 先核对用例和调用，reproduce 是失败输入线索。已有改动可传 task_start 的 readOnly:true 仅验证，不写测试或修复。普通测试直接 project_run。
 - 先看 testPlan。range、property 可随首次 task_verify 自动补测。supply-matrix 可在首次 task_verify 直接带 matrix，已有同名测试优先复用。关闭 autoBackfill 时遵守设置。复杂用例可独立编写。
 - 仅在 expectationReview 和开工前独立业务规则一致时，用最新版本、file、fromPlan=true、reason 调用 task_correct_test。不得改规则迎合实现。动态补测名称无法确认时按提示复验，勿重复原补丁。
 - 同一纯函数有多组明确预期时，task_backfill 用 matrix.examples（每项 [参数数组,预期]）或 matrix.ranges（固定其余参数，按整数起点分段）。传 matrix.auto=true 按业务、规模和前台预算选择深度。单参数连续整数可直接用明确验收条件如「0至9件收5元，10至20件收0元」。未明确的范围不外推。高风险明确小范围可显式指定 exhaustive 替代 auto。禁止照抄实现输出作为预期。仅高风险或怀疑断言不足且严格通过后按需 task_probe，存活或未知不能判定业务失败。核对 review 的阈值或输出差异，排除等价变体后补独立测试。failureKind=check-expectation 先核对需求和断言，execution 或 missing-evidence 先恢复执行证据。
@@ -39,7 +40,7 @@ description: 测试门禁和任务验收。当用户要求开发功能并保护�
 
 - 零用例时 task_start 返回受限任务。先只新增独立的旧行为特征测试，勿改实现。调用 task_characterize 并确认 bootstrap.status 为 characterized 后再开发。特征测试和任务验收条件使用不同名称。未建立保护时即使测试全绿也须报告保护缺口。
 - 有副作用的方法，cleanup 填已有测试的准确名称或 checks 中声明的专门清理用例 ID。清理方式填 cleanupNote。清理用例必须真实执行并通过。
-- 分别查看 assessment.requirements、protection、health。completed-with-history 表示本次检查通过但完整入口仍有历史失败。列出历史失败，不改无关模块。仅 verified 可报告整体通过。
+- 分别查看 assessment.requirements、protection、health。completed-with-history 表示本次检查通过但完整入口仍有历史失败。列出历史失败，不改无关模块。verified 只报告实际检查范围内通过。
 - historical-dependency 表示本次需求可能调用历史失败涉及的方法。按 dependencies 查看仍失败的用例，核对失败输入在新调用方的预期，补充独立边界测试后完整复验。未获授权不要自动修改旧模块。assertion-review 与历史失败同时出现时，先恢复或复核原有断言。
 
 1. 新任务没有 binding 或绑定失效时用 `project_overview` 取得 binding。接手已有任务沿用原 id。阅读实现与调用方，按用户意图写出可验证行为和目标值，不得用当前实现的返回值替代需求。
@@ -113,4 +114,12 @@ description: 测试门禁和任务验收。当用户要求开发功能并保护�
 
 ## 栈检测范围（自动，零配置）
 
-npm/pnpm/yarn/bun（package.json test 脚本，按脚本内容识别 jest/vitest/mocha/node --test）、pytest（+TIA）、cargo、go（+TIA）、dotnet(.sln)、CMake+VS（unit_tests 目标，cmake 路径自动从 CMakeCache 解析）、make（test 目标）。检测不到测试栈 → 放行（本回合无栈可跑）；测试器缺失/超时/输出溢出 → `unevaluated` 并告警（门禁坏了绝不卡会话，但也绝不谎报绿）。
+npm/pnpm/yarn/bun（package.json test 脚本，按脚本内容识别 jest/vitest/mocha/node --test）、pytest（+TIA）、Python 标准库 unittest（自动发现 `tests/` / `test/` 下 `test_*.py` / `*_test.py`、结构化 JSONL 证据与 TIA）、cargo、go（+TIA）、dotnet(.sln)、CMake+VS（unit_tests 目标，cmake 路径自动从 CMakeCache 解析）、make（test 目标）。检测到疑似测试文件但无可执行入口时返回 `unrecognized-test-stack`（而非静默 `no-test-stack`）；测试器缺失/超时/输出溢出 → `unevaluated` 并告警（门禁坏了绝不卡会话，但也绝不谎报绿）。
+
+## 重型全量测试的智能四层调度与原生后台卡移交
+
+自动收工检查按影响面与开发阶段分层调度（避免每次小改动都强跑 8 分钟全量）：
+1. **按文件运行时依赖缓存优先**：基于 `file-cache-v1.json`（Node V8 覆盖率+子进程+`fs.readFile*`，Python `unittest` `sys.setprofile`+`open`+导入图）精确只跑受影响测试（`file-cache-affected`），或超预算时按 `previous-failure` → 新增测试 → `unit/` → 最快 `durationMs` 切片快验（`file-cache-budgeted`）；仅冷缓存时回退核心单测快验（`smart-hub-smoke`）。
+2. **日常编辑暂缓重型全量**：未提交的日常迭代若无法缩减为快测且全量预计耗时超过阈值（默认 25 秒，`E2E_SUITE_STOP_BG_MS` 可调，`0` 关闭），返回 `deferred-full-run` 并直接放行收工（仅轻量提示）。
+3. **里程碑触发后台任务卡**：提交代码后（`committedEdit`）、严格模式（`profile: 'strict'`）、显式全量（`testScope: 'full'`）或设置 `E2E_SUITE_AUTO_BG_FULL=1` 时，返回 `background-handoff`，请用原生后台命令将 `node "<cliPath>" run "<root>" --full --stream` 挂载到会话原生后台任务卡（Antigravity 用 `run_command(WaitMsBeforeAsync: 500, IsDaemon: false)`，Claude/ZCode 用 `Bash(run_in_background: true)`）。
+4. **运行中去重**：启动后用一句话告知用户后台测试已启动即可结束本轮，**不要轮询等待**；后续同一改动的 Stop 命中 `run-in-progress` 会毫秒级放行。

@@ -16,10 +16,55 @@ function canonicalPath(p) {
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved
 }
 
+function toRepoRel(filePath, rootCmp) {
+  if (!filePath || !rootCmp) return null
+  const canon = canonicalPath(filePath)
+  const sep = path.sep
+  const base = rootCmp.replace(/[\\/]+$/, '')
+  if (!canon.startsWith(base + sep)) return null
+  let realFull = path.resolve(filePath)
+  try { realFull = fs.realpathSync.native(realFull) } catch {
+    try { realFull = fs.realpathSync(realFull) } catch {}
+  }
+  const rel = realFull.slice(base.length + 1).replace(/\\/g, '/')
+  if (!rel || rel === '.git' || rel.startsWith('.git/') || rel.startsWith('node_modules/') || rel.includes('/node_modules/')) return null
+  return rel
+}
+
+function collectV8CovDeps(jsonPath, rootCmp, targetSet) {
+  try {
+    const data = JSON.parse(fs.readFileSync(jsonPath, 'utf8'))
+    const scripts = Array.isArray(data?.result) ? data.result : []
+    for (const s of scripts) {
+      if (!s || typeof s.url !== 'string' || !s.url.startsWith('file://')) continue
+      if (!Array.isArray(s.functions) || !s.functions.some(fn => Array.isArray(fn?.ranges) && fn.ranges.some(r => r && r.count > 0))) continue
+      let fsPath
+      try { fsPath = fileURLToPath(s.url) } catch { continue }
+      const rel = toRepoRel(fsPath, rootCmp)
+      if (rel) targetSet.add(rel)
+    }
+  } catch {}
+}
+
+function collectDirCovDeps(dirPath, rootCmp, targetSet) {
+  let entries
+  try { entries = fs.readdirSync(dirPath, { withFileTypes: true }) } catch { return }
+  for (const ent of entries) {
+    const full = path.join(dirPath, ent.name)
+    if (ent.isDirectory()) collectDirCovDeps(full, rootCmp, targetSet)
+    else if (ent.isFile() && ent.name.endsWith('.json')) collectV8CovDeps(full, rootCmp, targetSet)
+  }
+}
+
 export function observeNode(execute, replay = false, hooks = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-node-'))
   const trace = path.join(dir, 'files.jsonl')
   const casesFile = trace + '.cases'
+  const projectRoot = hooks?.projectRoot ? path.resolve(hooks.projectRoot) : ''
+  const covDir = projectRoot ? path.join(dir, 'v8-cov') : ''
+  const depsDir = projectRoot ? path.join(dir, 'deps') : ''
+  if (covDir) fs.mkdirSync(covDir, { recursive: true })
+  if (depsDir) fs.mkdirSync(depsDir, { recursive: true })
   const options = process.env.NODE_OPTIONS || ''
   const start = Date.now()
   if (typeof hooks?.onTrace === 'function') {
@@ -31,13 +76,20 @@ export function observeNode(execute, replay = false, hooks = {}) {
     const reporter = ` --test-reporter=${stdoutReporter} --test-reporter-destination=stdout` +
       ' --test-reporter=' +
       new URL('./case-reporter.mjs', import.meta.url).href + ' --test-reporter-destination=' + JSON.stringify(casesFile.replaceAll('\\','/'))
-    const result = execute({
+    const env = {
       NODE_OPTIONS: (options + ' --require ' + JSON.stringify(probe) + reporter).trim(),
       // Keep the inherited NODE_OPTIONS (which already includes git-write-guard via guardEnvironment) for
       // grandchild processes, while node-evidence strips only its own probe/trace before spawning further work.
       E2E_GATE_NODE_OPTIONS: options,
       E2E_GATE_TRACE: trace,
-    })
+    }
+    if (projectRoot) {
+      env.NODE_V8_COVERAGE = covDir
+      env.E2E_GATE_COV_DIR = covDir
+      env.E2E_GATE_DEPS_DIR = depsDir
+      env.E2E_GATE_PROJECT_ROOT = projectRoot
+    }
+    const result = execute(env)
     const end = Date.now()
     const records = []
     if (fs.existsSync(trace)) {
@@ -62,7 +114,94 @@ export function observeNode(execute, replay = false, hooks = {}) {
     try {
       result.caseEvents = fs.readFileSync(trace+'.cases','utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
     } catch { result.caseEvents = [] }
-    return { ...result, files, timing }
+
+    let fileDeps = null
+    let fileDurations = null
+    if (projectRoot) {
+      try {
+        const rootCmp = canonicalPath(projectRoot)
+        const pidToRel = new Map()
+        const depSets = new Map()
+        const durMap = Object.create(null)
+        for (const rec of records) {
+          const rel = toRepoRel(rec.file, rootCmp)
+          if (!rel) continue
+          if (typeof rec.pid === 'number') {
+            if (!pidToRel.has(rec.pid)) pidToRel.set(rec.pid, [])
+            pidToRel.get(rec.pid).push(rel)
+          }
+          if (!depSets.has(rel)) depSets.set(rel, new Set())
+          depSets.get(rel).add(rel)
+        }
+        // Per-worker readFiles + durationMs from node-evidence.cjs exit hook
+        if (fs.existsSync(depsDir)) {
+          for (const ent of fs.readdirSync(depsDir)) {
+            if (!ent.endsWith('.json')) continue
+            try {
+              const info = JSON.parse(fs.readFileSync(path.join(depsDir, ent), 'utf8'))
+              const rel = info?.file ? toRepoRel(info.file, rootCmp) : null
+              if (!rel) continue
+              if (!depSets.has(rel)) depSets.set(rel, new Set([rel]))
+              const set = depSets.get(rel)
+              if (Array.isArray(info.readFiles)) {
+                for (const rf of info.readFiles) {
+                  if (typeof rf === 'string' && rf && !rf.startsWith('.git/') && !rf.startsWith('node_modules/') && !rf.includes('/node_modules/')) {
+                    set.add(rf.replace(/\\/g, '/'))
+                  }
+                }
+              }
+              if (typeof info.durationMs === 'number' && Number.isFinite(info.durationMs) && info.durationMs >= 0) {
+                durMap[rel] = Math.max(durMap[rel] || 0, Math.round(info.durationMs))
+              }
+            } catch {}
+          }
+        }
+        // Per-worker V8 coverage JSONs (top-level coverage-<pid>-*.json + children/<pid>/**)
+        if (fs.existsSync(covDir)) {
+          for (const ent of fs.readdirSync(covDir)) {
+            if (!ent.endsWith('.json')) continue
+            const m = ent.match(/^coverage-(\d+)-/)
+            if (!m) continue
+            const pid = Number(m[1])
+            const rels = pidToRel.get(pid)
+            if (!rels || !rels.length) continue
+            const tmpSet = new Set()
+            collectV8CovDeps(path.join(covDir, ent), rootCmp, tmpSet)
+            for (const rel of rels) {
+              const set = depSets.get(rel)
+              for (const d of tmpSet) set.add(d)
+            }
+          }
+          const childrenRoot = path.join(covDir, 'children')
+          if (fs.existsSync(childrenRoot)) {
+            for (const ent of fs.readdirSync(childrenRoot)) {
+              const pid = Number(ent)
+              const rels = pidToRel.get(pid)
+              if (!rels || !rels.length) continue
+              const tmpSet = new Set()
+              collectDirCovDeps(path.join(childrenRoot, ent), rootCmp, tmpSet)
+              for (const rel of rels) {
+                const set = depSets.get(rel)
+                for (const d of tmpSet) set.add(d)
+              }
+            }
+          }
+        }
+        if (depSets.size > 0) {
+          fileDeps = Object.create(null)
+          for (const [rel, set] of depSets) fileDeps[rel] = [...set].sort()
+        }
+        if (Object.keys(durMap).length > 0) fileDurations = durMap
+      } catch {}
+    }
+
+    return {
+      ...result,
+      files,
+      timing,
+      ...(fileDeps ? { fileDeps } : {}),
+      ...(fileDurations ? { fileDurations } : {}),
+    }
   } finally {
     safeRmSync(dir)
   }
@@ -72,6 +211,71 @@ const clean = s => s.replace(/\x1B\[[0-9;]*[A-Za-z]/g, '')
 const sum = (s, re) => {
   const counts = [...s.matchAll(re)]
   return counts.length ? counts.reduce((n, m) => n + Number(m[1]), 0) : null
+}
+
+export function observeUnittest(execute, hooks = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-unittest-'))
+  const casesFile = path.join(dir, 'cases.jsonl')
+  const projectRoot = hooks?.projectRoot ? path.resolve(hooks.projectRoot) : ''
+  const depsFile = projectRoot ? path.join(dir, 'deps.jsonl') : ''
+  const start = Date.now()
+  if (typeof hooks?.onTrace === 'function') {
+    try { hooks.onTrace(casesFile) } catch {}
+  }
+  try {
+    const env = { E2E_UNITTEST_CASES_FILE: casesFile }
+    if (depsFile) env.E2E_UNITTEST_DEPS_FILE = depsFile
+    const result = execute(env)
+    const end = Date.now()
+    let caseEvents = []
+    try {
+      caseEvents = fs.readFileSync(casesFile, 'utf8').trim().split('\n').filter(Boolean).map(line => {
+        try { return JSON.parse(line) } catch { return null }
+      }).filter(Boolean)
+    } catch { caseEvents = [] }
+    const files = [...new Set(caseEvents.map(e => e.file).filter(Boolean))]
+    let fileDeps = null
+    let fileDurations = null
+    if (depsFile && fs.existsSync(depsFile)) {
+      try {
+        const depSets = new Map()
+        const durMap = Object.create(null)
+        for (const line of fs.readFileSync(depsFile, 'utf8').split('\n')) {
+          if (!line.trim()) continue
+          try {
+            const info = JSON.parse(line)
+            if (!info || typeof info.file !== 'string' || !info.file) continue
+            const rel = normPath(info.file)
+            if (!depSets.has(rel)) depSets.set(rel, new Set([rel]))
+            const set = depSets.get(rel)
+            if (Array.isArray(info.deps)) {
+              for (const d of info.deps) {
+                if (typeof d === 'string' && d) set.add(normPath(d))
+              }
+            }
+            if (typeof info.durationMs === 'number' && Number.isFinite(info.durationMs) && info.durationMs >= 0) {
+              durMap[rel] = (durMap[rel] || 0) + Math.round(info.durationMs)
+            }
+          } catch {}
+        }
+        if (depSets.size > 0) {
+          fileDeps = Object.create(null)
+          for (const [rel, set] of depSets) fileDeps[rel] = [...set].sort()
+        }
+        if (Object.keys(durMap).length > 0) fileDurations = durMap
+      } catch {}
+    }
+    return {
+      ...result,
+      caseEvents,
+      files,
+      timing: { elapsedMs: Math.max(0, end - start) },
+      ...(fileDeps ? { fileDeps } : {}),
+      ...(fileDurations ? { fileDurations } : {}),
+    }
+  } finally {
+    safeRmSync(dir)
+  }
 }
 
 export function nodeFailures(output) {
@@ -87,14 +291,14 @@ export function nodeFailures(output) {
 
 // Prefer structured case-reporter events (suites already excluded) so nested describe/it counts match TAP total.
 export function observedPassedNames(runner, output, caseEvents) {
-  if (runner === 'node-test' && Array.isArray(caseEvents) && caseEvents.length) {
+  if ((runner === 'node-test' || runner === 'unittest') && Array.isArray(caseEvents) && caseEvents.length) {
     return new Set(caseEvents.filter(e => e && e.outcome === 'passed').map(e => e.name))
   }
   return passedNames(runner, output)
 }
 
 export function observedFailureNames(runner, output, caseEvents, status) {
-  if (runner === 'node-test' && Array.isArray(caseEvents) && caseEvents.length) {
+  if ((runner === 'node-test' || runner === 'unittest') && Array.isArray(caseEvents) && caseEvents.length) {
     const names = caseEvents.filter(e => e && e.outcome === 'failing').map(e => e.name)
     if (names.length || status === 0) return [...new Set(names)]
   }
@@ -103,6 +307,9 @@ export function observedFailureNames(runner, output, caseEvents, status) {
 
 export function passedNames(runner, output) {
   const out = clean(output)
+  if (runner === 'unittest') {
+    return new Set([...out.matchAll(/^(.+?)\s+\.\.\.\s+ok\s*$/gm)].map(m => m[1].trim()))
+  }
   if (runner === 'pytest') {
     return new Set([...out.matchAll(/^(\S+::.+?)\s+PASSED(?:\s|$)/gm)].map(m => m[1]))
   }
@@ -170,6 +377,23 @@ export function checkEvidence(root, runner, result, output, expected) {
       try { return !seen.has(canonicalPath(path.join(root, file))) }
       catch { return true } // 测试运行期间文件发生了变化
     })
+  } else if (runner === 'unittest') {
+    const events = Array.isArray(result.caseEvents) ? result.caseEvents : []
+    if (result.status === 5) {
+      total = 0
+    } else if (events.length) {
+      total = events.length
+      skipped = events.filter(e => e && e.outcome === 'skipped').length
+      const seen = new Set(events.map(e => e?.file ? normPath(e.file) : '').filter(Boolean))
+      missing = expected.filter(f => !seen.has(normPath(f)))
+    } else {
+      const ran = out.match(/^Ran\s+(\d+)\s+tests?\s+in\s+[\d.]+s/m)
+      if (ran) {
+        total = Number(ran[1])
+        const sk = out.match(/\bskipped=(\d+)\b/)
+        skipped = sk ? Number(sk[1]) : 0
+      }
+    }
   } else if (runner === 'pytest') {
     const summaryLine = out.trim().split(/\r?\n/).findLast(l => /\d+ (?:passed|failed|skipped|xfailed|xpassed|errors?)\b.*\bin \d/.test(l))
     if (result.status === 5 || /(?:^|\n)=+.*no tests ran in \d/i.test(out) || (!summaryLine && /^\s*no tests ran\b/im.test(out))) total = 0

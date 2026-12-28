@@ -39,6 +39,7 @@ export function repairBrief(task, binding, config, assets, guidance) {
   const budget={used:task.used,limit,remaining:config ? Math.max(0,limit-task.used) : null,stalled:task.stalled}
   const result={binding,id:task.id,revision:task.revision,title:task.title,state:task.state,
     reason:task.reason,runId:last?.runId,budget,protectedCount:task.protectedCases.length}
+  if (task.readOnly) result.readOnly=true
   if (task.expectationBasis) result.expectationBasis=task.expectationBasis
   if (task.resumedTest) result.resumedTest=task.resumedTest.file
   if (task.pendingTest) result.resume={file:task.pendingTest.file,action:'verify-without-matrix'}
@@ -81,11 +82,16 @@ export function repairBrief(task, binding, config, assets, guidance) {
   if (task.coverageSource && task.added.length) result.coverageSource=task.coverageSource
   const a=task.assessment
   if (a) {
-    result.assessment={requirements:a.requirements,protection:a.protection,health:a.health}
+    result.assessment={...(a.basis?{basis:a.basis}:{}),requirements:a.requirements,protection:a.protection,health:a.health}
+    if (a.examples) result.assessment.examples=a.examples
+    take(result,'issues',a.issues)
     for (const key of ['regressions','historical','unexpected','committedRegressions','dependencies','boundaryGaps','recovered','recurring']) take(result,key,a[key])
   }
   if (['verified','completed-with-history'].includes(task.state)) {
-    if (task.state==='verified') delete result.title
+    if (task.state==='verified') {
+      delete result.title
+      if (a?.basis==='tests') result.hint='仅指定测试通过，业务预期未独立复核。'
+    }
     else result.hint = '本任务验收通过且无新增回归，但提交前已有未修复历史失败（未掩盖，health=failed）；请停止本任务重试并向用户报告历史失败。'
     if (a?.boundaryGaps?.length) result.boundaryHint = '存在未覆盖边界（见 boundaryGaps），建议按独立业务预期补充边界测试，勿依据当前实现猜测预期值。'
     result.next=task.state==='verified'?'done':'report-history'
@@ -109,6 +115,9 @@ export function repairBrief(task, binding, config, assets, guidance) {
     } else if (task.reason==='boundary-review') {
       result.next='review-boundary'
       result.hint='已有方法改动涉及未覆盖边界，暂未签发 verified。请确认是否为误改，或按独立业务预期调用 task_backfill / 新增独立测试覆盖后完整复验，不要根据当前实现猜测预期值。'
+    } else if (a?.issues?.length) {
+      result.next='check-evidence'
+      result.hint='核对指定用例的实际调用与有效断言，按需求独立验证后复验。'
     } else if (last.conflicts?.length) {
       result.next='review-expectation'
       result.hint='开工预期与实现或测试冲突。请核对输入单位和原始样例，未采纳为已验证历史。'
@@ -121,7 +130,12 @@ export function repairBrief(task, binding, config, assets, guidance) {
       result.requireFailure=last.related.length!==1
       result.requireFile=task.files.length!==1
     }
-    const focus=[...new Set([...last.regressions,...last.related,...last.missing])]
+    const focus=[...new Set([...last.regressions,...last.related,...last.missing,...(last.conflicts||[]),...(a?.issues||[]).map(i=>i.test)])]
+    // Limit diagnostic values to scalar numbers/booleans. Do not send arbitrary business strings.
+    const numeric=v=>typeof v==='number'||typeof v==='boolean'||(typeof v==='string' && /^-?\d{1,16}(?:\.\d{1,16})?$/.test(v))
+    const samples=(last.faultEvidence||[]).filter(f=>f.args.length<=6 && f.args.every(numeric)).slice(0,3)
+    if (samples.length) result.reproduce=samples.map(f=>({test:f.test,method:f.method,args:f.args,
+      ...(numeric(f.expected)?{expected:f.expected}:{}),...(numeric(f.actual)?{actual:f.actual}:{})}))
     const tests=assets.tests
     result.focus=focus.slice(0,5).map(test=>{
       const c=task.checks.find(c=>c.test===test)

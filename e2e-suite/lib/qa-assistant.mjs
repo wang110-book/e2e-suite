@@ -810,6 +810,10 @@ const REASON_LABELS = {
   'ambiguous-task': '存在多个未完成任务',
   'boundary-review': '未覆盖边界待核对',
   'retry-pending': '新增失败待复验',
+  'run-in-progress': '后台测试运行中',
+  'background-handoff': '已转入会话后台运行卡',
+  'deferred-full-run': '日常编辑暂缓全量',
+  'unrecognized-test-stack': '发现测试文件但未识别入口',
 }
 
 export function reasonLabel(code) {

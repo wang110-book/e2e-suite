@@ -1,12 +1,15 @@
 import fs from 'node:fs'
 import { atomicWriteJson, protectionFor } from './project-store.mjs'
 import { runGate } from './gate-core.mjs'
+import { loadFileCache } from './test-cache.mjs'
 import { autoBaselineStatePath, prepareBaselineFromHead, readAutoBaselineState } from './auto-baseline.mjs'
 
 const mode = process.argv[2]
 
 if (mode === '--isolated-prepare') {
   const cloneModule = process.argv[3]
+  const outIdx = process.argv.indexOf('--output-file')
+  const outFile = (outIdx >= 0 && process.argv[outIdx + 1]) || process.env.E2E_AUTO_BASELINE_OUT || ''
   const raw = fs.readFileSync(0, 'utf8')
   const spec = JSON.parse(raw || '{}')
   const once = { foregroundBudgetMs: spec.budgetMs }
@@ -19,11 +22,43 @@ if (mode === '--isolated-prepare') {
   })
   let protection = null
   try { protection = protectionFor(cloneModule) } catch {}
-  process.stdout.write(JSON.stringify({ result, protection }))
+  let fileCache = null
+  try {
+    const cacheRunner = result?.runner || protection?.runner
+    if (cacheRunner) {
+      const loaded = loadFileCache(cloneModule, cacheRunner)
+      if (loaded && Object.keys(loaded.files).length > 0) fileCache = loaded
+    }
+  } catch {}
+  const payload = JSON.stringify({ result, protection, ...(fileCache ? { fileCache } : {}) })
+  if (outFile) {
+    try { fs.writeFileSync(outFile, payload, 'utf8') } catch {}
+  } else {
+    process.stdout.write(payload)
+  }
+  process.exit(0)
 } else if (mode === '--background') {
   const spec = JSON.parse(process.env.E2E_SUITE_AUTO_BASELINE_SPEC || '{}')
   const prior = readAutoBaselineState(spec.root)
   const startedAt = prior?.startedAt || new Date().toISOString()
+  const watchdogMs = Math.max(60_000, (Number(spec.budgetMs) || 600_000) + 90_000)
+  const watchdog = setTimeout(() => {
+    try {
+      atomicWriteJson(autoBaselineStatePath(spec.root), {
+        state: 'failed',
+        commit: prior?.commit || null,
+        runner: prior?.runner || null,
+        isolated: prior?.isolated ?? true,
+        reason: 'timeout',
+        message: '后台自动基线超时退出',
+        startedAt,
+        finishedAt: new Date().toISOString(),
+        pid: process.pid,
+      })
+    } catch {}
+    process.exit(1)
+  }, watchdogMs)
+  watchdog.unref()
   let next
   try {
     const res = prepareBaselineFromHead(spec.root, {
@@ -60,6 +95,9 @@ if (mode === '--isolated-prepare') {
       finishedAt: new Date().toISOString(),
       pid: process.pid,
     }
+  } finally {
+    clearTimeout(watchdog)
   }
   try { atomicWriteJson(autoBaselineStatePath(spec.root), next) } catch {}
+  process.exit(0)
 }

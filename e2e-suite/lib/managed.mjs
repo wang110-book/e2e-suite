@@ -8,10 +8,23 @@ import { runGate } from './gate-core.mjs'
 export function finishManaged(root, workspace, session, eventId) {
   if (!session || projectIdentity(root) !== projectIdentity(workspace)) return
   const config = settingsFor(root,session)
-  if (config.values.deliveryMode !== 'adaptive' || !config.capabilities.automatic) return
-  const {matches,head}=resumable(root,session)
+  if (!config.capabilities.automatic) return
+  const {matches,head}=resumable(root,session,true)
+  if (matches.length && (config.values.deliveryMode !== 'adaptive' || !matches.some(t=>t.managed))) {
+    // Keep the ordinary run and its failures. Standard Stop never writes task assets.
+    const check=runGate(root,{workspace,session})
+    const ambiguous=matches.length>1
+    const action=ambiguous ? 'task_get' : 'task_verify'
+    const reason=ambiguous?'ambiguous-task':'task-awaiting-verification'
+    const hint=ambiguous?'有多个未完成任务，请用 task_get 选择任务。':
+      '指定测试尚未完成验证，请执行 task_verify。任务 '+matches[0].id+'（'+matches[0].reason+'）'
+    if (check.decision!=='pass') return {...check,messages:[...(check.messages||[]),hint]}
+    return {...check,decision:'unevaluated',reason,gateReason:check.reason,pending:true,
+      nextAction:{action,ids:matches.map(t=>t.id)},messages:check.reason==='green'?
+        ['常规测试通过。'+hint]:[...(check.messages||[]),hint]}
+  }
+  if (config.values.deliveryMode !== 'adaptive') return
   if (matches.length>1) {
-    if (!matches.some(t=>t.managed)) return
     // 不能替用户选择任务，也不能因歧义漏掉现有项目的回归。
     const check=runGate(root,{workspace,session,force:true,full:true})
     if (check.decision==='block') return check

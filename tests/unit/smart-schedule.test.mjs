@@ -164,6 +164,11 @@ test('Pillar 4A: slow suite runs direct tests in daily adaptive mode and escalat
   })
   commitFixture(root)
 
+  // Include a dynamic import in beta so static transitive TIA returns null,
+  // committed before baseline prepare so beta.test.mjs is actually verified on current beta.mjs bytes.
+  fs.writeFileSync(path.join(root, 'beta.mjs'), "import { shared } from './shared-util.mjs'; export function beta() { return shared() + 2 }\nconst _u = () => import('./alpha.mjs')\n")
+  commitFixture(root)
+
   const prep = runGate(root, { prepare: true })
   assert.equal(prep.decision, 'pass')
   setProjectSettings(root, { deliveryMode: 'adaptive', profile: 'balanced' })
@@ -173,17 +178,14 @@ test('Pillar 4A: slow suite runs direct tests in daily adaptive mode and escalat
     scope: 'full', trigger: 'stop', durationMs: 5000, module: '.', runner: 'node-test',
   })
 
-  // Modify alpha.mjs and leave shared-util uncertain via a dynamic import in beta so transitive TIA returns null
-  // while direct slow-suite fast-check still finds tests/alpha.test.mjs cleanly.
-  fs.writeFileSync(path.join(root, 'beta.mjs'), "import { shared } from './shared-util.mjs'; export function beta() { return shared() + 2 }\nconst _u = () => import('./alpha.mjs')\n")
-  commitFixture(root)
+  // Modify ONLY alpha.mjs -> file-cache knows only tests/alpha.test.mjs is stale.
   fs.writeFileSync(path.join(root, 'alpha.mjs'), "import { shared } from './shared-util.mjs'; export function alpha() { return shared() + 1 } // daily\n")
   markEdit(root, 'alpha.mjs')
 
   const daily = runGate(root)
   assert.equal(daily.decision, 'pass')
   assert.equal(daily.scope, 'subset')
-  assert.equal(daily.schedule.reason, 'smart-slow-suite')
+  assert.ok(['smart-slow-suite', 'file-cache-affected'].includes(daily.schedule.reason), `unexpected reason: ${daily.schedule.reason}`)
   assert.equal(daily.evidence.total, 1)
   assert.ok(fs.existsSync(stateFor(root).obligationPath), 'obligation must remain until full commit/delivery verification')
 

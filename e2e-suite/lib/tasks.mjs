@@ -5,7 +5,7 @@ import { detect, runGate } from './gate-core.mjs'
 import { capabilities, projectDir, protectionFor, publish, publishProtection, resetProtection, runDetail, sessionKey, settingsFor } from './project-store.mjs'
 import { git, hash, inventory, localFile, templateMethod } from './task-assets.mjs'
 import { guidance, missingCheck, projectHints, refuse } from './task-guidance.mjs'
-import { bindExamples, crossCheck, dispute } from './expectations.mjs'
+import { bindExamples, crossCheck, dispute, checkEvidence } from './expectations.mjs'
 import { describeTestChange } from './frozen-delta.mjs'
 import { assetPage, compactTask, conditional, relatedAssets } from './compact.mjs'
 import { probeBehavior } from './behavior-probe.mjs'
@@ -23,6 +23,9 @@ import { changedFiles, changeBatch, inspectIndependentTests } from './repair-sco
 import { createBackfillOps } from './task-backfill.mjs'
 import {redactDiagnostic} from './diagnostics.mjs'
 import {historicalImpact} from './history-impact.mjs'
+import {prepareBaselineFromHead} from './auto-baseline.mjs'
+import {readGitHeadFast} from './git-status-cache.mjs'
+import {runtimeKey} from './smart-schedule.mjs'
 import {analyzeBoundaryGaps} from './boundary-gaps.mjs'
 
 function required(text, max = 300) {
@@ -102,12 +105,12 @@ export function recentTaskList(root, session) {
   return { items }
 }
 
-export function resumable(root,session) {
+export function resumable(root,session,headOnly=false) {
   if (!session) throw Error('无稳定会话标识，请显式提供任务 id')
   const folder=dir(root), matches=[]
-  const status=handoffStatus(root)
-  if (!fs.existsSync(folder)) return {matches,status}
-  const head=status?.head ?? git(root,'rev-parse','--verify','HEAD').trim()
+  if (!fs.existsSync(folder)) return {matches,status:null}
+  const status=headOnly?null:handoffStatus(root)
+  const head=(headOnly?readGitHeadFast(root):status?.head) ?? git(root,'rev-parse','--verify','HEAD').trim()
   const owner=sessionKey(session)
   for (const id of fs.readdirSync(folder).filter(i=>/^\d{13}-[0-9a-f-]{36}$/.test(i)).sort().reverse()) {
     try {
@@ -213,8 +216,10 @@ function start(root, session, args) {
   if (new Set(checks.map(c => c.test)).size !== checks.length) throw Error('验收用例重复')
   if (!Array.isArray(args.files) || args.files.length > 50) throw Error('请列出本任务允许修复的实现文件')
   const files = [...new Set(args.files)]
-  if (git(root, 'status', '--porcelain', '--untracked-files=all', '--', '.').trim()) {
-    refuse('dirty-start','请在修改前从干净的模块开始任务。保留已有修改，先完整检查；不要重复建任务或重置基线。',
+  const readOnly=args.readOnly===true
+  const dirty=!!git(root,'status','--porcelain','--untracked-files=all','--','.').trim()
+  if (dirty && !readOnly) {
+    refuse('dirty-start','请在修改前从干净的模块开始任务。已有改动可用 readOnly:true 仅验证，不要重置基线。',
       'verify-worktree','project_run',{canWrite:false},false)
   }
   const assets = inventory(root)
@@ -271,6 +276,12 @@ function start(root, session, args) {
   const before = snapshot(root, assets)
   let baseline = protectionFor(root)
   let initialRun
+  if (dirty && !baseline) {
+    const prep=prepareBaselineFromHead(root,{session,requirement:title,budgetMs:settingsFor(root,session).values.foregroundBudgetMs})
+    baseline=protectionFor(root)
+    if (!baseline || baseline.commit!==before.head) refuse('baseline-verification-failed',
+      '无法从 HEAD 建立保护，保留现场。'+prep.reason,'verify-baseline','project_run')
+  }
   if (!baseline) {
     initialRun = runGate(root, { prepare: true, session, requirement: title, bootstrap: true })
     baseline = protectionFor(root)
@@ -285,7 +296,7 @@ function start(root, session, args) {
   if (!initialRun) {
     initialRun = runGate(root, verifyOptions)
     const newHeadFailures = (initialRun.failing || []).filter(name => !baseline.failing.includes(name))
-    const canIsolateCommitted = Boolean(
+    const canIsolateCommitted = !dirty && Boolean(
       initialRun.runId &&
       Array.isArray(initialRun.passed) &&
       initialRun.passed.length > 0 &&
@@ -304,7 +315,7 @@ function start(root, session, args) {
     committedRegressions = newHeadFailures
   }
   if (JSON.stringify(before) !== JSON.stringify(snapshot(root, inventory(root)))) throw Error('采集期间项目变化，请重新核对')
-  rememberCoverage(root,baseline,before.head,initialRun,assets.hashes)
+  if (!dirty) rememberCoverage(root,baseline,before.head,initialRun,assets.hashes)
   const existing = initialRun.failing || []
   const protectedCases = [...new Set([...(baseline?.cases || []), ...(initialRun.passed || [])])].filter(n => !existing.includes(n))
   const runner = baseline?.runner || initialRun.runner
@@ -313,6 +324,7 @@ function start(root, session, args) {
   const faults=baseline && methodIds.size ? inheritedFaults(root,baseline,before.head,{methodIds}) : []
   const task = { id, title, owner: sessionKey(session), baselineId: baseline?.id ?? null, beforeRun: initialRun.runId,
     ...(managed ? {managed:true} : {}),
+    ...(readOnly ? {readOnly:true,openingDigest:before.files} : {}),
     ...(baseline ? {} : { bootstrap: { status: 'unprotected', levelCeiling: level, source: before } }),
     ...(committedRegressions.length ? { committedRegressions } : {}),
     commit: before.head,
@@ -326,8 +338,12 @@ function start(root, session, args) {
   if (args.autoBackfill!==undefined && typeof args.autoBackfill!=='boolean') throw Error('autoBackfill 应为布尔值')
   bindPlans(root,task)
   bindExamples(task,args.checks)
-  if (args.autoBackfill===false) task.autoBackfill=false
+  if (readOnly || args.autoBackfill===false) task.autoBackfill=false
   const related = relatedAssets(task, assets)
+  // Prior run references are lookup hints only. Reuse only the exact method contents.
+  const previous=methods.slice(0,4).filter(m=>m.digest).map(m=>lookupMethod(root,m))
+    .filter(m=>m.verifiedRun).map(m=>({id:m.id,runId:m.verifiedRun}))
+  if (previous.length) related.previous=previous
   const result=save(root,task,assets)
   if (result.testPlan?.[0].strategy==='supply-matrix' && !missingCheck(task,assets,checks[0].test)) delete result.testPlan
   return { ...result, relatedAssets: related }
@@ -504,7 +520,7 @@ function verify(root, session, task, {edit, correction, requestHash, stopKey, br
   const restricted = task.bootstrap?.status === 'unprotected'
   const started=performance.now()
   const result = runGate(root, { taskId: task.id, baselineId: task.baselineId, bootstrap: restricted, session, force: true, full: true,
-    methods: methodTargets(root, assets, task.methods) })
+    methods: methodTargets(root, assets, task.methods).map(m=>({...m,traceCallers:root})) })
   const elapsedMs=Math.round(performance.now()-started)
   if (!result.runId) throw Error('没有可保存的运行证据：' + result.reason)
   const afterAssets = taskInventory(root, task)
@@ -537,7 +553,10 @@ function verify(root, session, task, {edit, correction, requestHash, stopKey, br
   const unexpected = unrelated.filter(n => !task.existing.includes(n))
   for (const c of task.checks) c.status = passed.has(c.test) ? 'passed' : failing.includes(c.test) ? 'failed' : 'pending'
   // 测试与实现可能同错。已通过的文件仍然冻结，但不能据此签发业务验收。
-  const conflicts=crossCheck(root,task,passed,current.budgetMs-elapsedMs)
+  const anchors=task.anchors || []
+  const covered=a=>task.added.some(item=>item.exampleFor===a.test &&
+    passed.has(item.test) && afterAssets.hashes[item.file]===item.digest)
+  const conflicts=crossCheck(root,{runner:task.runner,anchors:anchors.filter(a=>!covered(a))},passed,current.budgetMs-elapsedMs)
   for (const check of task.checks) if (conflicts.includes(check.test)) check.status='failed'
   task.expectationBasis=task.anchors?.length?'pre-edit-examples':task.rules?'committed-rule':
     task.testPlan?.some(p=>p.strategy==='range')?'requirement-range':'test-evidence'
@@ -553,7 +572,7 @@ function verify(root, session, task, {edit, correction, requestHash, stopKey, br
       task.checks.find(c=>c.test===added.test).status='failed'
     }
   }
-  if (task.anchors?.length && inspect(root,task,taskInventory(root,task)).files!==after.files) throw Error('样例复核期间文件变化，请重新验证')
+  if (anchors.some(a=>!covered(a)) && inspect(root,task,taskInventory(root,task)).files!==after.files) throw Error('样例复核期间文件变化，请重新验证')
   const missingMethods = task.methods.filter(m => {
     const entry = assets.methods.find(a => a.id === m.id)
     delete m.verifiedRun
@@ -574,7 +593,15 @@ function verify(root, session, task, {edit, correction, requestHash, stopKey, br
     ? analyzeBoundaryGaps(root, task, afterAssets, passed)
     : { gaps: [], blocking: [], advisory: [] }
   const stillCommitted = task.committedRegressions?.filter(n => historical.includes(n)) || []
+  const issues=valid && !missing.length && !related.length && !conflicts.length
+    ? checkEvidence(root,task,afterAssets,passed,result.methodEvidence) : []
+  for (const issue of issues) task.checks.find(c=>c.test===issue.test).status='pending'
+  const examples=anchors.reduce((n,a)=>n+a.samples.length,0)
+  const persisted=anchors.filter(covered).reduce((n,a)=>n+a.samples.length,0)
   const assessment = {
+    basis:anchors.length===task.checks.length?'examples':task.checks.every(c=>task.rules?.[c.test])?'rule':'tests',
+    ...(issues.length?{issues}:{}),
+    ...(examples?{examples:{total:examples,protected:persisted}}:{}),
     requirements: task.checks.some(c => c.status === 'failed') ? 'failed'
       : dependencies.length || missing.some(n=>n.startsWith('sameAs:')) ? 'pending'
       : task.checks.every(c => c.status === 'passed') ? 'passed' : 'pending',
@@ -619,7 +646,7 @@ function verify(root, session, task, {edit, correction, requestHash, stopKey, br
   const entry = { runId: result.runId, elapsedMs, at: new Date().toISOString(), decision: result.decision, reason: result.reason,
     progress:previous?.length || edit || changes.charged ? progress(previous,related,valid,missing) : undefined,
     total:result.evidence?.total, skipped:result.evidence?.skipped,
-    sourceDigest:before.files, changedAssertions:result.changedAssertions,
+    ...(related.length?{runtime:runtimeKey(root)}:{}), sourceDigest:before.files, changedAssertions:result.changedAssertions,
     ...(assets.inputsCovered && afterAssets.inputsCovered ? {inputsCovered:true} : {}),
     ...(task.history.at(-1)?.sourceDigest === before.files ? {sameSourceAs:task.history.at(-1).runId} : {}),
     ...(faultEvidence.length ? {faultEvidence} : {}),
@@ -638,15 +665,17 @@ function verify(root, session, task, {edit, correction, requestHash, stopKey, br
   if (conflicts.length) {
     task.reason='expectation-conflict'
     entry.conflicts=conflicts
-    dispute(root,task,conflicts)
+    if (!task.readOnly) dispute(root,task,conflicts)
   } else if (restricted) task.reason = 'characterization-required'
   else if (!valid || missing.length) task.reason = !valid ? (before.files !== after.files ? 'changed-during-run' : result.reason) : 'missing-evidence'
   else if (related.length) {
-    if (task.stalled >= 2) task.reason = 'no-improvement'
+    if (task.readOnly) task.reason='manual-repair'
+    else if (task.stalled >= 2) task.reason = 'no-improvement'
     else if (used(task) >= limit) task.reason = 'budget-exhausted'
     else if (!task.files.length || Math.min(task.level, current.level) < 4) task.reason = 'manual-repair'
     else { task.state = 'repairable'; task.reason = 'task-failures' }
-  } else if (unexpected.length) task.reason = 'unexpected-failures'
+  } else if (issues.length) task.reason='check-evidence'
+  else if (unexpected.length) task.reason = 'unexpected-failures'
   else if (dependencies.length) task.reason = 'historical-dependency'
   else if (boundary.blocking.length) task.reason = 'boundary-review'
   else if (historical.length) {
@@ -668,7 +697,7 @@ function verify(root, session, task, {edit, correction, requestHash, stopKey, br
       }
     }
   } else task.reason = 'incomplete'
-  if (task.state==='verified' || task.state==='completed-with-history') {
+  if (!task.readOnly && (task.state==='verified' || task.state==='completed-with-history')) {
     try {
       const staged=stageCoverage(root,task,afterAssets,passed,result.runId)
       if (task.state==='verified' && result.policy?.strict && task.observedFaults?.length && task.baselineId) {
@@ -696,7 +725,7 @@ function verify(root, session, task, {edit, correction, requestHash, stopKey, br
   }
   const saved=save(root, task, brief ? undefined : afterAssets, current.level)
   // 仅在任务状态 CAS 落盘成功后才发布外部方法证据与故障输入，避免失败修订留下孤立副作用
-  for (const pm of pendingMethods) {
+  if (!task.readOnly) for (const pm of pendingMethods) {
     try { publish(pm.dir, pm.file, pm.record) } catch {}
   }
   if (verifiedFaults.length) {
@@ -970,6 +999,8 @@ export function callTask(root, session, name, args, stopKey) {
   const baseline = protectionFor(root)
   const restricted = task.bootstrap?.status === 'unprotected' && task.baselineId === null && !baseline
   if (!restricted && (!baseline || baseline.id !== task.baselineId)) throw Error('保护基线已变动')
+  if (task.readOnly && (name!=='task_verify' || args.matrix!==undefined)) refuse('read-only-task',
+    '仅验证任务不能补写或修复文件。请使用 task_verify。','verify-first','task_verify',{},false)
   if (name === 'task_characterize') return characterize(root, session, task)
   if (restricted && name !== 'task_verify') refuse('characterization-required',
     '无修改前保护，先在原实现上新增测试并调用 task_characterize', 'characterize-first', 'task_characterize')
@@ -995,7 +1026,7 @@ export function callTask(root, session, name, args, stopKey) {
         throw Error('补测文件与记录不一致，已解除锁定，请核对：' + file)
       }
       task.added.push(task.pendingTest)
-      if (task.pendingTest.boundarySupplement) {
+      if (task.pendingTest.boundarySupplement || task.pendingTest.exampleSupplement) {
         task.boundaryChecks = [...new Set([...(task.boundaryChecks || []), task.pendingTest.test])]
       }
       task.frozen[file] = digest
@@ -1020,7 +1051,7 @@ export function callTask(root, session, name, args, stopKey) {
         last?.repeatFailure?.count>=2 && task.state!=='verified' && last.inputsCovered) {
       const assets=taskInventory(root,task)
       const now=inspect(root,task,assets)
-      if (assets.inputsCovered && now.files===last.sourceDigest) {
+      if (assets.inputsCovered && now.files===last.sourceDigest && last.runtime && last.runtime===runtimeKey(root)) {
         const out=repairBrief(report(task),args.binding,policy(root,session,baseline),assets,{changedFiles:[]})
         return {...out,executed:false,duplicate:true,repeatFailure:last.repeatFailure,
           hint:'同一快照已连续失败，本次未执行。请按 next 处理；需要重新实跑时显式传 id 和 revision。'}

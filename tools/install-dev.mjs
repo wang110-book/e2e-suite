@@ -42,6 +42,7 @@ const ZCODE_CLI = resolveZcodeCli()
 
 const onlyZcode = process.argv.includes('--zcode-only')
 const onlyAg = process.argv.includes('--antigravity-only')
+const skipManifest = process.argv.includes('--skip-manifest')
 
 function sha256(buf) { return crypto.createHash('sha256').update(buf).digest('hex') }
 function normalizedContent(buf, rel) {
@@ -103,6 +104,12 @@ function runZcode(args) {
 // 无论安装哪个宿主，都先写入本机开发市场源仓库注册表，避免 --antigravity-only 后开发版更新报 not-installed。
 fs.mkdirSync(DEV_ROOT, { recursive: true })
 fs.writeFileSync(path.join(DEV_ROOT, 'source-repo.json'), JSON.stringify({ devSourceDir: PKG, updatedAt: new Date().toISOString() }, null, 2) + '\n')
+
+// 同步前自动刷新 update-manifest.json，避免本地开发改完忘记刷清单导致单测报红
+const manifestScript = path.join(REPO, 'tools', 'update-manifest.mjs')
+if (!skipManifest && fs.existsSync(manifestScript)) {
+  execFileSync(process.execPath, [manifestScript], { cwd: REPO, encoding: 'utf8', windowsHide: true, stdio: 'inherit' })
+}
 
 // ── 1. 准备开发版市场目录（独立命名插件名 e2e-suite-dev，避免与正式版 e2e-suite 在列表里混淆，但数据共享） ──
 // 注意：保持插件内部 mcp key（test-gate / e2e-suite）与 hooks 配置原样，确保行为和正式版一致。

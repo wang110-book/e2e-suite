@@ -463,7 +463,7 @@ export function inspectTests(root) {
 }
 
 export function guardEnvironment(root,runner,env) {
-  if (runner==='pytest') {
+  if (runner==='pytest' || runner==='unittest') {
     const folder=fileURLToPath(new URL('./git_guard',import.meta.url))
     return {...env,E2E_GUARD_ROOT:root,PYTHONDONTWRITEBYTECODE:'1',
       PYTHONPATH:[folder,env?.PYTHONPATH ?? process.env.PYTHONPATH].filter(Boolean).join(path.delimiter)}

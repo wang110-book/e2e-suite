@@ -79,9 +79,9 @@ export function relatedAssets(task, assets) {
   }
 }
 
-const taskFields = ['expectationBasis','id','revision','state','reason','used','limit','effectiveLimit','stalled','managed']
+const taskFields = ['readOnly','expectationBasis','id','revision','state','reason','used','limit','effectiveLimit','stalled','managed']
 function assessment(a) {
-  if (a) return bounded(a,['regressions','historical','unexpected','committedRegressions','dependencies','boundaryGaps','recovered','recurring'])
+  if (a) return bounded(a,['issues','regressions','historical','unexpected','committedRegressions','dependencies','boundaryGaps','recovered','recurring'])
 }
 
 export function compactTask(name, task) {
@@ -126,10 +126,15 @@ export function compactTask(name, task) {
   }
   if (success) {
     result.next = 'done'
+    if (task.assessment?.basis==='tests') result.hint='仅指定测试通过，业务预期未独立复核。'
     if (task.assessment?.boundaryGaps?.length) {
       result.hint = '存在未覆盖边界（见 assessment.boundaryGaps），建议按独立业务预期调用 task_backfill 补充边界测试，勿依据当前实现猜测预期值。'
     }
     return result
+  }
+  if (task.reason==='check-evidence') {
+    result.next='check-evidence'
+    result.hint='请在指定用例中实际调用目标并按独立预期断言，再执行 task_verify。'
   }
   if (last?.repeatFailure && ['task_verify','task_repair'].includes(name)) {
     result.repeatFailure = last.repeatFailure
