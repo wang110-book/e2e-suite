@@ -32,7 +32,8 @@ import { guardEnvironment } from './test-safety.mjs'
 
 const isWin = process.platform === 'win32'
 const MAX_OUTPUT_BYTES = 16 * 1024 * 1024
-const DEFAULT_BUDGET_MS = 120_000
+const DEFAULT_BUDGET_MS = 600_000
+const MAX_BUDGET_MS = 3_600_000
 const SUPPORTED_RUNNERS = new Set(['node-test', 'unittest', 'pytest'])
 
 function realpathSafe(p) {
@@ -139,8 +140,8 @@ function buildFileStats(rootReal, caseEvents) {
 }
 
 function normalizeBudget(budgetMs) {
-  if (typeof budgetMs === 'number' && Number.isFinite(budgetMs) && budgetMs > 0 && budgetMs < 3_600_000) {
-    return Math.max(5000, Math.floor(budgetMs))
+  if (typeof budgetMs === 'number' && Number.isFinite(budgetMs) && budgetMs > 0) {
+    return Math.min(MAX_BUDGET_MS, Math.max(5000, Math.floor(budgetMs)))
   }
   return DEFAULT_BUDGET_MS
 }

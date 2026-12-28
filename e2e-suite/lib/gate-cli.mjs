@@ -190,10 +190,10 @@ if (!['run', 'prepare', 'status', 'reset', 'doctor', 'diagnose', 'review-expecta
         process.exit(exitCode)
       } else if (cmd === 'run' || cmd === 'prepare') {
         if (cmd === 'prepare' && approveFiles.length > 0) {
-          out = approveBaselineFiles(root, { files: approveFiles, reason: reasonArg })
+          out = approveBaselineFiles(root, { files: approveFiles, reason: reasonArg, budgetMs: settingsFor(root).values.foregroundBudgetMs })
           code = out.decision === 'pass' ? 0 : out.decision === 'block' ? 1 : 3
         } else if (cmd === 'prepare' && advanceFlag) {
-          out = advanceBaseline(root, { requirement, reason: reasonArg })
+          out = advanceBaseline(root, { requirement, reason: reasonArg, budgetMs: settingsFor(root).values.foregroundBudgetMs })
           code = out.decision === 'pass' ? 0 : out.decision === 'block' ? 1 : 3
         } else if (cmd === 'prepare' && bgPrepare) {
           out = ensureAutoBaseline(root, { requirement, force: true })
