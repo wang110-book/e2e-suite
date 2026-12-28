@@ -3,6 +3,7 @@
 import argparse
 import builtins
 import inspect
+import io
 import json
 import os
 from pathlib import Path
@@ -80,12 +81,16 @@ def _to_repo_rel(path_str, root_real, root_cmp, cache):
     return res if res else None
 
 
-def _collect_module_graph_deps(mod_name, root_real, root_cmp, cache, out_set, cap=250):
+MAX_DEPS = 500
+
+
+def _collect_module_graph_deps(mod_name, root_real, root_cmp, cache, out_set, cap=MAX_DEPS):
     if not mod_name or mod_name not in sys.modules:
-        return
+        return False
+    truncated = False
     visited = set()
     stack = [sys.modules[mod_name]]
-    while stack and len(out_set) < cap:
+    while stack:
         mod = stack.pop()
         if mod is None or id(mod) in visited:
             continue
@@ -94,7 +99,11 @@ def _collect_module_graph_deps(mod_name, root_real, root_cmp, cache, out_set, ca
         rel = _to_repo_rel(mfile, root_real, root_cmp, cache) if mfile else None
         if not rel:
             continue
-        out_set.add(rel)
+        if rel not in out_set:
+            if len(out_set) >= cap:
+                truncated = True
+                break
+            out_set.add(rel)
         try:
             vals = list(getattr(mod, "__dict__", {}).values())
         except Exception:
@@ -111,6 +120,7 @@ def _collect_module_graph_deps(mod_name, root_real, root_cmp, cache, out_set, ca
                 sfile = getattr(sub, "__file__", None)
                 if sfile and _to_repo_rel(sfile, root_real, root_cmp, cache):
                     stack.append(sub)
+    return truncated
 
 
 class _JsonlTestResult(unittest.TextTestResult):
@@ -245,19 +255,35 @@ class _DepTracker:
         self.import_edges = import_edges or {}
         self.deps_by_file = {}
         self.dur_by_file = {}
+        self.truncated_files = set()
+        self.cap = MAX_DEPS
         self.seen_modules = set()
         self.cur_file = None
         self.cur_deps = None
 
-    def _expand_import_edges(self, start_rel, deps, cap=250):
+    def _add_dep(self, deps, rel, rel_file=None):
+        if rel in deps:
+            return
+        if len(deps) >= self.cap:
+            target = rel_file or self.cur_file
+            if target:
+                self.truncated_files.add(target)
+            return
+        deps.add(rel)
+
+    def _expand_import_edges(self, start_rel, deps, cap=MAX_DEPS):
         visited = set()
         stack = [start_rel]
-        while stack and len(deps) < cap:
+        while stack:
             cur = stack.pop()
             if cur in visited:
                 continue
             visited.add(cur)
-            deps.add(cur)
+            if cur not in deps:
+                if len(deps) >= cap:
+                    self.truncated_files.add(start_rel)
+                    return
+                deps.add(cur)
             for nxt in self.import_edges.get(cur, ()):
                 if nxt not in visited:
                     stack.append(nxt)
@@ -270,8 +296,9 @@ class _DepTracker:
         key = (rel_file, mod_name)
         if mod_name and key not in self.seen_modules:
             self.seen_modules.add(key)
-            self._expand_import_edges(rel_file, deps)
-            _collect_module_graph_deps(mod_name, self.root_real, self.root_cmp, self.cache, deps)
+            self._expand_import_edges(rel_file, deps, self.cap)
+            if _collect_module_graph_deps(mod_name, self.root_real, self.root_cmp, self.cache, deps, self.cap):
+                self.truncated_files.add(rel_file)
 
     def end_test(self, rel_file, dur_ms):
         self.dur_by_file[rel_file] = self.dur_by_file.get(rel_file, 0.0) + max(0.0, dur_ms)
@@ -280,7 +307,7 @@ class _DepTracker:
 
     def record_path(self, raw_path):
         deps = self.cur_deps
-        if deps is None or len(deps) >= 250:
+        if deps is None or (self.cur_file and self.cur_file in self.truncated_files):
             return
         try:
             if isinstance(raw_path, bytes):
@@ -299,7 +326,7 @@ class _DepTracker:
                     return
             rel = _to_repo_rel(raw_str, self.root_real, self.root_cmp, self.cache)
             if rel:
-                deps.add(rel)
+                self._add_dep(deps, rel)
         except Exception:
             pass
 
@@ -307,13 +334,13 @@ class _DepTracker:
         if event != "call":
             return
         deps = self.cur_deps
-        if deps is None or len(deps) >= 250:
+        if deps is None or (self.cur_file and self.cur_file in self.truncated_files):
             return
         fn = frame.f_code.co_filename
         if fn:
             rel = _to_repo_rel(fn, self.root_real, self.root_cmp, self.cache)
             if rel:
-                deps.add(rel)
+                self._add_dep(deps, rel)
 
 
 def main(argv=None):
@@ -400,6 +427,7 @@ def main(argv=None):
     cases_fp = None
     dep_tracker = _DepTracker(root_dir, [cases_path, deps_path], import_edges) if deps_path else None
     orig_open = builtins.open
+    orig_io_open = io.open
     orig_profile = sys.getprofile()
     try:
         if cases_path:
@@ -410,7 +438,11 @@ def main(argv=None):
             def _tracked_open(file, *oargs, **okwargs):
                 dep_tracker.record_path(file)
                 return orig_open(file, *oargs, **okwargs)
+            def _tracked_io_open(file, *oargs, **okwargs):
+                dep_tracker.record_path(file)
+                return orig_io_open(file, *oargs, **okwargs)
             builtins.open = _tracked_open
+            io.open = _tracked_io_open
 
         def result_factory(stream, descriptions, verbosity):
             return _JsonlTestResult(stream, descriptions, verbosity, str(root_dir), cases_fp, dep_tracker)
@@ -419,6 +451,7 @@ def main(argv=None):
         result = runner.run(combined)
     finally:
         builtins.open = orig_open
+        io.open = orig_io_open
         sys.setprofile(orig_profile)
         if cases_fp is not None:
             try:
@@ -436,6 +469,7 @@ def main(argv=None):
                                     "file": rel_file,
                                     "deps": sorted(dep_tracker.deps_by_file[rel_file]),
                                     "durationMs": round(dep_tracker.dur_by_file.get(rel_file, 0.0), 2),
+                                    "truncated": rel_file in dep_tracker.truncated_files,
                                 },
                                 ensure_ascii=False,
                             )

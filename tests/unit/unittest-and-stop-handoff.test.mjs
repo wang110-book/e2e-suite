@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url'
 import { tmpProject, cleanup, commitFixture } from '../harness/project.mjs'
 import { detect, runGate, stateFor, extractFailureTail } from '../../e2e-suite/lib/gate-core.mjs'
 import { inspectDelivery } from '../../e2e-suite/lib/delivery.mjs'
+import { isNewTestsOnly } from '../../e2e-suite/lib/smart-schedule.mjs'
+import { getGitStatusSync } from '../../e2e-suite/lib/git-status-cache.mjs'
 import { ensureAutoBaseline, prepareBaselineFromHead } from '../../e2e-suite/lib/auto-baseline.mjs'
 import {
   findActiveRun,
@@ -502,4 +504,45 @@ test('delivery：tests/harness 等共享辅助目录豁免 frozen-test，真实�
   const realTestCheck = inspectDelivery(root, baseline, head)
   assert.equal(realTestCheck.issue, 'frozen-test')
   assert.equal(realTestCheck.file, 'tests/old.test.mjs')
+})
+
+test('isNewTestsOnly 支持 unittest：仅新增测试文件时只快跑新用例', t => {
+  const root = tmpProject({
+    'calc.py': 'def add(a, b):\n    return a + b\n',
+    'tests/test_existing.py': [
+      'import unittest',
+      'from calc import add',
+      'class ExistingTests(unittest.TestCase):',
+      '    def test_add(self):',
+      '        self.assertEqual(add(1, 2), 3)',
+      '',
+    ].join('\n'),
+  })
+  t.after(() => cleanup(root))
+  commitFixture(root)
+
+  const prep = prepareBaselineFromHead(root, { session: SESSION, requirement: 'init' })
+  assert.equal(prep.decision, 'pass', JSON.stringify(prep))
+
+  fs.writeFileSync(path.join(root, 'tests/test_new_only.py'), [
+    'import unittest',
+    'from calc import add',
+    'class NewOnlyTests(unittest.TestCase):',
+    '    def test_zero(self):',
+    '        self.assertEqual(add(0, 0), 0)',
+    '',
+  ].join('\n'))
+
+  const snap = getGitStatusSync(root, { fresh: true, needPrefix: true })
+  assert.deepEqual(
+    isNewTestsOnly(root, ['tests/test_new_only.py'], snap, { runner: 'unittest' }, protectionFor(root)),
+    ['tests/test_new_only.py'],
+  )
+
+  const r = runGate(root, { session: SESSION, allowBackgroundHandoff: true })
+  assert.equal(r.decision, 'pass', JSON.stringify(r))
+  assert.equal(r.reason, 'subset-green')
+  assert.equal(r.scope, 'subset')
+  assert.ok(['new-tests-only', 'affected'].includes(r.schedule?.reason), `unexpected schedule reason: ${r.schedule?.reason}`)
+  assert.deepEqual(runDetail(root, r.runId).attempts?.[0]?.targets, ['tests/test_new_only.py'])
 })

@@ -97,23 +97,54 @@ export function workspaceFileHashes(projectRoot, dirtyFiles) {
   }
 }
 
-const EPHEMERAL_ENV_RE = /^(?:E2E_RUN_|E2E_SUITE_(?:HOST|SESSION_ID|STOP_BG_MS|AUTO_BASELINE)|TEST_GATE_|PSModulePath|POWERSHELL_|PSExecutionPolicyPreference|PROMPT|SHLVL|OLDPWD|PWD|_|WT_|TERM|COLORTERM|VSCODE_|ANTIGRAVITY_|AGY_|CURSOR_|ZCODE_|CLAUDE_CODE_|CONEMU|MSYS|MINGW|__CF|npm_)/i
+const EPHEMERAL_ENV_RE = /^(?:E2E_RUN_|E2E_GATE_|E2E_AUTO_BASELINE_|E2E_UNITTEST_|E2E_PYTEST_|E2E_SUITE_(?:HOME|HOST|SESSION_ID|STOP_BG_MS|AUTO_BASELINE|AUTO_BG_FULL|SLOW_SUITE_MS)|TEST_GATE_|NODE_OPTIONS|NODE_V8_COVERAGE|NODE_TEST_CONTEXT|PYTEST_PLUGINS|PSModulePath|POWERSHELL_|PSExecutionPolicyPreference|PROMPT|SHLVL|OLDPWD|PWD|_|WT_|TERM|COLORTERM|SESSIONNAME|WINDOWID|CONSOLE|ITERM_|LC_TERMINAL|SSH_TTY|GPG_TTY|DISPLAY|XDG_SESSION_|SHELL_SESSION_ID|ORIGINAL_XDG_CURRENT_DESKTOP|VSCODE_|ANTIGRAVITY_|AGY_|CURSOR_|ZCODE_|CLAUDE_|CODEX_|GEMINI_|JETSKI_|HINDSIGHT_|CHROME_DEVTOOLS_MCP_|OPENCODE_|WORKBUDDY_|CONEMU|MSYS|MINGW|__CF|npm_|INIT_CWD|GIT_EXEC_PATH|GIT_PREFIX)/i
+const EPHEMERAL_PATH_SEG_RE = /(?:^|[\\/])(?:plugin_cli_shims|agy-plugin-cli-[^\\/]+)(?:[\\/]|$)/i
+
+export function normalizePathEnv(rawPath, env = process.env) {
+  if (typeof rawPath !== 'string' || !rawPath) return ''
+  const isWin = process.platform === 'win32'
+  const shimRaw = typeof env?.ANTIGRAVITY_PLUGIN_SHIM_DIR === 'string'
+    ? env.ANTIGRAVITY_PLUGIN_SHIM_DIR.trim().replace(/[\\/]+$/, '')
+    : ''
+  const shimCmp = shimRaw ? (isWin ? shimRaw.toLowerCase() : shimRaw) : ''
+  const seen = new Set()
+  const out = []
+  for (const part of rawPath.split(path.delimiter)) {
+    const cleaned = part.trim().replace(/[\\/]+$/, '')
+    if (!cleaned) continue
+    if (EPHEMERAL_PATH_SEG_RE.test(cleaned)) continue
+    const cmp = isWin ? cleaned.toLowerCase() : cleaned
+    if (shimCmp && cmp === shimCmp) continue
+    if (seen.has(cmp)) continue
+    seen.add(cmp)
+    out.push(isWin ? cmp : cleaned)
+  }
+  return out.join(path.delimiter)
+}
 
 // Keep only a digest. Ignored dotenv files can still affect the test process.
 export function runtimeKey(root) {
   try {
-    const h=crypto.createHash('sha256')
-    const envEntries = Object.keys(process.env)
-      .filter(k => !EPHEMERAL_ENV_RE.test(k))
-      .sort()
-      .map(k => [k, process.env[k]])
-    h.update(JSON.stringify([process.execPath,process.version,envEntries]))
-    for (const file of ['.env','.env.local','.env.test','.env.test.local']) {
-      const p=path.join(root,file)
-      const stat=fs.lstatSync(p,{throwIfNoEntry:false})
+    const h = crypto.createHash('sha256')
+    const isWin = process.platform === 'win32'
+    const envMap = new Map()
+    for (const k of Object.keys(process.env)) {
+      if (EPHEMERAL_ENV_RE.test(k)) continue
+      const val = process.env[k]
+      if (isWin && k.toUpperCase() === 'PATH') {
+        envMap.set('PATH', normalizePathEnv(val, process.env))
+      } else {
+        envMap.set(k, k === 'PATH' ? normalizePathEnv(val, process.env) : val)
+      }
+    }
+    const envEntries = [...envMap.entries()].sort((a, b) => a[0].localeCompare(b[0]))
+    h.update(JSON.stringify([process.execPath, process.version, process.platform, process.arch, envEntries]))
+    for (const file of ['.env', '.env.local', '.env.test', '.env.test.local']) {
+      const p = path.join(root, file)
+      const stat = fs.lstatSync(p, { throwIfNoEntry: false })
       if (!stat) continue
-      if (!stat.isFile() || stat.size>262144) return null
-      h.update(JSON.stringify([file,stat.size])).update(fs.readFileSync(p))
+      if (!stat.isFile() || stat.size > 262144) return null
+      h.update(JSON.stringify([file, stat.size])).update(fs.readFileSync(p))
     }
     return h.digest('hex')
   } catch { return null }
@@ -275,7 +306,7 @@ function existsAtCommit(projectRoot, commit, repoPath) {
 export function isNewTestsOnly(projectRoot, dirtyFiles, gitSnap, plan, protection, opts = {}) {
   if (!Array.isArray(dirtyFiles) || !dirtyFiles.length) return null
   if (!gitSnap?.ok || !gitSnap.isRepo || gitSnap.unparsed || !Array.isArray(gitSnap.entries) || !gitSnap.entries.length) return null
-  if (!plan || !['node-test', 'pytest'].includes(plan.runner)) return null
+  if (!plan || !['node-test', 'pytest', 'unittest'].includes(plan.runner)) return null
   if (plan.runner === 'node-test' && !isSafeNodeSubsetEntry(projectRoot)) return null
 
   const baseVerified = opts.baseVerifiedFiles && opts.currentHashes ? opts.baseVerifiedFiles : null

@@ -12,9 +12,10 @@
  *       previous-failure -> new-test -> unit/ -> fastest durationMs.
  */
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
-import { projectDir } from './project-store.mjs'
+import { atomicWriteFile, projectDir } from './project-store.mjs'
 
 export const CACHE_VERSION = 1
 const MAX_HASH_BYTES = 16 * 1024 * 1024
@@ -80,6 +81,8 @@ function realpathSafe(p) {
   return resolved
 }
 
+const VIRTUAL_FILE_RE = /^\[.+\]$/
+
 function normalizeRepoRel(projectRoot, filePath) {
   if (!filePath || typeof filePath !== 'string') return null
   const trimmed = filePath.trim()
@@ -91,7 +94,8 @@ function normalizeRepoRel(projectRoot, filePath) {
   const sep = path.sep
   if (!absCmp.startsWith(rootCmp + sep)) return null
   const rel = abs.slice(rootReal.length + 1).replace(/\\/g, '/')
-  if (!rel || rel === '.git' || rel.startsWith('.git/') || rel.startsWith('node_modules/') || rel.includes('/node_modules/')) {
+  const base = path.posix.basename(rel)
+  if (!rel || VIRTUAL_FILE_RE.test(base) || rel === '.git' || rel.startsWith('.git/') || rel.startsWith('node_modules/') || rel.includes('/node_modules/')) {
     return null
   }
   return rel
@@ -208,12 +212,7 @@ export function loadFileCache(projectRoot, runner) {
 }
 
 function writeCacheAtomic(projectRoot, data) {
-  const file = cachePath(projectRoot)
-  const dir = path.dirname(file)
-  fs.mkdirSync(dir, { recursive: true })
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`
-  fs.writeFileSync(tmp, JSON.stringify(data))
-  fs.renameSync(tmp, file)
+  atomicWriteFile(cachePath(projectRoot), JSON.stringify(data))
 }
 
 export function importFileCache(projectRoot, runner, snapshot, opts = {}) {
@@ -282,6 +281,7 @@ export function updateFileCache(projectRoot, runner, opts = {}) {
     fileDurations = null,
     executedFiles = [],
     caseEvents = [],
+    truncatedFiles = [],
     runProblem = null,
     allTestFiles = null,
   } = opts
@@ -290,6 +290,13 @@ export function updateFileCache(projectRoot, runner, opts = {}) {
   const now = new Date().toISOString()
   const memo = new Map()
   const caseStats = buildCaseStats(projectRoot, caseEvents)
+  const truncatedSet = new Set()
+  if (Array.isArray(truncatedFiles)) {
+    for (const f of truncatedFiles) {
+      const rel = normalizeRepoRel(projectRoot, f)
+      if (rel) truncatedSet.add(rel)
+    }
+  }
 
   // Determine the exact set of test files executed in this run.
   const touched = new Set()
@@ -376,6 +383,15 @@ export function updateFileCache(projectRoot, runner, opts = {}) {
       continue
     }
 
+    // Fail-closed: if dependency tracing hit its cap for this file, never cache 'passed'
+    // and evict any prior 'passed' entry so future runs stay sound.
+    if (truncatedSet.has(rel)) {
+      if (cache.files[rel] && cache.files[rel].outcome === 'passed') {
+        delete cache.files[rel]
+      }
+      continue
+    }
+
     // Only store 'passed' when we have verified non-empty runtime deps and real executed cases.
     if (stats.total > 0 && stats.passed > 0 && depsSet && depsSet.size > 0) {
       const deps = [...depsSet].sort()
@@ -457,7 +473,19 @@ export function planFromFileCache(projectRoot, runner, opts = {}) {
   const cachedEntries = Object.values(cache.files)
   const cachedCount = cachedEntries.length
 
+  const defaultParallelism = runner === 'node-test'
+    ? Math.min(16, Math.max(1, (typeof os.availableParallelism === 'function' ? os.availableParallelism() : (os.cpus()?.length || 2)) - 1))
+    : 1
+  const parallelism = Number.isInteger(opts.parallelism) && opts.parallelism > 0
+    ? opts.parallelism
+    : defaultParallelism
+
   if (!allTestFiles.length || cachedCount === 0) {
+    const estList = allTestFiles.map(() => DEFAULT_UNKNOWN_MS)
+    const serialEstimatedMs = estList.reduce((a, b) => a + b, 0)
+    const estimatedMs = estList.length
+      ? Math.max(DEFAULT_UNKNOWN_MS, Math.ceil(serialEstimatedMs / Math.min(parallelism, estList.length)))
+      : 0
     return {
       ready: false,
       configChanged: false,
@@ -468,7 +496,9 @@ export function planFromFileCache(projectRoot, runner, opts = {}) {
       freshFiles: [],
       staleReasons: Object.create(null),
       budgetedFiles: [],
-      estimatedMs: allTestFiles.length * DEFAULT_UNKNOWN_MS,
+      estimatedMs,
+      serialEstimatedMs,
+      parallelism,
       budgetedEstimatedMs: 0,
     }
   }
@@ -551,19 +581,32 @@ export function planFromFileCache(projectRoot, runner, opts = {}) {
     return a.localeCompare(b)
   })
 
-  let estimatedMs = 0
-  for (const rel of staleFiles) estimatedMs += estimateFileMs(rel)
+  const estimateWallMs = list => {
+    if (!list.length) return 0
+    let sum = 0
+    let max = 0
+    for (const rel of list) {
+      const est = estimateFileMs(rel)
+      sum += est
+      if (est > max) max = est
+    }
+    return Math.max(max, Math.ceil(sum / Math.min(parallelism, list.length)))
+  }
+
+  let serialEstimatedMs = 0
+  for (const rel of staleFiles) serialEstimatedMs += estimateFileMs(rel)
+  const estimatedMs = estimateWallMs(staleFiles)
 
   const budgetedFiles = []
   let budgetedEstimatedMs = 0
   const effectiveBudget = Number.isFinite(budgetMs) && budgetMs > 0 ? budgetMs : 25_000
   for (const rel of staleFiles) {
     if (budgetedFiles.length >= maxBudgetedCount) break
-    const est = estimateFileMs(rel)
     const isPrevFail = staleReasons[rel] === 'previous-failure'
-    if (budgetedFiles.length === 0 || isPrevFail || budgetedEstimatedMs + est <= effectiveBudget) {
+    const candidateWall = estimateWallMs([...budgetedFiles, rel])
+    if (budgetedFiles.length === 0 || isPrevFail || candidateWall <= effectiveBudget) {
       budgetedFiles.push(rel)
-      budgetedEstimatedMs += est
+      budgetedEstimatedMs = candidateWall
     }
   }
 
@@ -578,6 +621,8 @@ export function planFromFileCache(projectRoot, runner, opts = {}) {
     staleReasons,
     budgetedFiles,
     estimatedMs,
+    serialEstimatedMs,
+    parallelism,
     budgetedEstimatedMs,
   }
 }

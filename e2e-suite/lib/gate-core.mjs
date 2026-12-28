@@ -21,7 +21,7 @@
 import { reviewedAssertions, unresolved } from './expectations.mjs'
 import { inspectTests, guardEnvironment } from './test-safety.mjs'
 import { captureQaFacts, afterGate, captureReviewSnapshot, persistRunEvidence } from './qa-assistant.mjs'
-import { observeNode, observeUnittest, nodeFailures, nodeFailCount, checkEvidence, passedNames, observedPassedNames, observedFailureNames } from './evidence.mjs'
+import { observeNode, observeUnittest, observePytest, nodeFailures, nodeFailCount, checkEvidence, passedNames, observedPassedNames, observedFailureNames } from './evidence.mjs'
 import { observeMethods } from './method-evidence.mjs'
 import { nodeTargets } from './feedback.mjs'
 import { inspectDelivery, deliveryResult } from './delivery.mjs'
@@ -1179,6 +1179,7 @@ export function runGate(projectRoot, options = {}) {
             fileDurations: context.fileDurations || null,
             executedFiles: context.executedFiles || [],
             caseEvents: context.lastCaseEvents || [],
+            truncatedFiles: context.truncatedFiles || [],
             runProblem: context.lastRunProblem || null,
           })
         } catch {}
@@ -1930,6 +1931,20 @@ function estimateExpectedTotal(projectRoot, workspace, protection, selection, ex
       } finally {
         clearRunningProgress(projectRoot, progressId)
       }
+    } else if (plan.runner === 'pytest') {
+      const hasMethodProbe = Boolean((context.check?.targets || context.methods)?.length)
+      if (hasMethodProbe) writeRunningProgress(projectRoot, runProgressBase, progressId)
+      try {
+        result = observeMethods(plan.runner, context.check?.targets || context.methods, env =>
+          observePytest(extra => execute({ ...env, ...extra }), {
+            projectRoot,
+            skipDeps: hasMethodProbe,
+            baseEnv: env,
+            onTrace: casesFile => writeRunningProgress(projectRoot, { ...runProgressBase, casesFile }, progressId),
+          }), context.check?.testFiles)
+      } finally {
+        clearRunningProgress(projectRoot, progressId)
+      }
     } else {
       writeRunningProgress(projectRoot, runProgressBase,progressId)
       try {
@@ -1989,13 +2004,19 @@ function estimateExpectedTotal(projectRoot, workspace, protection, selection, ex
     if (result.fileDurations && typeof result.fileDurations === 'object') {
       context.fileDurations = Object.assign(context.fileDurations || Object.create(null), result.fileDurations)
     }
+    if (Array.isArray(result.truncatedFiles) && result.truncatedFiles.length) {
+      const prevTrunc = new Set(context.truncatedFiles || [])
+      for (const f of result.truncatedFiles) prevTrunc.add(f)
+      context.truncatedFiles = [...prevTrunc]
+    }
     if (Array.isArray(result.files) && result.files.length) {
       const prevFiles = new Set(context.executedFiles || [])
       for (const f of result.files) prevFiles.add(f)
       context.executedFiles = [...prevFiles]
     }
-    if (Array.isArray(caseEvents) && caseEvents.length) {
-      context.lastCaseEvents = caseEvents
+    const cacheCaseEvents = plan.runner === 'pytest' ? result.caseEvents : caseEvents
+    if (Array.isArray(cacheCaseEvents) && cacheCaseEvents.length) {
+      context.lastCaseEvents = cacheCaseEvents
     }
     context.lastRunProblem = problem || null
     attempts.push({ stage: 'test', scope: selection ? 'subset' : 'full', status: result.status,

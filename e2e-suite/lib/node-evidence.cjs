@@ -32,7 +32,9 @@ if (process.env.NODE_TEST_CONTEXT === 'child-v8' && process.env.E2E_GATE_TRACE &
   const origWriteFileSync = fs.writeFileSync
   const origMkdirSync = fs.mkdirSync
   const origRealpathNative = fs.realpathSync.native || fs.realpathSync
+  const MAX_READ_FILES = 500
   const readFiles = new Set()
+  let truncated = false
   const normCache = new Map()
   let rootReal = ''
   let rootCmp = ''
@@ -43,7 +45,7 @@ if (process.env.NODE_TEST_CONTEXT === 'child-v8' && process.env.E2E_GATE_TRACE &
     rootCmp = (isWin ? rootReal.toLowerCase() : rootReal).replace(/[\\/]+$/, '')
     const sep = path.sep
     const toRel = input => {
-      if (!input || typeof input === 'number' || readFiles.size >= 200) return null
+      if (!input || typeof input === 'number') return null
       let raw
       try {
         if (typeof input === 'string') raw = input
@@ -62,18 +64,24 @@ if (process.env.NODE_TEST_CONTEXT === 'child-v8' && process.env.E2E_GATE_TRACE &
         const cmp = isWin ? resolved.toLowerCase() : resolved
         if (cmp.startsWith(rootCmp + sep)) {
           const rel = resolved.slice(rootCmp.length + 1).replace(/\\/g, '/')
-          if (rel && rel !== '.git' && !rel.startsWith('.git/') && !rel.startsWith('node_modules/') && !rel.includes('/node_modules/')) {
+          const base = path.posix.basename(rel)
+          if (rel && !/^\[.+\]$/.test(base) && rel !== '.git' && !rel.startsWith('.git/') && !rel.startsWith('node_modules/') && !rel.includes('/node_modules/')) {
             res = rel
           }
         }
       } catch { res = null }
-      if (normCache.size < 500) normCache.set(raw, res)
+      if (normCache.size < 1000) normCache.set(raw, res)
       return res
     }
     const recordRead = input => {
-      if (readFiles.size >= 200) return
+      if (truncated) return
       const rel = toRel(input)
-      if (rel) readFiles.add(rel)
+      if (!rel || readFiles.has(rel)) return
+      if (readFiles.size >= MAX_READ_FILES) {
+        truncated = true
+        return
+      }
+      readFiles.add(rel)
     }
 
     const origReadFileSync = fs.readFileSync
@@ -106,6 +114,7 @@ if (process.env.NODE_TEST_CONTEXT === 'child-v8' && process.env.E2E_GATE_TRACE &
           file: testFile,
           durationMs: Math.max(0, endAt - startAt),
           readFiles: [...readFiles],
+          truncated,
         }))
       } catch {}
     }

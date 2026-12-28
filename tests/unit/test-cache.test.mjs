@@ -3,6 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import { spawnSync } from 'node:child_process'
 import { tmpProject, cleanup, commitFixture } from '../harness/project.mjs'
 import { runGate, stateFor, detect } from '../../e2e-suite/lib/gate-core.mjs'
 import {
@@ -211,7 +212,8 @@ test('Slow hub edit triggers file-cache-budgeted prioritizing unit tests within 
     scope: 'full', trigger: 'stop', durationMs: 60_000, module: '.', runner: 'node-test',
   })
 
-  // Seed realistic durations so cumulative estimate exceeds 5s budget (12 * 3s = 36s > 5s).
+  // Seed realistic durations: unit tests fit inside the 5s parallel wall-clock budget,
+  // while integration tests (6s each) genuinely exceed it regardless of CPU core count.
   const cache = loadFileCache(root, 'node-test')
   const fileDeps = {}
   const fileDurations = {}
@@ -219,7 +221,7 @@ test('Slow hub edit triggers file-cache-budgeted prioritizing unit tests within 
   const all = discoverTestFiles(root, 'node-test')
   for (const tf of all) {
     fileDeps[tf] = [tf, 'hub.mjs']
-    fileDurations[tf] = tf.includes('/unit/') ? 1000 : 5000
+    fileDurations[tf] = tf.includes('/unit/') ? 1000 : 6000
     const label = path.basename(tf, '.test.mjs')
     caseEvents.push({ file: tf, name: label, outcome: 'passed' })
   }
@@ -353,4 +355,210 @@ test('Environment variable and .env changes invalidate file cache', t => {
   assert.deepEqual(plan.staleFiles, ['tests/a.test.mjs'])
   assert.equal(plan.staleReasons['tests/a.test.mjs'], 'runtime-changed')
   assert.equal(cache.files['tests/a.test.mjs'].outcome, 'passed')
+})
+
+test('runtimeKey ignores Antigravity ephemeral PATH shims and IDE noise while keeping user env changes', t => {
+  const root = tmpProject({ 'package.json': JSON.stringify({ scripts: { test: 'node --test' } }) })
+  const keys = [
+    'PATH', 'Path', 'ANTIGRAVITY_PLUGIN_SHIM_DIR', 'SESSIONNAME',
+    'HINDSIGHT_API_LLM_MODEL', 'CLAUDE_SESSION_ID', 'CODEX_HOME', 'GEMINI_CLI_TEST',
+    'E2E_CACHE_TEST_FLAG',
+  ]
+  const saved = Object.fromEntries(keys.map(k => [k, Object.hasOwn(process.env, k) ? process.env[k] : undefined]))
+  t.after(() => {
+    for (const k of keys) {
+      if (saved[k] === undefined) delete process.env[k]
+      else process.env[k] = saved[k]
+    }
+    cleanup(root)
+  })
+
+  const basePath = process.env.PATH || process.env.Path || ''
+  delete process.env.Path
+  process.env.PATH = `${basePath}${path.delimiter}${path.join(root, 'plugin_cli_shims', 'agy-plugin-cli-111')}`
+  process.env.ANTIGRAVITY_PLUGIN_SHIM_DIR = path.join(root, 'custom-shim-a')
+  process.env.PATH += `${path.delimiter}${process.env.ANTIGRAVITY_PLUGIN_SHIM_DIR}`
+  process.env.SESSIONNAME = 'Console'
+  process.env.HINDSIGHT_API_LLM_MODEL = 'model-a'
+  process.env.CLAUDE_SESSION_ID = 'claude-1'
+  process.env.CODEX_HOME = 'C:/codex-a'
+  process.env.GEMINI_CLI_TEST = 'g1'
+  delete process.env.E2E_CACHE_TEST_FLAG
+  const k1 = runtimeKey(root)
+
+  // Mutate all ephemeral host/IDE vars and shim path + flip Path/PATH casing on Windows.
+  if (process.platform === 'win32') {
+    delete process.env.PATH
+    process.env.Path = `${path.join(root, 'plugin_cli_shims', 'agy-plugin-cli-222')}${path.delimiter}${basePath}${path.delimiter}${path.join(root, 'custom-shim-b')}`
+  } else {
+    process.env.PATH = `${path.join(root, 'plugin_cli_shims', 'agy-plugin-cli-222')}${path.delimiter}${basePath}${path.delimiter}${path.join(root, 'custom-shim-b')}`
+  }
+  process.env.ANTIGRAVITY_PLUGIN_SHIM_DIR = path.join(root, 'custom-shim-b')
+  process.env.SESSIONNAME = 'RDP-Tcp#0'
+  process.env.HINDSIGHT_API_LLM_MODEL = 'model-b'
+  process.env.CLAUDE_SESSION_ID = 'claude-2'
+  process.env.CODEX_HOME = 'C:/codex-b'
+  process.env.GEMINI_CLI_TEST = 'g2'
+  const k2 = runtimeKey(root)
+  assert.equal(k1, k2)
+
+  // User/app env var change must still invalidate runtimeKey.
+  process.env.E2E_CACHE_TEST_FLAG = 'user-override'
+  const k3 = runtimeKey(root)
+  assert.notEqual(k1, k3)
+})
+
+test('planFromFileCache estimates parallel wall-clock time for node-test and serial time for unittest', t => {
+  const root = tmpProject({
+    'package.json': JSON.stringify({ scripts: { test: 'node --test' } }),
+    'tests/a.test.mjs': 'export const a = 1\n',
+    'tests/b.test.mjs': 'export const b = 2\n',
+    'tests/c.test.mjs': 'export const c = 3\n',
+    'tests/d.test.mjs': 'export const d = 4\n',
+    'tests/test_a.py': 'def test_a(): pass\n',
+    'tests/test_b.py': 'def test_b(): pass\n',
+  })
+  t.after(() => cleanup(root))
+  const rt = runtimeKey(root)
+  const cfg = computeTrackedConfigHash(root)
+
+  const nodeFiles = ['tests/a.test.mjs', 'tests/b.test.mjs', 'tests/c.test.mjs', 'tests/d.test.mjs']
+  updateFileCache(root, 'node-test', {
+    runtimeFingerprint: rt,
+    trackedConfigHash: cfg,
+    executedFiles: nodeFiles,
+    fileDeps: Object.fromEntries(nodeFiles.map(f => [f, [f]])),
+    fileDurations: Object.fromEntries(nodeFiles.map(f => [f, 10_000])),
+    caseEvents: nodeFiles.map(f => ({ file: f, name: 'ok', outcome: 'passed' })),
+  })
+  const nodePlan = planFromFileCache(root, 'node-test', {
+    runtimeFingerprint: 'different-rt',
+    trackedConfigHash: cfg,
+    allTestFiles: nodeFiles,
+    parallelism: 4,
+    budgetMs: 15_000,
+  })
+  assert.equal(nodePlan.parallelism, 4)
+  assert.equal(nodePlan.serialEstimatedMs, 40_000)
+  assert.equal(nodePlan.estimatedMs, 10_000)
+  assert.ok(nodePlan.estimatedMs < nodePlan.serialEstimatedMs)
+  assert.equal(nodePlan.budgetedFiles.length, 4)
+
+  const pyFiles = ['tests/test_a.py', 'tests/test_b.py']
+  updateFileCache(root, 'unittest', {
+    runtimeFingerprint: rt,
+    trackedConfigHash: cfg,
+    executedFiles: pyFiles,
+    fileDeps: Object.fromEntries(pyFiles.map(f => [f, [f]])),
+    fileDurations: { 'tests/test_a.py': 4_000, 'tests/test_b.py': 6_000 },
+    caseEvents: pyFiles.map(f => ({ file: f, name: 'ok', outcome: 'passed' })),
+  })
+  const pyPlan = planFromFileCache(root, 'unittest', {
+    runtimeFingerprint: 'different-rt',
+    trackedConfigHash: cfg,
+    allTestFiles: pyFiles,
+  })
+  assert.equal(pyPlan.parallelism, 1)
+  assert.equal(pyPlan.serialEstimatedMs, 10_000)
+  assert.equal(pyPlan.estimatedMs, 10_000)
+})
+
+test('truncatedFiles is Fail-Closed and virtual [eval1] paths are rejected', t => {
+  const root = tmpProject({
+    'package.json': JSON.stringify({ scripts: { test: 'node --test' } }),
+    'a.mjs': 'export const a = 1\n',
+    'tests/a.test.mjs': "import test from 'node:test'; test('a', () => {})\n",
+  })
+  t.after(() => cleanup(root))
+  const rt = runtimeKey(root)
+  const cfg = computeTrackedConfigHash(root)
+
+  // First cache a healthy passed entry with a virtual [eval1] dep mixed in (must be dropped).
+  updateFileCache(root, 'node-test', {
+    runtimeFingerprint: rt,
+    trackedConfigHash: cfg,
+    executedFiles: ['tests/a.test.mjs'],
+    fileDeps: { 'tests/a.test.mjs': ['tests/a.test.mjs', 'a.mjs', '[eval1]'] },
+    fileDurations: { 'tests/a.test.mjs': 50 },
+    caseEvents: [{ file: 'tests/a.test.mjs', name: 'a', outcome: 'passed' }],
+  })
+  let cache = loadFileCache(root, 'node-test')
+  assert.equal(cache.files['tests/a.test.mjs'].outcome, 'passed')
+  assert.ok(!cache.files['tests/a.test.mjs'].deps.includes('[eval1]'))
+
+  // Re-run with truncatedFiles -> must evict prior passed entry (Fail-Closed).
+  updateFileCache(root, 'node-test', {
+    runtimeFingerprint: rt,
+    trackedConfigHash: cfg,
+    executedFiles: ['tests/a.test.mjs'],
+    fileDeps: { 'tests/a.test.mjs': ['tests/a.test.mjs', 'a.mjs'] },
+    fileDurations: { 'tests/a.test.mjs': 50 },
+    caseEvents: [{ file: 'tests/a.test.mjs', name: 'a', outcome: 'passed' }],
+    truncatedFiles: ['tests/a.test.mjs'],
+  })
+  cache = loadFileCache(root, 'node-test')
+  assert.equal(cache.files['tests/a.test.mjs'], undefined)
+})
+
+test('pytest runtime dep tracing warms file cache, skips unrelated edits, and selects only affected file', t => {
+  const probe = spawnSync('python', ['-m', 'pytest', '--version'], { encoding: 'utf8', windowsHide: true })
+  if (probe.status !== 0) {
+    t.skip('pytest not installed')
+    return
+  }
+  const root = tmpProject({
+    'pytest.ini': '[pytest]\ntestpaths = tests\n',
+    'consts.py': 'FACTOR = 3\n',
+    'calc.py': 'from consts import FACTOR\ndef mul(x):\n    return x * FACTOR\n',
+    'unused.py': 'UNUSED = 1\n',
+    'cfg.json': JSON.stringify({ tag: 'alpha' }),
+    'tests/test_calc.py': [
+      'import json',
+      'from pathlib import Path',
+      'from calc import mul',
+      'def test_mul():',
+      '    assert mul(4) == 12',
+      '    assert json.loads(Path("cfg.json").read_text(encoding="utf-8"))["tag"] == "alpha"',
+      '',
+    ].join('\n'),
+    'tests/test_other.py': [
+      'def test_other():',
+      '    assert 2 + 2 == 4',
+      '',
+    ].join('\n'),
+  })
+  t.after(() => cleanup(root))
+  commitFixture(root)
+
+  const planInfo = detect(root)
+  assert.equal(planInfo.runner, 'pytest')
+
+  const prep = runGate(root, { prepare: true })
+  assert.equal(prep.decision, 'pass', JSON.stringify(prep))
+
+  const cache = loadFileCache(root, 'pytest')
+  const calcDeps = cache.files['tests/test_calc.py']?.deps || []
+  const otherDeps = cache.files['tests/test_other.py']?.deps || []
+  assert.equal(cache.files['tests/test_calc.py']?.outcome, 'passed')
+  assert.ok(calcDeps.includes('calc.py'), JSON.stringify(calcDeps))
+  assert.ok(calcDeps.includes('consts.py'), JSON.stringify(calcDeps))
+  assert.ok(calcDeps.includes('cfg.json'), JSON.stringify(calcDeps))
+  assert.ok(!otherDeps.includes('calc.py'))
+
+  // Unrelated edit -> verified-unchanged (zero tests rerun).
+  fs.writeFileSync(path.join(root, 'unused.py'), 'UNUSED = 2\n')
+  markEdit(root, 'unused.py')
+  const skipRun = runGate(root, {})
+  assert.equal(skipRun.decision, 'pass')
+  assert.equal(skipRun.reason, 'verified-unchanged')
+
+  // Editing cfg.json invalidates ONLY tests/test_calc.py.
+  fs.writeFileSync(path.join(root, 'cfg.json'), JSON.stringify({ tag: 'beta' }))
+  const cachePlan = planFromFileCache(root, 'pytest', {
+    runtimeFingerprint: cache.runtimeFingerprint,
+    trackedConfigHash: computeTrackedConfigHash(root),
+    allTestFiles: discoverTestFiles(root, 'pytest'),
+  })
+  assert.deepEqual(cachePlan.staleFiles, ['tests/test_calc.py'])
+  assert.equal(cachePlan.staleReasons['tests/test_calc.py'], 'dep-changed')
 })

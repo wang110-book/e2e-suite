@@ -1,9 +1,12 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
+import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 
 const probe = fileURLToPath(new URL('./node-evidence.cjs', import.meta.url)).replaceAll('\\', '/')
+const pytestDepsPluginSrc = fileURLToPath(new URL('./e2e_pytest_deps.py', import.meta.url))
+const VIRTUAL_FILE_RE = /^\[.+\]$/
 
 // 保留项目自己的包管理器、参数、测试范围。默认 Node 隔离模式下每个文件有独立工作进程。
 import { safeRmSync } from './project-store.mjs'
@@ -27,7 +30,8 @@ function toRepoRel(filePath, rootCmp) {
     try { realFull = fs.realpathSync(realFull) } catch {}
   }
   const rel = realFull.slice(base.length + 1).replace(/\\/g, '/')
-  if (!rel || rel === '.git' || rel.startsWith('.git/') || rel.startsWith('node_modules/') || rel.includes('/node_modules/')) return null
+  const baseName = path.posix.basename(rel)
+  if (!rel || VIRTUAL_FILE_RE.test(baseName) || rel === '.git' || rel.startsWith('.git/') || rel.startsWith('node_modules/') || rel.includes('/node_modules/')) return null
   return rel
 }
 
@@ -37,9 +41,13 @@ function collectV8CovDeps(jsonPath, rootCmp, targetSet) {
     const scripts = Array.isArray(data?.result) ? data.result : []
     for (const s of scripts) {
       if (!s || typeof s.url !== 'string' || !s.url.startsWith('file://')) continue
+      if (s.url.includes('evalmachine.')) continue
       if (!Array.isArray(s.functions) || !s.functions.some(fn => Array.isArray(fn?.ranges) && fn.ranges.some(r => r && r.count > 0))) continue
       let fsPath
       try { fsPath = fileURLToPath(s.url) } catch { continue }
+      const baseName = path.basename(fsPath)
+      if (VIRTUAL_FILE_RE.test(baseName) || baseName === 'evalmachine.<anonymous>') continue
+      if (!fs.existsSync(fsPath)) continue
       const rel = toRepoRel(fsPath, rootCmp)
       if (rel) targetSet.add(rel)
     }
@@ -120,12 +128,14 @@ export function observeNode(execute, replay = false, hooks = {}) {
 
     let fileDeps = null
     let fileDurations = null
+    let truncatedFiles = []
     if (projectRoot) {
       try {
         const rootCmp = canonicalPath(projectRoot)
         const pidToRel = new Map()
         const depSets = new Map()
         const durMap = Object.create(null)
+        const truncatedSet = new Set()
         for (const rec of records) {
           const rel = toRepoRel(rec.file, rootCmp)
           if (!rel) continue
@@ -146,9 +156,10 @@ export function observeNode(execute, replay = false, hooks = {}) {
               if (!rel) continue
               if (!depSets.has(rel)) depSets.set(rel, new Set([rel]))
               const set = depSets.get(rel)
+              if (info.truncated === true) truncatedSet.add(rel)
               if (Array.isArray(info.readFiles)) {
                 for (const rf of info.readFiles) {
-                  if (typeof rf === 'string' && rf && !rf.startsWith('.git/') && !rf.startsWith('node_modules/') && !rf.includes('/node_modules/')) {
+                  if (typeof rf === 'string' && rf && !VIRTUAL_FILE_RE.test(path.posix.basename(rf)) && !rf.startsWith('.git/') && !rf.startsWith('node_modules/') && !rf.includes('/node_modules/')) {
                     set.add(rf.replace(/\\/g, '/'))
                   }
                 }
@@ -195,6 +206,7 @@ export function observeNode(execute, replay = false, hooks = {}) {
           for (const [rel, set] of depSets) fileDeps[rel] = [...set].sort()
         }
         if (Object.keys(durMap).length > 0) fileDurations = durMap
+        if (truncatedSet.size > 0) truncatedFiles = [...truncatedSet].sort()
       } catch {}
     }
 
@@ -204,6 +216,7 @@ export function observeNode(execute, replay = false, hooks = {}) {
       timing,
       ...(fileDeps ? { fileDeps } : {}),
       ...(fileDurations ? { fileDurations } : {}),
+      ...(truncatedFiles.length ? { truncatedFiles } : {}),
     }
   } finally {
     safeRmSync(dir)
@@ -239,10 +252,12 @@ export function observeUnittest(execute, hooks = {}) {
     const files = [...new Set(caseEvents.map(e => e.file).filter(Boolean))]
     let fileDeps = null
     let fileDurations = null
+    let truncatedFiles = []
     if (depsFile && fs.existsSync(depsFile)) {
       try {
         const depSets = new Map()
         const durMap = Object.create(null)
+        const truncatedSet = new Set()
         for (const line of fs.readFileSync(depsFile, 'utf8').split('\n')) {
           if (!line.trim()) continue
           try {
@@ -251,6 +266,7 @@ export function observeUnittest(execute, hooks = {}) {
             const rel = normPath(info.file)
             if (!depSets.has(rel)) depSets.set(rel, new Set([rel]))
             const set = depSets.get(rel)
+            if (info.truncated === true) truncatedSet.add(rel)
             if (Array.isArray(info.deps)) {
               for (const d of info.deps) {
                 if (typeof d === 'string' && d) set.add(normPath(d))
@@ -266,6 +282,7 @@ export function observeUnittest(execute, hooks = {}) {
           for (const [rel, set] of depSets) fileDeps[rel] = [...set].sort()
         }
         if (Object.keys(durMap).length > 0) fileDurations = durMap
+        if (truncatedSet.size > 0) truncatedFiles = [...truncatedSet].sort()
       } catch {}
     }
     return {
@@ -275,6 +292,93 @@ export function observeUnittest(execute, hooks = {}) {
       timing: { elapsedMs: Math.max(0, end - start) },
       ...(fileDeps ? { fileDeps } : {}),
       ...(fileDurations ? { fileDurations } : {}),
+      ...(truncatedFiles.length ? { truncatedFiles } : {}),
+    }
+  } finally {
+    safeRmSync(dir)
+  }
+}
+
+function parsePytestDepsArtifacts(casesFile, depsFile) {
+  let caseEvents = []
+  try {
+    caseEvents = fs.readFileSync(casesFile, 'utf8').trim().split('\n').filter(Boolean).map(line => {
+      try { return JSON.parse(line) } catch { return null }
+    }).filter(Boolean)
+  } catch { caseEvents = [] }
+  const files = [...new Set(caseEvents.map(e => e.file).filter(Boolean))]
+  let fileDeps = null
+  let fileDurations = null
+  let truncatedFiles = []
+  if (depsFile && fs.existsSync(depsFile)) {
+    try {
+      const depSets = new Map()
+      const durMap = Object.create(null)
+      const truncatedSet = new Set()
+      for (const line of fs.readFileSync(depsFile, 'utf8').split('\n')) {
+        if (!line.trim()) continue
+        try {
+          const info = JSON.parse(line)
+          if (!info || typeof info.file !== 'string' || !info.file) continue
+          const rel = normPath(info.file)
+          if (!depSets.has(rel)) depSets.set(rel, new Set([rel]))
+          const set = depSets.get(rel)
+          if (info.truncated === true) truncatedSet.add(rel)
+          if (Array.isArray(info.deps)) {
+            for (const d of info.deps) {
+              if (typeof d === 'string' && d) set.add(normPath(d))
+            }
+          }
+          if (typeof info.durationMs === 'number' && Number.isFinite(info.durationMs) && info.durationMs >= 0) {
+            durMap[rel] = (durMap[rel] || 0) + Math.round(info.durationMs)
+          }
+        } catch {}
+      }
+      if (depSets.size > 0) {
+        fileDeps = Object.create(null)
+        for (const [rel, set] of depSets) fileDeps[rel] = [...set].sort()
+      }
+      if (Object.keys(durMap).length > 0) fileDurations = durMap
+      if (truncatedSet.size > 0) truncatedFiles = [...truncatedSet].sort()
+    } catch {}
+  }
+  return { caseEvents, files, fileDeps, fileDurations, truncatedFiles }
+}
+
+export function observePytest(execute, hooks = {}) {
+  const projectRoot = hooks?.projectRoot ? path.resolve(hooks.projectRoot) : ''
+  if (!projectRoot || hooks?.skipDeps) return execute({})
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-pytest-deps-'))
+  const casesFile = path.join(dir, 'cases.jsonl')
+  const depsFile = path.join(dir, 'deps.jsonl')
+  const plugin = 'e2e_pytest_deps_' + randomUUID().replaceAll('-', '')
+  const start = Date.now()
+  if (typeof hooks?.onTrace === 'function') {
+    try { hooks.onTrace(casesFile) } catch {}
+  }
+  try {
+    fs.copyFileSync(pytestDepsPluginSrc, path.join(dir, plugin + '.py'))
+    const baseEnv = hooks?.baseEnv && typeof hooks.baseEnv === 'object' ? hooks.baseEnv : {}
+    const existingPlugins = baseEnv.PYTEST_PLUGINS ?? process.env.PYTEST_PLUGINS
+    const existingPyPath = baseEnv.PYTHONPATH ?? process.env.PYTHONPATH
+    const env = {
+      E2E_PYTEST_DEPS_FILE: depsFile,
+      E2E_PYTEST_CASES_FILE: casesFile,
+      E2E_PYTEST_ROOT: projectRoot,
+      PYTEST_PLUGINS: [existingPlugins, plugin].filter(Boolean).join(','),
+      PYTHONPATH: [dir, existingPyPath].filter(Boolean).join(path.delimiter),
+    }
+    const result = execute(env)
+    const end = Date.now()
+    const { caseEvents, files, fileDeps, fileDurations, truncatedFiles } = parsePytestDepsArtifacts(casesFile, depsFile)
+    return {
+      ...result,
+      caseEvents,
+      files,
+      timing: { elapsedMs: Math.max(0, end - start) },
+      ...(fileDeps ? { fileDeps } : {}),
+      ...(fileDurations ? { fileDurations } : {}),
+      ...(truncatedFiles.length ? { truncatedFiles } : {}),
     }
   } finally {
     safeRmSync(dir)
