@@ -61,7 +61,8 @@ export function observeNode(execute, replay = false, hooks = {}) {
   const trace = path.join(dir, 'files.jsonl')
   const casesFile = trace + '.cases'
   const projectRoot = hooks?.projectRoot ? path.resolve(hooks.projectRoot) : ''
-  const covDir = projectRoot ? path.join(dir, 'v8-cov') : ''
+  const collectV8 = Boolean(projectRoot && !hooks?.skipV8Coverage && !process.env.NODE_V8_COVERAGE)
+  const covDir = collectV8 ? path.join(dir, 'v8-cov') : ''
   const depsDir = projectRoot ? path.join(dir, 'deps') : ''
   if (covDir) fs.mkdirSync(covDir, { recursive: true })
   if (depsDir) fs.mkdirSync(depsDir, { recursive: true })
@@ -84,8 +85,10 @@ export function observeNode(execute, replay = false, hooks = {}) {
       E2E_GATE_TRACE: trace,
     }
     if (projectRoot) {
-      env.NODE_V8_COVERAGE = covDir
-      env.E2E_GATE_COV_DIR = covDir
+      if (collectV8) {
+        env.NODE_V8_COVERAGE = covDir
+        env.E2E_GATE_COV_DIR = covDir
+      }
       env.E2E_GATE_DEPS_DIR = depsDir
       env.E2E_GATE_PROJECT_ROOT = projectRoot
     }

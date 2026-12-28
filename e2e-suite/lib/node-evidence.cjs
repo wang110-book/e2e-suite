@@ -24,8 +24,10 @@ if (process.env.NODE_TEST_CONTEXT === 'child-v8' && process.env.E2E_GATE_TRACE &
   delete process.env.E2E_GATE_COV_DIR
   delete process.env.E2E_GATE_DEPS_DIR
   delete process.env.E2E_GATE_PROJECT_ROOT
-  delete process.env.NODE_V8_COVERAGE
   if (process.env.E2E_GATE_METHOD_SPEC) require('./node-method-probe.cjs')
+  // Only strip NODE_V8_COVERAGE when it was injected by e2e-suite's own file-cache tracer
+  // (never erase user-configured NODE_V8_COVERAGE, and always let node-method-probe see it first).
+  if (covDir) delete process.env.NODE_V8_COVERAGE
 
   const origWriteFileSync = fs.writeFileSync
   const origMkdirSync = fs.mkdirSync

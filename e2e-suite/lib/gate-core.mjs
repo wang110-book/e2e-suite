@@ -1909,10 +1909,12 @@ function estimateExpectedTotal(projectRoot, workspace, protection, selection, ex
     }
     let result
     if (plan.runner === 'node-test') {
+      const hasMethodProbe = Boolean((context.check?.targets || context.methods)?.length)
       try {
         result = observeMethods(plan.runner, context.check?.targets || context.methods, env =>
           observeNode(extra => execute({ ...env, ...extra }), !!context.replayFile, {
             projectRoot,
+            skipV8Coverage: hasMethodProbe || Boolean(process.env.NODE_V8_COVERAGE),
             onTrace: casesFile => writeRunningProgress(projectRoot, { ...runProgressBase, casesFile },progressId),
           }), context.check?.testFiles)
       } finally {
