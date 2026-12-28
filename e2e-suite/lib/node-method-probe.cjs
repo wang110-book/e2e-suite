@@ -47,7 +47,8 @@ if (process.env.NODE_TEST_CONTEXT === 'child-v8' && process.env.E2E_GATE_METHOD_
     }
     // Precise coverage 与用户已有的覆盖收集共用 V8 计数器，不能重置或消费用户数据。
     const coverageFlag = /^--(?:experimental-)?test-coverage(?:=|$)/
-    if (process.env.NODE_V8_COVERAGE || process.execArgv.some(arg => coverageFlag.test(arg)) ||
+    const userV8Cov = process.env.NODE_V8_COVERAGE && process.env.NODE_V8_COVERAGE !== process.env.E2E_GATE_OWN_CHILD_COV
+    if (userV8Cov || process.execArgv.some(arg => coverageFlag.test(arg)) ||
         /(?:^|\s)--(?:experimental-)?test-coverage(?:=|\s|$)/.test(process.env.NODE_OPTIONS || '')) {
       issue = 'existing-coverage'
       throw Error('coverage collection already configured')

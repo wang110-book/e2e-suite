@@ -1001,8 +1001,16 @@ export function runStep(projectRoot, s) {
     maxBuffer: 64 * 1024 * 1024,
   }
   opts.env = { ...process.env, ...s.env }
-  // 嵌套 node --test 不能继承外层测试进程标识，否则子运行器可能直接跳过。
+  // 嵌套 node --test 不能继承外层测试进程标识，否则子运行器可能直接跳过；
+  // 也不得继承外层 file-cache 注入的子进程 V8 覆盖目录（否则会冲突并禁用内层方法探针/覆盖收集）。
   delete opts.env.NODE_TEST_CONTEXT
+  if (opts.env.NODE_V8_COVERAGE && opts.env.E2E_GATE_OWN_CHILD_COV &&
+      opts.env.NODE_V8_COVERAGE === opts.env.E2E_GATE_OWN_CHILD_COV && !s.env?.NODE_V8_COVERAGE) {
+    // Node forwards process.env.NODE_V8_COVERAGE unless explicitly overridden with an empty string.
+    opts.env.NODE_V8_COVERAGE = ''
+    delete opts.env.E2E_GATE_OWN_CHILD_COV
+    opts.env.E2E_GATE_NO_CHILD_COV = '1'
+  }
   const res = isCmdShell
     ? spawnSync([s.cmd, ...(s.args || []).map(quoteCmdArg)].join(' '), { ...opts, shell: true })
     : spawnSync(s.cmd, s.args || [], opts)
@@ -2118,11 +2126,13 @@ function estimateExpectedTotal(projectRoot, workspace, protection, selection, ex
     let result
     if (plan.runner === 'node-test') {
       const hasMethodProbe = Boolean((context.check?.targets || context.methods)?.length)
+      const outerGateCov = Boolean(process.env.NODE_V8_COVERAGE && process.env.E2E_GATE_OWN_CHILD_COV &&
+        process.env.NODE_V8_COVERAGE === process.env.E2E_GATE_OWN_CHILD_COV)
       try {
         result = observeMethods(plan.runner, context.check?.targets || context.methods, env =>
           observeNode(extra => execute({ ...env, ...extra }), !!context.replayFile, {
             projectRoot,
-            skipV8Coverage: hasMethodProbe || Boolean(process.env.NODE_V8_COVERAGE),
+            skipV8Coverage: hasMethodProbe || Boolean(process.env.NODE_V8_COVERAGE && !outerGateCov),
             changedLinesByFile: diffChangedLines,
             onTrace: casesFile => writeRunningProgress(projectRoot, { ...runProgressBase, casesFile },progressId),
           }), context.check?.testFiles)

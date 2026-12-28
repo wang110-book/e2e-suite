@@ -30,7 +30,10 @@ if (process.env.NODE_TEST_CONTEXT === 'child-v8' && process.env.E2E_GATE_TRACE &
   if (process.env.E2E_GATE_METHOD_SPEC) require('./node-method-probe.cjs')
   // Only strip NODE_V8_COVERAGE when it was injected by e2e-suite's own file-cache tracer
   // (never erase user-configured NODE_V8_COVERAGE, and always let node-method-probe see it first).
-  if (covDir) delete process.env.NODE_V8_COVERAGE
+  if (covDir) {
+    delete process.env.NODE_V8_COVERAGE
+    delete process.env.E2E_GATE_OWN_CHILD_COV
+  }
 
   const origWriteFileSync = fs.writeFileSync
   const origMkdirSync = fs.mkdirSync
@@ -146,17 +149,25 @@ if (process.env.NODE_TEST_CONTEXT === 'child-v8' && process.env.E2E_GATE_TRACE &
   const inheritedEnv = extra => {
     const out = { ...process.env, ...(extra || {}) }
     if ('NODE_TEST_CONTEXT' in out) delete out.NODE_TEST_CONTEXT
-    if (childCovDir && !(extra && 'NODE_V8_COVERAGE' in extra)) {
-      out.NODE_V8_COVERAGE = ensureChildCovDir()
+    if (childCovDir && !(extra && ('NODE_V8_COVERAGE' in extra || 'E2E_GATE_NO_CHILD_COV' in extra))) {
+      const cDir = ensureChildCovDir()
+      out.NODE_V8_COVERAGE = cDir
+      out.E2E_GATE_OWN_CHILD_COV = cDir
     }
     return out
   }
   const mergeExplicitEnv = envObj => {
     if (!envObj || typeof envObj !== 'object') return inheritedEnv()
-    if ('NODE_V8_COVERAGE' in envObj || 'E2E_GATE_TRACE' in envObj) return envObj
+    if ('NODE_V8_COVERAGE' in envObj || 'E2E_GATE_TRACE' in envObj ||
+        'E2E_GATE_METHOD_DIR' in envObj || 'E2E_GATE_METHOD_SPEC' in envObj ||
+        'E2E_GATE_NO_CHILD_COV' in envObj) return envObj
     const copy = { ...envObj }
     if (copy.NODE_TEST_CONTEXT === 'child-v8') delete copy.NODE_TEST_CONTEXT
-    if (childCovDir) copy.NODE_V8_COVERAGE = ensureChildCovDir()
+    if (childCovDir) {
+      const cDir = ensureChildCovDir()
+      copy.NODE_V8_COVERAGE = cDir
+      copy.E2E_GATE_OWN_CHILD_COV = cDir
+    }
     return copy
   }
   const cp = require('node:child_process')
