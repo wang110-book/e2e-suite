@@ -17,6 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { compareVersions, validate as validateSemver } from '../e2e-suite/lib/vendor/compare-versions.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const HOME = os.homedir();
@@ -38,9 +39,8 @@ const PKG_DST = path.join(REPO, 'e2e-suite');
 
 // 已安装插件的实际路径：从 installed_plugins.json 解析，版本升级后不用改这个文件
 function compareSemver(a, b) {
-  const pa = a.split('.').map(Number), pb = b.split('.').map(Number);
-  for (let i = 0; i < 3; i++) if (pa[i] !== pb[i]) return pa[i] - pb[i];
-  return 0;
+  if (!validateSemver(a) || !validateSemver(b)) return 0;
+  return compareVersions(a, b);
 }
 function installedPluginRoot(idWanted) {
   try {

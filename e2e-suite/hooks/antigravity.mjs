@@ -228,16 +228,63 @@ async function handle(input) {
   const event = input.hookEventName
   const stop = event === 'Stop'
   const pre = event === 'PreInvocation'
-  const reply = stop ? {decision:'stop'} : {}
-  if ((!stop && !pre && event !== 'PostToolUse') || input.error) return reply
-  if (!stop && !pre && !writes.has(input.toolCall?.name)) return reply
-  if (stop && (input.fullyIdle !== true || !completed.has(input.terminationReason) ||
-      (input.rootConversationId && input.rootConversationId !== input.conversationId))) return reply
+  const preTool = event === 'PreToolUse'
+  const reply = stop ? {decision:'stop'} : preTool ? {decision:'allow'} : {}
+  if ((!stop && !pre && !preTool && event !== 'PostToolUse') || input.error) return reply
   if (!Array.isArray(input.workspacePaths)) return reply
   const roots = [...new Set(input.workspacePaths.map(localPath).filter(root=>
     root && root !== path.parse(root).root && statSafe(root)?.isDirectory()))].sort((a,b)=>b.length-a.length)
   if (!roots.length) return reply
   const conversation = input.rootConversationId || input.conversationId
+  if (preTool) {
+    if (input.toolCall?.name !== 'run_command') return { decision: 'allow' }
+    try {
+      const [{ hostSession }, { evaluateGitCommandGate }] = await Promise.all([
+        import('../lib/project-store.mjs'),
+        import('../lib/git-command-guard.mjs'),
+      ])
+      const session = hostSession() || (typeof conversation === 'string' && conversation ? conversation : undefined)
+      const cmdLine = input.toolCall?.args?.CommandLine || ''
+      const res = evaluateGitCommandGate(cmdLine, {
+        cwd: localPath(input.cwd) || roots[0],
+        workspacePaths: roots,
+        session,
+        host: 'antigravity',
+      })
+      if (res.warning) warn(res.warning)
+      if (res.decision === 'deny') {
+        return { decision: 'deny', reason: res.message || 'e2e-suite 提交前/推送前验证未通过。' }
+      }
+      return { decision: 'allow' }
+    } catch (e) {
+      warn('PreToolUse 门禁异常，已放行。' + (e?.message || e))
+      return { decision: 'allow' }
+    }
+  }
+  if (!stop && !pre && event === 'PostToolUse' && input.toolCall?.name === 'run_command') {
+    try {
+      const [{ hostSession, settingsFor }, { parseGitIntent }, { findRoot }, { maybeAutoAdvanceBaseline }] = await Promise.all([
+        import('../lib/project-store.mjs'),
+        import('../lib/git-command-guard.mjs'),
+        import('../lib/gate-core.mjs'),
+        import('../lib/baseline-advance.mjs'),
+      ])
+      const session = hostSession() || (typeof conversation === 'string' && conversation ? conversation : undefined)
+      const intent = parseGitIntent(input.toolCall?.args?.CommandLine || '', {
+        cwd: localPath(input.cwd) || roots[0],
+        workspacePaths: roots,
+      })
+      if (intent.matched && intent.action === 'commit' && !intent.dryRun) {
+        const projectRoot = findRoot(intent.targetDir)
+        const { values } = settingsFor(projectRoot, session)
+        maybeAutoAdvanceBaseline(projectRoot, { session, gateMode: values.gateMode || 'smart' })
+      }
+    } catch {}
+    return {}
+  }
+  if (!stop && !pre && !writes.has(input.toolCall?.name)) return reply
+  if (stop && (input.fullyIdle !== true || !completed.has(input.terminationReason) ||
+      (input.rootConversationId && input.rootConversationId !== input.conversationId))) return reply
   if (pre) {
     const convKey = typeof conversation === 'string' && conversation ? conversation : ''
     const lines = await drainNotices(roots, convKey)

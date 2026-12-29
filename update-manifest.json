@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
   "root": "e2e-suite",
-  "version": "1.5.3",
-  "tag": "v1.5.3",
-  "generatedAt": "2026-12-29T09:33:23.575Z",
-  "notes": "### 控制面板全面视觉重构\n- **统一对齐检查更新弹窗设计语言**：抽离并复用双层表层节奏（外层 `var(--paper)` + 内嵌 `var(--surface)`）、圆形语义图标徽章（`.state-icon`）、细边语义标签与信息芯片（`.pill` / `.info-chip`）、图标引导提示条（`.callout`）、统一底栏（`.panel-footer`）与骨架/状态卡（`.skel-*` / `.state-card`），共享统一 Lucide 风格 SVG 图标库。\n- **全视图一致性升级**：重构主状态卡（移除左侧粗彩条改为内嵌状态块与底栏）、总览 KPI 与趋势图、项目选择器、运行记录详情卡头、测试用例与保护基线详情弹窗、项目设置及全局设置页；修复侧栏导航重复图标与 390px 移动分段导航栏间距。\n- **兼容性与无障碍优化**：补充旧版 WebView 的 `prefers-color-scheme: dark` 回退变量并保留宿主动态主题覆盖；将 `<= 768px` 顶栏按钮触控高度提升至 `44px`（`design.py verify` 0 错误、0 建议性警告）。",
+  "version": "1.6.0",
+  "tag": "v1.6.0",
+  "generatedAt": "2026-12-29T14:50:31.259Z",
+  "notes": "### 提交前 / 推送前门禁（`PreToolUse`）\n- **双宿主事前把关**：Antigravity（`run_command`）与 ZCode（`Bash`）接入共享 `git-command-guard.mjs`（基于 Vendored MIT `shell-quote` + PowerShell 前置适配），精准识别 `git commit`（含 `--amend`）/ `git push`、`cd` / `Set-Location` / `git -C` 目标目录与部分暂存（`git add -p` 错位拦截）。\n- **防绕过与零重跑闭环**：拒绝对 `--no-verify` / `-n` 放行（仅豁免 `--dry-run` 与 `TEST_GATE_SKIP=1`），并在 `commit → push → Stop` 全链路共享只读树指纹 CAS 快照实现 0 秒放行。\n\n### 精准 CAS 缓存与消除重复全量\n- **树内容寻址脱钩 `commit SHA`**：`workspaceEnvKey` 移除易变的 `commit SHA` 与基线 UUID，改绑只读 `computeTreeDigest`（`git ls-files --stage -z` / `git ls-tree -r -z` + 无 `-w` 的 `git hash-object`）。\n- **消除 `shared-config` / `shared-code` 全绿死循环**：`FULL_PASSED_DELIVERY_ESCALATIONS` 补齐 `shared-config` 与 `shared-code`，确保全量跑绿后正确清理 `dirty` 与 `pending-edit.json` 并固化复用快照。\n- **`package.json` 语义哈希与杂文件隔离**：仅对运行时关键字段求哈希（改 `version` / `description` 等纯元数据不废缓存、不升档全量），支持 Monorepo 子包作用域隔离；忽略无关未跟踪工具元文件；修复外层 `NODE_V8_COVERAGE` 隔离与 `effectiveBudgeted` 缩放问题。\n\n### 自动基线推进、并发锁与分支隔离\n- **提交后自动 Carryforward 推进**：提交落盘并验证通过后，自动以零重跑方式将 `protection.json` 推进至新 `HEAD`；受保护测试发生未批准改动时坚决返回 `frozen-test` 拒绝自动推进。\n- **跨进程锁、分支隔离与召回率监控**：新增 `withFileLock`（`open('wx')` + PID 存活探测 + 过期 TTL 回收）保护共享状态；按 `protection-branches/` 隔离切换分支基线；新增建议性 `selectionRecall` 逃逸率度量（`< 90%` 输出提醒，不篡改门禁判定）。\n\n### 开源组件替换与结构化输出\n- **零依赖 MIT Vendor 库**：引入 `shell-quote`、`picomatch`、`compare-versions`、`parse-diff`（附完整 `LICENSE.*`），替换手搓 glob / semver / diff 解析逻辑。\n- **运行器原生结构化输出与选测委派**：新增 Go `-v -json`、Vitest / Jest JSON、Mocha JSON、pytest JUnit XML 与 .NET TRX 解析；`stripAnsi` 切换为 `util.stripVTControlCharacters`；`discoverTestFiles` 优先使用 `git ls-files` 遵循 `.gitignore`；增强 Vitest `--changed` / Jest `--onlyChanged` / Nx & Turbo `affected` 原生委派。",
   "files": {
     ".antigravity-plugin/plugin.json": {
-      "sha256": "cd229df301805c738e04be8433ab5d8964c9107e9ff9fc8124bf87b94e1b9127",
+      "sha256": "4013822a9f0a5343b5767e065dfab3f11704f19cd8d7bb19e37019c3805f9a6d",
       "size": 701
     },
     ".codex-plugin/mcp.json": {
@@ -15,7 +15,7 @@
       "size": 187
     },
     ".codex-plugin/plugin.json": {
-      "sha256": "0917801d19c899cbff178b958b3c7f3e48ca28476035608e8420e5904e236d6e",
+      "sha256": "215bb7a10a58ca82e6ed935cd69bb24ea9b61f9c071192f392b2511e85a90224",
       "size": 1364
     },
     ".mcp.json": {
@@ -23,7 +23,7 @@
       "size": 324
     },
     ".zcode-plugin/plugin.json": {
-      "sha256": "f98513dd1dc9caf7e1d3ccb095f635a1b4928ff11578b833db96fef2f7562307",
+      "sha256": "039bf78c1d9e18827f930a0fba49aba3d004bd1c932fba0819f622dfa70721fa",
       "size": 2366
     },
     "assets/project-tests.svg": {
@@ -151,20 +151,20 @@
       "size": 3545
     },
     "hooks.json": {
-      "sha256": "0f3e0d845d45f907bed0d0434677dd35457f0e52e47448a975bacbb06590723b",
-      "size": 520
+      "sha256": "3be78acc8cdb70a6b3d371608e715728c93b2c4df5870edd80c629c9373d8d53",
+      "size": 891
     },
     "hooks/antigravity.mjs": {
-      "sha256": "26c3cfb694ee91be8c8934856fb02bb924406a38e8e068251574803a662ba76a",
-      "size": 14281
+      "sha256": "2a7f26c99dea0b83af38dfc2d018d9f93edaad731bf6d6078b841c4fc04fab62",
+      "size": 16413
     },
     "hooks/gate-hook.mjs": {
-      "sha256": "9c181be5f59175f14d2e0246ffa9a7e6695fe2c6835e31a68998acd936fa2bc3",
-      "size": 9569
+      "sha256": "fe6ab34305f6045b6594203946878f3d71790161d2d173b7574f500c958f65f6",
+      "size": 11930
     },
     "hooks/hooks.json": {
-      "sha256": "46c2db198438f963a855477aeddfc0c1cc227b4ac52e441e921aa909235d2fa3",
-      "size": 531
+      "sha256": "7325b48ab9aa211581a362e5d78bca8198aab5fa7c308bcde00d287a144ece1d",
+      "size": 1018
     },
     "lib/assertion-history.mjs": {
       "sha256": "edebbe77acf0168d82aec99f0ec63f563fd4b2af37d7cd2891a7b0ea5656390e",
@@ -175,16 +175,16 @@
       "size": 3818
     },
     "lib/auto-baseline.mjs": {
-      "sha256": "3dc5cf23388c9f29d5a9f90dec1eebd2dd832a891b4a41998a404e6dcaa41c89",
-      "size": 16055
+      "sha256": "a4760b4ade70ea3cf62adef0feb2976a0fcdce1ea94703411f9ff12b104eb92c",
+      "size": 16169
     },
     "lib/background.mjs": {
       "sha256": "eec157d52c9a7e22552e31b0649fef8c487c300f3ece1e827db316a0eaf9f26c",
       "size": 434
     },
     "lib/baseline-advance.mjs": {
-      "sha256": "138937fb2490fd39cfa430ca18a9cd5cfed41fceaf11f813813949841f294be1",
-      "size": 26668
+      "sha256": "f83e2d9fdddcddff4dbad5c12c48def870c9fcf4fddc8e5deb145ffcba95e536",
+      "size": 32335
     },
     "lib/behavior-plan.mjs": {
       "sha256": "06151eddb6c617b5513f6b2ea73c49ed91bb7e701ae67dfc81fd0d7dd2a13eff",
@@ -227,8 +227,8 @@
       "size": 747
     },
     "lib/diff-coverage.mjs": {
-      "sha256": "b9272358670c41bdf706a46fa1f659636c44b0e93915c4cacf74f4ca6ce22a86",
-      "size": 13344
+      "sha256": "e6fe38a61c8651e83ab63530247273707e86174c5ed54898e0d14076b94ff19c",
+      "size": 15064
     },
     "lib/diff-inputs.mjs": {
       "sha256": "2b44bf89ad2af902dba619fd1a149aeafeeb3b5b3d1c09219b4a5db4f175b2a4",
@@ -255,8 +255,8 @@
       "size": 19379
     },
     "lib/evidence.mjs": {
-      "sha256": "22bfbef0f0288ead522a01e8158f6465cc0c169be4b34c7e374c8a2c8aed0a74",
-      "size": 31168
+      "sha256": "fe658450757ba76970a95f93e4bdcff308bbb443b7389ee85d49d8e7704cd484",
+      "size": 32664
     },
     "lib/example-input.mjs": {
       "sha256": "21736dde29ca619daed0fa6ba3f84f892f0bcaadcace6d7fe13524c329e3065c",
@@ -287,16 +287,20 @@
       "size": 11591
     },
     "lib/gate-core.mjs": {
-      "sha256": "055e6a8d3581a5b2e0257fc92bd8af75015f09e192dd87f1ab7df6e6fa1c813c",
-      "size": 161926
+      "sha256": "741ef003e734ac3cd64198c64d7418b6fc60012046b5473a4f508940325c9b16",
+      "size": 172801
     },
     "lib/gate-model.mjs": {
-      "sha256": "673adb34d3cc15a5c1c882b6b49e6c6cb49a4edfcf69f48a44f4dec581d28d4f",
-      "size": 42372
+      "sha256": "c85d905f867a555f45819f3d1c77d5bc00cdbaecc9efabcec9c2956b3149fd62",
+      "size": 42834
     },
     "lib/git_guard/sitecustomize.py": {
       "sha256": "7024dca542109f9f2f7cc9b99a97cbcd4e0b559e6e96fb0efcd58d6617b17e5d",
       "size": 6769
+    },
+    "lib/git-command-guard.mjs": {
+      "sha256": "a77251251ddac51491fb9aa1e8e0575fe4c17667b101cbbcaffed16c431299dc",
+      "size": 19313
     },
     "lib/git-status-cache.mjs": {
       "sha256": "fddfabc08705b356058ae0ee1cb32d627ca58b0cb537a1bf2f70f68639b43494",
@@ -343,12 +347,12 @@
       "size": 7257
     },
     "lib/plugin-update.mjs": {
-      "sha256": "c9387069ce5d73ee5a86f1db64c1003aae5a8a462e8983d3e5224c2ef7093948",
-      "size": 23285
+      "sha256": "2ff4450f8708b3fb5c9904746e039db0f64d026739d784a906143ebc7cc5d170",
+      "size": 23311
     },
     "lib/project-store.mjs": {
-      "sha256": "f942a6af29f51f8ccb5fcbe634f0cd5bd3b14a1c208493ce82894119732f7a9d",
-      "size": 30213
+      "sha256": "bd97d3c6bcd2926b3ab3111605a310947acde77b607b395e341f2c72cbd75ffe",
+      "size": 35007
     },
     "lib/qa-assistant.mjs": {
       "sha256": "2eaeeb6c16810c8268d0872e51b5f5a7a2e3df66eb9298973beff5548763dbe7",
@@ -371,8 +375,12 @@
       "size": 10761
     },
     "lib/smart-schedule.mjs": {
-      "sha256": "df799e072ce2bf590acc56b981fad6cfc77cf5ebe4e5f4729ea685ce329ee4a2",
-      "size": 23549
+      "sha256": "fcca312659c3edc0268a132d3177053b3b2db6b11bae0cc949c5bbbb2f70280d",
+      "size": 30459
+    },
+    "lib/structured-parsers.mjs": {
+      "sha256": "413a90aab8c051c01926cd0de670a60d5dc3e776dbac60b399d0f66c5741c2bf",
+      "size": 7938
     },
     "lib/task-assets.mjs": {
       "sha256": "efbb221680e05b2a959cf226b1b2e6fc638e4f8bbfe680aea839d8ed18a32b79",
@@ -395,8 +403,8 @@
       "size": 42668
     },
     "lib/test-cache.mjs": {
-      "sha256": "4dc731b1374ec00d6132cc646d6121e8c1e3ae000d8522fa8e8eb0a81da42171",
-      "size": 22733
+      "sha256": "62a0bc46d041b5007fc483fa6526bda539c032d220aeffd0eb6dd2fcb5591e39",
+      "size": 28187
     },
     "lib/test-hygiene.mjs": {
       "sha256": "e4842db3914cea11a7dcc271f970afaed8840082e58c9e0b9fba56dc187fa98b",
@@ -410,9 +418,41 @@
       "sha256": "7ae995d30aa3613cc5a97642bd65b6fe9416aca8c1f4d2f66bd73b1376360040",
       "size": 236458
     },
+    "lib/vendor/compare-versions.mjs": {
+      "sha256": "eacd6346cfaeff2228be27a575677a816682de8cb875f668a325ea683b94c368",
+      "size": 3658
+    },
     "lib/vendor/LICENSE.acorn": {
       "sha256": "76a876cf886ff9be2a8b5e2e86514fed06223c8c9f0c1e9ee9606e93841e00b7",
       "size": 1099
+    },
+    "lib/vendor/LICENSE.compare-versions": {
+      "sha256": "4c247e0dce60c6a29332afa80ba7d81243e7045b0e4b6e6e59e21fb5a1a7b5ab",
+      "size": 1085
+    },
+    "lib/vendor/LICENSE.parse-diff": {
+      "sha256": "9faef03817b1db602f1d31db7c6bd87598e485565b2a82aa975c5ce5d1efa001",
+      "size": 1082
+    },
+    "lib/vendor/LICENSE.picomatch": {
+      "sha256": "d0cd141b0c322fded5dfad1d4645bb2fedfc05b7321fe1009469638190d59ef9",
+      "size": 1091
+    },
+    "lib/vendor/LICENSE.shell-quote": {
+      "sha256": "8bb16db1b047019e4395965f2cf3611b06c34bf86dc2d0210b3c3f91b53c21fe",
+      "size": 1109
+    },
+    "lib/vendor/parse-diff.mjs": {
+      "sha256": "95a98064c4dd111285f2facd0926838917b0008d2d81fdfa0eb2d30bcf837004",
+      "size": 2896
+    },
+    "lib/vendor/picomatch.mjs": {
+      "sha256": "aeb164ccb9313278f12a010a501684a3659a036b8430ae952a586284bb31511f",
+      "size": 63084
+    },
+    "lib/vendor/shell-quote.mjs": {
+      "sha256": "2ad471babe6a8a2e4bfe5f31ad8f66966edd08b5d93683dea3a8650bbcb10591",
+      "size": 13598
     },
     "mcp_config.json": {
       "sha256": "c3722219bb954188ce0152dfa35e3134bdb0f050b87e86f723596d3f8bfc786c",
@@ -431,15 +471,15 @@
       "size": 19073
     },
     "mcp/project.html": {
-      "sha256": "351903a1ebc452da3de31ab14e5f48310cbf24c49464ddbea7cac0c8c4923fd3",
+      "sha256": "7e9a2b3e4b820a4e4870c92636f4ae91c09bf6cf02174fc70a15f369895704b7",
       "size": 345812
     },
     "mcp/project.mjs": {
-      "sha256": "090059fd856b49bd0a40d5fa700a11cc34150fc422cee42ff28d03a19ba33969",
+      "sha256": "c5ae7bbd9006c50212aba7aae941f59a7c787530795261fa6ba581b371ac4eb6",
       "size": 41405
     },
     "mcp/runtime.mjs": {
-      "sha256": "3cc38239c76b250d2bf1bcd1e9a81570f43961bbf302a7fdf06f35c6657f4241",
+      "sha256": "02117cb9c60bcd832f43748598f918509322bfcf340e5c8e939b439f2d7aea01",
       "size": 24473
     },
     "mcp/server.mjs": {

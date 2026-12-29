@@ -1,4 +1,5 @@
 import { CHANNEL_MARKER } from './plugin-channel.mjs'
+import { compareVersions, validate as validateSemver } from './vendor/compare-versions.mjs'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -30,12 +31,10 @@ function normalizedContent(buf, rel) {
     return buf
   }
 }
-const semverParts = v => { const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(String(v || '')); return m ? m.slice(1).map(Number) : null }
-function compareSemver(a, b) {
-  const pa = semverParts(a), pb = semverParts(b)
-  if (!pa || !pb) return 0
-  for (let i = 0; i < 3; i++) if (pa[i] !== pb[i]) return pa[i] - pb[i]
-  return 0
+const semverParts = v => (typeof v === 'string' && validateSemver(v)) ? v : null
+export function compareSemver(a, b) {
+  if (!validateSemver(String(a || '')) || !validateSemver(String(b || ''))) return 0
+  return compareVersions(String(a), String(b))
 }
 
 function formatNetworkError(err, kind = 'check') {

@@ -12,6 +12,7 @@ const VIRTUAL_FILE_RE = /^\[.+\]$/
 // 保留项目自己的包管理器、参数、测试范围。默认 Node 隔离模式下每个文件有独立工作进程。
 import { safeRmSync } from './project-store.mjs'
 import { computeV8DiffCoverage, computePyDiffCoverage, compactDiffCoverage } from './diff-coverage.mjs'
+import { parseGoJson, parseVitestJson, parseJestJson, parseMochaJson, parseJunitXml, parseDotnetTrx } from './structured-parsers.mjs'
 
 function canonicalReal(p) {
   let resolved = path.resolve(p)
@@ -593,70 +594,100 @@ export function checkEvidence(root, runner, result, output, expected) {
       }
     }
   } else if (runner === 'pytest') {
-    const summaryLine = out.trim().split(/\r?\n/).findLast(l => /\d+ (?:passed|failed|skipped|xfailed|xpassed|errors?)\b.*\bin \d/.test(l))
-    if (result.status === 5 || /(?:^|\n)=+.*no tests ran in \d/i.test(out) || (!summaryLine && /^\s*no tests ran\b/im.test(out))) total = 0
-    else if (summaryLine) {
-      total = sum(summaryLine, /(\d+) (?:passed|failed|skipped|xfailed|xpassed|errors?)\b/g)
-      // xfailed cases are expected failures, not verified passes; treat them like skipped for zero-verified detection.
-      skipped = (sum(summaryLine, /(\d+) skipped\b/g) || 0) + (sum(summaryLine, /(\d+) xfailed\b/g) || 0)
-    }
-    const seen = new Set()
-    const events = Array.isArray(result.caseEvents) ? result.caseEvents : []
-    if (Array.isArray(result.files) && result.files.length) {
-      for (const f of result.files) if (f) seen.add(normPath(f))
-    }
-    for (const e of events) {
-      if (e?.file) seen.add(normPath(e.file))
-    }
-    if (!seen.size) {
-      for (const l of out.split(/\r?\n/)) {
-        const cleanLine = l.replace(/^(?:FAILED|ERROR|PASSED|SKIPPED|XFAIL|XPASS)\s+/, '')
-        if (cleanLine.includes('::')) {
-          seen.add(normPath(cleanLine.split('::')[0].trim()))
-        } else {
-          const compact = cleanLine.match(/^(.+?\.py)\s+[.FEsexX]+(?:\s|$)/)
-          if (compact) seen.add(normPath(compact[1].trim()))
+    const junit = parseJunitXml(out)
+    if (junit.structured && junit.total > 0) {
+      total = junit.total
+      skipped = junit.skipped
+      const seen = new Set(junit.failures.concat([]).map(f => f.file).filter(Boolean).map(normPath))
+      missing = seen.size ? expected.filter(f => !seen.has(normPath(f))) : []
+    } else {
+      const summaryLine = out.trim().split(/\r?\n/).findLast(l => /\d+ (?:passed|failed|skipped|xfailed|xpassed|errors?)\b.*\bin \d/.test(l))
+      if (result.status === 5 || /(?:^|\n)=+.*no tests ran in \d/i.test(out) || (!summaryLine && /^\s*no tests ran\b/im.test(out))) total = 0
+      else if (summaryLine) {
+        total = sum(summaryLine, /(\d+) (?:passed|failed|skipped|xfailed|xpassed|errors?)\b/g)
+        // xfailed cases are expected failures, not verified passes; treat them like skipped for zero-verified detection.
+        skipped = (sum(summaryLine, /(\d+) skipped\b/g) || 0) + (sum(summaryLine, /(\d+) xfailed\b/g) || 0)
+      }
+      const seen = new Set()
+      const events = Array.isArray(result.caseEvents) ? result.caseEvents : []
+      if (Array.isArray(result.files) && result.files.length) {
+        for (const f of result.files) if (f) seen.add(normPath(f))
+      }
+      for (const e of events) {
+        if (e?.file) seen.add(normPath(e.file))
+      }
+      if (!seen.size) {
+        for (const l of out.split(/\r?\n/)) {
+          const cleanLine = l.replace(/^(?:FAILED|ERROR|PASSED|SKIPPED|XFAIL|XPASS)\s+/, '')
+          if (cleanLine.includes('::')) {
+            seen.add(normPath(cleanLine.split('::')[0].trim()))
+          } else {
+            const compact = cleanLine.match(/^(.+?\.py)\s+[.FEsexX]+(?:\s|$)/)
+            if (compact) seen.add(normPath(compact[1].trim()))
+          }
         }
       }
+      missing = expected.filter(f => !seen.has(normPath(f)))
     }
-    missing = expected.filter(f => !seen.has(normPath(f)))
   } else if (runner === 'vitest') {
-    const line = out.split(/\r?\n/).findLast(l => /^\s*Tests\s{2,}.*\d+/.test(l))
-    if (line) {
-      const paren = line.match(/\((\d+)\)\s*$/)
-      total = paren ? Number(paren[1]) : sum(line, /(\d+)\s+(?:passed|failed|skipped|todo)\b/gi)
-      skipped = sum(line, /(\d+)\s+(?:skipped|todo)\b/gi) || 0
-    } else if (/no test files found/i.test(out)) {
-      total = 0
-    }
-    const seen = new Set()
-    for (const m of out.matchAll(/(?:[✓✔√❯×✕]|FAIL|PASS)\s+(\S+\.(?:test|spec)\.[cm]?[jt]sx?)(?=\s|$|>|\()/g)) {
-      seen.add(normPath(m[1]))
-    }
-    missing = expected.filter(f => !seen.has(normPath(f)))
-  } else if (runner === 'jest') {
-    const line = out.split(/\r?\n/).findLast(l => /^\s*Tests:\s+/.test(l))
-    if (line) {
-      const t = line.match(/(\d+)\s+total\b/i)
-      total = t ? Number(t[1]) : sum(line, /(\d+)\s+(?:passed|failed|skipped|todo|pending)\b/gi)
-      skipped = sum(line, /(\d+)\s+(?:skipped|todo|pending)\b/gi) || 0
-    } else if (/no tests found/i.test(out)) {
-      total = 0
-    }
-    const seen = new Set()
-    for (const m of out.matchAll(/^\s*(?:PASS|FAIL)\s+(\S+\.(?:test|spec)\.[cm]?[jt]sx?)(?=\s|$)/gm)) {
-      seen.add(normPath(m[1]))
-    }
-    missing = expected.filter(f => !seen.has(normPath(f)))
-  } else if (runner === 'gotest') {
-    const passCount = (out.match(/^---\s+PASS:\s+/gm) || []).length
-    const failCount = (out.match(/^---\s+FAIL:\s+/gm) || []).length
-    const skipCount = (out.match(/^---\s+SKIP:\s+/gm) || []).length
-    if (passCount + failCount + skipCount > 0) {
-      total = passCount + failCount + skipCount
-      skipped = skipCount
+    const s = parseVitestJson(out)
+    if (s.structured) {
+      total = s.total
+      skipped = s.skipped
+      const seen = new Set(s.files.map(normPath))
+      missing = expected.filter(f => !seen.has(normPath(f)))
     } else {
-      if (/\[no test files\]|no packages to test|no tests to run/i.test(out)) total = 0
+      const line = out.split(/\r?\n/).findLast(l => /^\s*Tests\s{2,}.*\d+/.test(l))
+      if (line) {
+        const paren = line.match(/\((\d+)\)\s*$/)
+        total = paren ? Number(paren[1]) : sum(line, /(\d+)\s+(?:passed|failed|skipped|todo)\b/gi)
+        skipped = sum(line, /(\d+)\s+(?:skipped|todo)\b/gi) || 0
+      } else if (/no test files found/i.test(out)) {
+        total = 0
+      }
+      const seen = new Set()
+      for (const m of out.matchAll(/(?:[✓✔√❯×✕]|FAIL|PASS)\s+(\S+\.(?:test|spec)\.[cm]?[jt]sx?)(?=\s|$|>|\()/g)) {
+        seen.add(normPath(m[1]))
+      }
+      missing = expected.filter(f => !seen.has(normPath(f)))
+    }
+  } else if (runner === 'jest') {
+    const s = parseJestJson(out)
+    if (s.structured) {
+      total = s.total
+      skipped = s.skipped
+      const seen = new Set(s.files.map(normPath))
+      missing = expected.filter(f => !seen.has(normPath(f)))
+    } else {
+      const line = out.split(/\r?\n/).findLast(l => /^\s*Tests:\s+/.test(l))
+      if (line) {
+        const t = line.match(/(\d+)\s+total\b/i)
+        total = t ? Number(t[1]) : sum(line, /(\d+)\s+(?:passed|failed|skipped|todo|pending)\b/gi)
+        skipped = sum(line, /(\d+)\s+(?:skipped|todo|pending)\b/gi) || 0
+      } else if (/no tests found/i.test(out)) {
+        total = 0
+      }
+      const seen = new Set()
+      for (const m of out.matchAll(/^\s*(?:PASS|FAIL)\s+(\S+\.(?:test|spec)\.[cm]?[jt]sx?)(?=\s|$)/gm)) {
+        seen.add(normPath(m[1]))
+      }
+      missing = expected.filter(f => !seen.has(normPath(f)))
+    }
+  } else if (runner === 'gotest') {
+    const s = parseGoJson(out)
+    if (s.structured && s.total > 0) {
+      total = s.total
+      skipped = s.skipped
+    } else {
+      const passCount = (out.match(/^---\s+PASS:\s+/gm) || []).length
+      const failCount = (out.match(/^---\s+FAIL:\s+/gm) || []).length
+      const skipCount = (out.match(/^---\s+SKIP:\s+/gm) || []).length
+      if (passCount + failCount + skipCount > 0) {
+        total = passCount + failCount + skipCount
+        skipped = skipCount
+      } else if (/\[no test files\]|no packages to test|no tests to run/i.test(out)) {
+        total = 0
+      }
     }
   } else if (runner === 'cargo') {
     const lines = [...out.matchAll(/^test result: \w+\.\s+(\d+) passed;\s+(\d+) failed;\s+(\d+) ignored/gm)]
@@ -665,21 +696,33 @@ export function checkEvidence(root, runner, result, output, expected) {
       total = skipped + lines.reduce((n,m)=>n+Number(m[1])+Number(m[2]),0)
     }
   } else if (runner === 'mocha') {
-    const executed = sum(out, /^\s*(\d+) (?:passing|failing)\b/gm)
-    skipped = sum(out, /^\s*(\d+) pending\b/gm) || 0
-    if (executed !== null || skipped) total = (executed || 0) + skipped
+    const s = parseMochaJson(out)
+    if (s.structured) {
+      total = s.total
+      skipped = s.skipped
+    } else {
+      const executed = sum(out, /^\s*(\d+) (?:passing|failing)\b/gm)
+      skipped = sum(out, /^\s*(\d+) pending\b/gm) || 0
+      if (executed !== null || skipped) total = (executed || 0) + skipped
+    }
   } else if (runner === 'unit_tests_ex') {
     total = (out.match(/^\[(?:PASS|FAIL)\]\s+\S/gm) || []).length || null
   } else if (runner === 'dotnet') {
-    const blocks = [
-      ...[...out.matchAll(/Failed:\s*(\d+),\s*Passed:\s*(\d+),\s*Skipped:\s*(\d+),\s*Total:\s*(\d+)/gi)],
-      ...[...out.matchAll(/失败:\s*(\d+)[,，]\s*通过:\s*(\d+)[,，]\s*已跳过:\s*(\d+)[,，]\s*总计:\s*(\d+)/g)],
-    ]
-    if (blocks.length) {
-      total = blocks.reduce((n, m) => n + Number(m[4]), 0)
-      skipped = blocks.reduce((n, m) => n + Number(m[3]), 0)
-    } else if (/no test is available|Total:\s*0\b|总计:\s*0\b/i.test(out)) {
-      total = 0
+    const s = parseDotnetTrx(out)
+    if (s.structured && s.total > 0) {
+      total = s.total
+      skipped = s.skipped
+    } else {
+      const blocks = [
+        ...[...out.matchAll(/Failed:\s*(\d+),\s*Passed:\s*(\d+),\s*Skipped:\s*(\d+),\s*Total:\s*(\d+)/gi)],
+        ...[...out.matchAll(/失败:\s*(\d+)[,，]\s*通过:\s*(\d+)[,，]\s*已跳过:\s*(\d+)[,，]\s*总计:\s*(\d+)/g)],
+      ]
+      if (blocks.length) {
+        total = blocks.reduce((n, m) => n + Number(m[4]), 0)
+        skipped = blocks.reduce((n, m) => n + Number(m[3]), 0)
+      } else if (/no test is available|Total:\s*0\b|总计:\s*0\b/i.test(out)) {
+        total = 0
+      }
     }
   } else if (/\b(?:no tests (?:found|ran)|0 tests?, 0 assertions)\b/i.test(out)) total = 0
   // Missing file/glob targets mean zero runnable test files, not an opaque unparsable runner crash.

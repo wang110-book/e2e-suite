@@ -192,7 +192,10 @@ export function prepareBaselineFromHead(root, options = {}) {
       E2E_SUITE_AUTO_BASELINE: '0',
       E2E_SUITE_SESSION_ID: session || '',
       E2E_AUTO_BASELINE_OUT: outFile,
+      E2E_GATE_NO_CHILD_COV: '1',
     }
+    delete childEnv.NODE_V8_COVERAGE
+    delete childEnv.E2E_GATE_OWN_CHILD_COV
     if ((plan.runner === 'pytest' || plan.runner === 'unittest') && plan.test?.cmd && path.isAbsolute(plan.test.cmd) && fs.existsSync(plan.test.cmd)) {
       childEnv.E2E_SUITE_PYTHON = plan.test.cmd
     }

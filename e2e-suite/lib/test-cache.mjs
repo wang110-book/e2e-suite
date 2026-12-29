@@ -15,11 +15,115 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
-import { atomicWriteFile, projectDir } from './project-store.mjs'
+import { spawnSync } from 'node:child_process'
+import { atomicWriteFile, projectDir, withFileLock } from './project-store.mjs'
 
 export const CACHE_VERSION = 1
 const MAX_HASH_BYTES = 16 * 1024 * 1024
 const DEFAULT_UNKNOWN_MS = 1500
+
+export const PACKAGE_JSON_RUNTIME_FIELDS = Object.freeze([
+  'name',
+  'type',
+  'main',
+  'module',
+  'exports',
+  'imports',
+  'bin',
+  'scripts',
+  'dependencies',
+  'devDependencies',
+  'peerDependencies',
+  'optionalDependencies',
+  'overrides',
+  'resolutions',
+  'engines',
+  'packageManager',
+  'workspaces',
+  'jest',
+  'vitest',
+  'mocha',
+  'ava',
+  'tap',
+  'babel',
+  'eslintConfig',
+  'browserslist',
+  'sideEffects',
+  'files',
+])
+const PACKAGE_JSON_RUNTIME_SET = new Set(PACKAGE_JSON_RUNTIME_FIELDS)
+
+function canonicalizeJson(value) {
+  if (Array.isArray(value)) return value.map(canonicalizeJson)
+  if (value && typeof value === 'object') {
+    const out = {}
+    for (const k of Object.keys(value).sort()) {
+      out[k] = canonicalizeJson(value[k])
+    }
+    return out
+  }
+  return value
+}
+
+export function semanticPackageJsonHash(rawText) {
+  const raw = typeof rawText === 'string' ? rawText : String(rawText ?? '')
+  try {
+    const parsed = JSON.parse(raw.replace(/^\uFEFF/, ''))
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return crypto.createHash('sha256').update(raw).digest('hex')
+    }
+    const subset = {}
+    for (const key of PACKAGE_JSON_RUNTIME_FIELDS) {
+      if (Object.hasOwn(parsed, key)) subset[key] = canonicalizeJson(parsed[key])
+    }
+    return crypto.createHash('sha256').update(JSON.stringify(subset)).digest('hex')
+  } catch {
+    return crypto.createHash('sha256').update(raw).digest('hex')
+  }
+}
+
+export function isPackageJsonRuntimeField(key) {
+  return PACKAGE_JSON_RUNTIME_SET.has(key)
+}
+
+function findNearestSubPackageJson(projectRoot, testRel) {
+  if (!testRel || typeof testRel !== 'string') return null
+  const root = path.resolve(projectRoot)
+  let dir = path.posix.dirname(testRel.replace(/\\/g, '/'))
+  while (dir && dir !== '.' && dir !== '/') {
+    const relPkg = `${dir}/package.json`
+    const full = path.resolve(root, relPkg)
+    if (full.startsWith(root + path.sep)) {
+      try {
+        const st = fs.lstatSync(full, { throwIfNoEntry: false })
+        if (st && st.isFile() && !st.isSymbolicLink() && st.size <= MAX_HASH_BYTES) {
+          return relPkg
+        }
+      } catch {}
+    }
+    const parent = path.posix.dirname(dir)
+    if (parent === dir) break
+    dir = parent
+  }
+  return null
+}
+
+function readSubPackageHash(projectRoot, relPkg, memo) {
+  const cacheKey = `subpkg:${relPkg}`
+  if (memo && memo.has(cacheKey)) return memo.get(cacheKey)
+  let out = null
+  try {
+    const full = path.join(projectRoot, relPkg)
+    const st = fs.lstatSync(full, { throwIfNoEntry: false })
+    if (!st) out = null
+    else if (!st.isFile() || st.isSymbolicLink() || st.size > MAX_HASH_BYTES) out = '__UNCACHEABLE__'
+    else out = semanticPackageJsonHash(fs.readFileSync(full, 'utf8'))
+  } catch {
+    out = '__UNCACHEABLE__'
+  }
+  if (memo) memo.set(cacheKey, out)
+  return out
+}
 const SKIP_DIRS = new Set([
   '.git',
   'node_modules',
@@ -155,7 +259,21 @@ export function computeTrackedConfigHash(projectRoot) {
   const memo = new Map()
   const rows = []
   for (const rel of TRACKED_CONFIG_FILES) {
-    rows.push([rel, hashFile(projectRoot, rel, memo)])
+    if (rel === 'package.json') {
+      let pkgHash = null
+      try {
+        const full = path.join(projectRoot, rel)
+        const st = fs.lstatSync(full, { throwIfNoEntry: false })
+        if (!st) pkgHash = null
+        else if (!st.isFile() || st.isSymbolicLink() || st.size > MAX_HASH_BYTES) pkgHash = '__UNCACHEABLE__'
+        else pkgHash = semanticPackageJsonHash(fs.readFileSync(full, 'utf8'))
+      } catch {
+        pkgHash = '__UNCACHEABLE__'
+      }
+      rows.push([rel, pkgHash])
+    } else {
+      rows.push([rel, hashFile(projectRoot, rel, memo)])
+    }
   }
   h.update(JSON.stringify({ v: CACHE_VERSION, rows }))
   return h.digest('hex')
@@ -169,6 +287,34 @@ export function discoverTestFiles(projectRoot, runner) {
       : null
   if (!re) return []
   const root = path.resolve(projectRoot)
+  // Prefer Git native ls-files (honors .gitignore without maintaining a hand-rolled SKIP_DIRS list).
+  if (process.env.TEST_GATE_GIT_CHECK !== '0') {
+    try {
+      const res = spawnSync('git', ['--no-optional-locks', 'ls-files', '--cached', '--modified', '--others', '--exclude-standard', '-z', '--', '.'], {
+        cwd: root,
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 5000,
+        maxBuffer: 16 * 1024 * 1024,
+      })
+      if (res.status === 0 && typeof res.stdout === 'string') {
+        const seen = new Set()
+        const out = []
+        for (const raw of res.stdout.split('\0')) {
+          if (!raw) continue
+          const rel = raw.replace(/\\/g, '/').replace(/^\.\//, '')
+          if (!rel || seen.has(rel) || SUPPORT_DIR_RE.test(rel) || !re.test(rel)) continue
+          seen.add(rel)
+          if (out.length >= 5000) break
+          try {
+            const st = fs.lstatSync(path.join(root, rel), { throwIfNoEntry: false })
+            if (st && st.isFile()) out.push(rel)
+          } catch {}
+        }
+        return out.sort()
+      }
+    } catch {}
+  }
   const out = []
   const stack = ['']
   while (stack.length > 0 && out.length < 5000) {
@@ -231,7 +377,10 @@ export function loadFileCache(projectRoot, runner) {
 }
 
 function writeCacheAtomic(projectRoot, data) {
-  atomicWriteFile(cachePath(projectRoot), JSON.stringify(data))
+  const target = cachePath(projectRoot)
+  withFileLock(target, () => {
+    atomicWriteFile(target, JSON.stringify(data))
+  })
 }
 
 export function importFileCache(projectRoot, runner, snapshot, opts = {}) {
@@ -439,6 +588,11 @@ export function updateFileCache(projectRoot, runner, opts = {}) {
         depHashes[d] = h
       }
       if (!uncacheable && runtimeFingerprint && trackedConfigHash) {
+        const subPkgPath = findNearestSubPackageJson(projectRoot, rel)
+        const subPkgHash = subPkgPath ? readSubPackageHash(projectRoot, subPkgPath, memo) : null
+        if (subPkgHash === '__UNCACHEABLE__') {
+          continue
+        }
         cache.files[rel] = {
           outcome: 'passed',
           cases: stats.total,
@@ -449,6 +603,7 @@ export function updateFileCache(projectRoot, runner, opts = {}) {
           durationMs,
           deps,
           depHashes,
+          ...(subPkgPath ? { subPkgPath, subPkgHash } : {}),
           runtimeFingerprint,
           trackedConfigHash,
           updatedAt: now,
@@ -617,6 +772,20 @@ export function planFromFileCache(projectRoot, runner, opts = {}) {
       staleFiles.push(rel)
       staleReasons[rel] = 'config-changed'
       continue
+    }
+    const curSubPkgPath = findNearestSubPackageJson(projectRoot, rel)
+    if (curSubPkgPath !== (entry.subPkgPath || null)) {
+      staleFiles.push(rel)
+      staleReasons[rel] = 'config-changed'
+      continue
+    }
+    if (curSubPkgPath) {
+      const curSubPkgHash = readSubPackageHash(projectRoot, curSubPkgPath, memo)
+      if (curSubPkgHash === '__UNCACHEABLE__' || curSubPkgHash !== entry.subPkgHash) {
+        staleFiles.push(rel)
+        staleReasons[rel] = 'config-changed'
+        continue
+      }
     }
     let depReason = null
     for (const dep of entry.deps) {

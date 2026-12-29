@@ -3,6 +3,25 @@
 按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 格式，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 记录本插件**对外行为**的变化；内部重构与测试补充不单列。
 
+## 1.6.0 — 2026-12-29
+
+### 提交前 / 推送前门禁（`PreToolUse`）
+- **双宿主事前把关**：Antigravity（`run_command`）与 ZCode（`Bash`）接入共享 `git-command-guard.mjs`（基于 Vendored MIT `shell-quote` + PowerShell 前置适配），精准识别 `git commit`（含 `--amend`）/ `git push`、`cd` / `Set-Location` / `git -C` 目标目录与部分暂存（`git add -p` 错位拦截）。
+- **防绕过与零重跑闭环**：拒绝对 `--no-verify` / `-n` 放行（仅豁免 `--dry-run` 与 `TEST_GATE_SKIP=1`），并在 `commit → push → Stop` 全链路共享只读树指纹 CAS 快照实现 0 秒放行。
+
+### 精准 CAS 缓存与消除重复全量
+- **树内容寻址脱钩 `commit SHA`**：`workspaceEnvKey` 移除易变的 `commit SHA` 与基线 UUID，改绑只读 `computeTreeDigest`（`git ls-files --stage -z` / `git ls-tree -r -z` + 无 `-w` 的 `git hash-object`）。
+- **消除 `shared-config` / `shared-code` 全绿死循环**：`FULL_PASSED_DELIVERY_ESCALATIONS` 补齐 `shared-config` 与 `shared-code`，确保全量跑绿后正确清理 `dirty` 与 `pending-edit.json` 并固化复用快照。
+- **`package.json` 语义哈希与杂文件隔离**：仅对运行时关键字段求哈希（改 `version` / `description` 等纯元数据不废缓存、不升档全量），支持 Monorepo 子包作用域隔离；忽略无关未跟踪工具元文件；修复外层 `NODE_V8_COVERAGE` 隔离与 `effectiveBudgeted` 缩放问题。
+
+### 自动基线推进、并发锁与分支隔离
+- **提交后自动 Carryforward 推进**：提交落盘并验证通过后，自动以零重跑方式将 `protection.json` 推进至新 `HEAD`；受保护测试发生未批准改动时坚决返回 `frozen-test` 拒绝自动推进。
+- **跨进程锁、分支隔离与召回率监控**：新增 `withFileLock`（`open('wx')` + PID 存活探测 + 过期 TTL 回收）保护共享状态；按 `protection-branches/` 隔离切换分支基线；新增建议性 `selectionRecall` 逃逸率度量（`< 90%` 输出提醒，不篡改门禁判定）。
+
+### 开源组件替换与结构化输出
+- **零依赖 MIT Vendor 库**：引入 `shell-quote`、`picomatch`、`compare-versions`、`parse-diff`（附完整 `LICENSE.*`），替换手搓 glob / semver / diff 解析逻辑。
+- **运行器原生结构化输出与选测委派**：新增 Go `-v -json`、Vitest / Jest JSON、Mocha JSON、pytest JUnit XML 与 .NET TRX 解析；`stripAnsi` 切换为 `util.stripVTControlCharacters`；`discoverTestFiles` 优先使用 `git ls-files` 遵循 `.gitignore`；增强 Vitest `--changed` / Jest `--onlyChanged` / Nx & Turbo `affected` 原生委派。
+
 ## 1.5.3 — 2026-12-29
 
 ### 控制面板全面视觉重构

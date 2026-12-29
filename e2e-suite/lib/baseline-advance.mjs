@@ -17,8 +17,8 @@ import { baselineAssertions } from './assertion-history.mjs'
 import { observeNode, observeUnittest, observePytest } from './evidence.mjs'
 import { runGate, stateFor, detect } from './gate-core.mjs'
 import { getGitStatusSync } from './git-status-cache.mjs'
-import { protectionFor, publishProtection } from './project-store.mjs'
-import { runtimeKey, isSafeNodeSubsetEntry } from './smart-schedule.mjs'
+import { protectionFor, publishProtection, listRuns, runDetail } from './project-store.mjs'
+import { runtimeKey, isSafeNodeSubsetEntry, isIgnorableUntrackedFile, computeTreeDigest, FULL_PASSED_DELIVERY_ESCALATIONS } from './smart-schedule.mjs'
 import { git, hash, localFile, testNames } from './task-assets.mjs'
 import {
   computeTrackedConfigHash,
@@ -55,7 +55,10 @@ function headRevision(root) {
 function cleanRevision(root, st) {
   try {
     const snap = getGitStatusSync(root, { fresh: true, needPrefix: true })
-    if (!snap.ok || !snap.isRepo || snap.unparsed || !snap.clean) return null
+    if (!snap.ok || !snap.isRepo || snap.unparsed) return null
+    const onlyIgnorable = snap.clean || (Array.isArray(snap.entries) && snap.entries.length > 0 &&
+      snap.entries.every(e => e.xy === '??' && isIgnorableUntrackedFile(e.relPath || e.repoPath || '')))
+    if (!onlyIgnorable) return null
     if (snap.head && process.env.TEST_GATE_GIT_CHECK !== '0' && fs.existsSync(st.markerPath)) {
       try { fs.unlinkSync(st.markerPath) } catch {}
       try { fs.unlinkSync(st.markerHeadPath) } catch {}
@@ -358,6 +361,7 @@ export function advanceBaseline(projectRoot, options = {}) {
         const knownDeps = cachePlan.knownDeps || new Set()
         for (const f of diffOut.stdout.split('\0').filter(Boolean)) {
           if (/^(?:README(?:\.[\w-]+)?|CHANGELOG(?:\.[\w-]+)?|LICENSE(?:\.\w+)?|docs\/)/i.test(f)) continue
+          if (isIgnorableUntrackedFile(f)) continue
           if (!knownDeps.has(f) && !allSet.has(f) && !/\.(?:[cm]?js|jsx|[cm]?ts|tsx|py)$/i.test(f)) {
             untrackedAssetChanged = true
             break
@@ -465,6 +469,7 @@ export function advanceBaseline(projectRoot, options = {}) {
 
   const cases = [...caseSet]
   const assertions = baselineAssertions(root, cases, allTestFiles)
+  const verifiedTreeDigest = options.verifiedTreeDigest || computeTreeDigest(root, { ref: 'HEAD' })
   publishProtection(root, {
     commit: head,
     runner: plan.runner,
@@ -479,6 +484,9 @@ export function advanceBaseline(projectRoot, options = {}) {
     previousBaselineId: existing.id,
     carriedFilesCount: carriedFiles.length,
     executedFilesCount: runFiles.length,
+    ...(verifiedTreeDigest ? { verifiedTreeDigest } : {}),
+    ...(options.verifiedGateMode ? { verifiedGateMode: options.verifiedGateMode } : {}),
+    ...(options.verifiedScope ? { verifiedScope: options.verifiedScope } : {}),
   }, { overwrite: true })
   clearStaleMarkers(st)
 
@@ -504,6 +512,112 @@ export function advanceBaseline(projectRoot, options = {}) {
         ? `已直接结转全部 ${carriedFiles.length} 个已验测试文件，保护基线推进至 ${head.slice(0, 8)}（零重跑，${cases.length} 项）。`
         : `已增量推进保护基线至 ${head.slice(0, 8)}：结转 ${carriedFiles.length} 个未变文件，仅实跑 ${runFiles.length} 个受影响/新增文件（共 ${cases.length} 项）。`,
     ],
+  }
+}
+
+const UNAPPROVED_AUTO_ADVANCE_REASONS = new Set(['frozen-test', 'assertion-review', 'coverage-reduced', 'runner-changed', 'expectation-conflict'])
+
+function isVerifiedRunForMode(run, mode) {
+  if (!run || run.testResult !== 'passed') return false
+  const okDecision = run.decision === 'pass' ||
+    (run.decision === 'unevaluated' && run.scope === 'full' && FULL_PASSED_DELIVERY_ESCALATIONS.has(run.reason))
+  if (!okDecision) return false
+  const runMode = run.verifiedGateMode || run.policy?.values?.gateMode || 'smart'
+  if (mode === 'strict') return run.scope === 'full' && (runMode === 'strict' || run.policy?.strict === true)
+  if (mode === 'standard') return run.scope === 'full'
+  return run.scope === 'full' || run.schedule?.reason === 'smart-milestone-closure'
+}
+
+export function maybeAutoAdvanceBaseline(projectRoot, options = {}) {
+  const root = path.resolve(projectRoot)
+  const st = stateFor(root)
+  let existing
+  try { existing = protectionFor(root) } catch { return { advanced: false, reason: 'invalid-protection' } }
+  if (!existing) return { advanced: false, reason: 'baseline-required' }
+
+  const head = headRevision(root)
+  if (!head) return { advanced: false, reason: 'no-head' }
+  if (head === existing.commit) return { advanced: false, reason: 'already-at-head' }
+  if (!hasAncestor(root, existing.commit, head)) return { advanced: false, reason: 'unrelated-baseline' }
+
+  if (options.blockedReason && UNAPPROVED_AUTO_ADVANCE_REASONS.has(options.blockedReason)) {
+    return { advanced: false, reason: options.blockedReason }
+  }
+
+  // Must have no tracked/code uncommitted changes (ignorable tool metadata allowed)
+  const cleanHead = cleanRevision(root, st)
+  if (cleanHead !== head) return { advanced: false, reason: 'clean-revision-required' }
+
+  // Safety guard: refuse auto-advance if any protected test file changed without explicit approval.
+  try {
+    const diffRes = spawnSync('git', ['--no-optional-locks', 'diff', '--name-only', '-z', existing.commit, head, '--', '.'], {
+      cwd: root, encoding: 'utf8', windowsHide: true, timeout: 5000,
+    })
+    if (diffRes.status !== 0) return { advanced: false, reason: 'git-diff-failed' }
+    const changed = (diffRes.stdout || '').split('\0').filter(Boolean)
+    const protectedFiles = new Set(Object.values(existing.caseFiles || {}))
+    if (protectedFiles.size > 0 && changed.some(f => protectedFiles.has(f))) {
+      return { advanced: false, reason: 'frozen-test' }
+    }
+  } catch {
+    return { advanced: false, reason: 'git-diff-failed' }
+  }
+
+  const headTreeDigest = computeTreeDigest(root, { ref: 'HEAD' })
+  if (!headTreeDigest) return { advanced: false, reason: 'tree-digest-unavailable' }
+
+  const mode = options.gateMode || options.verifiedGateMode || 'smart'
+  let verifiedMatch = Boolean(options.verifiedTreeDigest && options.verifiedTreeDigest === headTreeDigest)
+  let verifiedScope = options.verifiedScope || null
+  let verifiedGateMode = options.verifiedGateMode || null
+
+  const recentSummaries = listRuns(root, { limit: 10 }).items || []
+  for (const s of recentSummaries) {
+    if (UNAPPROVED_AUTO_ADVANCE_REASONS.has(s.reason) && s.decision !== 'pass') {
+      if (s.commit === head) return { advanced: false, reason: s.reason }
+    }
+    if (!verifiedMatch && s.id) {
+      try {
+        const d = runDetail(root, s.id)
+        if (d?.verifiedTreeDigest === headTreeDigest && isVerifiedRunForMode(d, mode)) {
+          verifiedMatch = true
+          verifiedScope = d.scope === 'full' ? 'full' : 'closure'
+          verifiedGateMode = d.verifiedGateMode || d.policy?.values?.gateMode || mode
+        }
+      } catch {}
+    }
+  }
+  if (!verifiedMatch) return { advanced: false, reason: 'not-verified' }
+
+  // Only perform 0-second carryforward auto-advance (never silently trigger a slow full rerun post-commit)
+  const plan = detect(root)
+  if (!plan || plan.runner !== existing.runner) return { advanced: false, reason: 'runner-changed' }
+  if (!SUPPORTED_RUNNERS.has(plan.runner) || (plan.runner === 'node-test' && !isSafeNodeSubsetEntry(root))) {
+    return { advanced: false, reason: 'unsupported-auto-advance' }
+  }
+
+  const allTestFiles = discoverTestFiles(root, plan.runner)
+  if (!allTestFiles.length) return { advanced: false, reason: 'no-tests-executed' }
+  const cachePlan = planFromFileCache(root, plan.runner, {
+    runtimeFingerprint: runtimeKey(root),
+    trackedConfigHash: computeTrackedConfigHash(root),
+    allTestFiles,
+  })
+  if (!cachePlan.ready || cachePlan.staleFiles.length > 0) {
+    return { advanced: false, reason: 'cache-not-warm-for-carryforward' }
+  }
+
+  const result = advanceBaseline(root, {
+    session: options.session,
+    requirement: existing.requirement || '',
+    verifiedTreeDigest: headTreeDigest,
+    verifiedGateMode: verifiedGateMode || mode,
+    verifiedScope: verifiedScope || 'closure',
+  })
+  return {
+    advanced: result?.decision === 'pass',
+    reason: result?.reason || 'unknown',
+    result,
   }
 }
 

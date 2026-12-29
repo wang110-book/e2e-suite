@@ -4,6 +4,7 @@ import crypto from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { inventory, isTest, localFile } from './task-assets.mjs'
 import { listRuns } from './project-store.mjs'
+import { getGitStatusSync } from './git-status-cache.mjs'
 
 export const FULL_PASSED_DELIVERY_ESCALATIONS = new Set([
   'no-current-delta',
@@ -13,11 +14,176 @@ export const FULL_PASSED_DELIVERY_ESCALATIONS = new Set([
   'large-change',
   'unknown-dependency',
   'shared-dependency',
+  'shared-config',
+  'shared-code',
   'ambiguous-method',
   'ambiguous-new-test',
   'historical-evidence',
   'baseline-required',
 ])
+
+const IGNORABLE_UNTRACKED_BASENAMES = new Set(['.generation', '.ds_store', 'thumbs.db', 'desktop.ini'])
+const IGNORABLE_UNTRACKED_EXT_RE = /\.(?:tmp|bak|swp|swo|orig)$/i
+const NON_IGNORABLE_CONFIG_RE = /(?:^|\/)(?:\.env(?:\.|$)|[^/]+\.config\.[^/]+|package\.json|tsconfig\.json|jsconfig\.json|pyproject\.toml|pytest\.ini|tox\.ini|setup\.cfg|cargo\.toml|go\.mod)$/i
+const CODE_OR_TEST_EXT_RE = /\.(?:[cm]?js|jsx|[cm]?ts|tsx|py|go|rs|cs|java|kt|rb|php|swift|scala|c|cc|cpp|cxx|h|hpp|hxx|html|htm|css|scss|less|vue|svelte)$/i
+const NON_TRIGGER_DOC_RE = /^(?:README(?:\.[\w-]+)?|CHANGELOG(?:\.[\w-]+)?|LICENSE(?:\.\w+)?|docs\/)/i
+
+export function isIgnorableUntrackedFile(rel) {
+  if (typeof rel !== 'string' || !rel) return false
+  const norm = rel.replace(/\\/g, '/').replace(/^\.\//, '')
+  if (NON_IGNORABLE_CONFIG_RE.test(norm) || CODE_OR_TEST_EXT_RE.test(norm)) return false
+  const base = path.posix.basename(norm)
+  const baseLower = base.toLowerCase()
+  if (IGNORABLE_UNTRACKED_BASENAMES.has(baseLower)) return true
+  if (IGNORABLE_UNTRACKED_EXT_RE.test(baseLower)) return true
+  if (base.startsWith('.') && !baseLower.startsWith('.env') && !baseLower.startsWith('.git') && !baseLower.endsWith('rc') && !baseLower.includes('rc.')) {
+    return true
+  }
+  return false
+}
+
+function hashBlobFallback(fullPath) {
+  try {
+    const st = fs.lstatSync(fullPath, { throwIfNoEntry: false })
+    if (!st || !st.isFile() || st.isSymbolicLink() || st.size > MAX_CONTENT_HASH_BYTES) return null
+    const buf = fs.readFileSync(fullPath)
+    return crypto.createHash('sha1').update(`blob ${buf.length}\0`).update(buf).digest('hex')
+  } catch {
+    return null
+  }
+}
+
+function hashWorktreeBlobs(projectRoot, relPaths) {
+  const result = new Map()
+  if (!relPaths.length) return result
+  const res = spawnSync('git', ['--no-optional-locks', 'hash-object', '--stdin-paths'], {
+    cwd: projectRoot,
+    input: relPaths.join('\n') + '\n',
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: 5000,
+    maxBuffer: 8 * 1024 * 1024,
+  })
+  if (res.status === 0 && typeof res.stdout === 'string') {
+    const lines = res.stdout.split(/\r?\n/).filter(Boolean)
+    if (lines.length === relPaths.length) {
+      for (let i = 0; i < relPaths.length; i++) {
+        const oid = lines[i].trim().toLowerCase()
+        if (/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(oid)) {
+          result.set(relPaths[i], oid)
+        }
+      }
+    }
+  }
+  if (result.size !== relPaths.length) {
+    for (const rel of relPaths) {
+      if (!result.has(rel)) {
+        const fallback = hashBlobFallback(path.join(projectRoot, rel))
+        if (!fallback) return null
+        result.set(rel, fallback)
+      }
+    }
+  }
+  return result
+}
+
+export function computeTreeDigest(projectRoot, { stagedOnly = false, ref = null, gitSnap = null } = {}) {
+  try {
+    const root = path.resolve(projectRoot)
+    const entries = new Map()
+    if (ref) {
+      const treeRes = spawnSync('git', ['--no-optional-locks', 'ls-tree', '-r', '-z', ref], {
+        cwd: root,
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 5000,
+        maxBuffer: 16 * 1024 * 1024,
+      })
+      if (treeRes.status !== 0 || typeof treeRes.stdout !== 'string') return null
+      for (const row of treeRes.stdout.split('\0')) {
+        if (!row) continue
+        const tab = row.indexOf('\t')
+        if (tab < 0) continue
+        const meta = row.slice(0, tab).split(' ')
+        const rel = row.slice(tab + 1).replace(/\\/g, '/')
+        if (meta.length >= 3 && rel) {
+          entries.set(rel, { mode: meta[0], oid: meta[2].toLowerCase() })
+        }
+      }
+    } else {
+      const stageRes = spawnSync('git', ['--no-optional-locks', 'ls-files', '--stage', '-z'], {
+        cwd: root,
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 5000,
+        maxBuffer: 16 * 1024 * 1024,
+      })
+      if (stageRes.status !== 0 || typeof stageRes.stdout !== 'string') return null
+      for (const row of stageRes.stdout.split('\0')) {
+        if (!row) continue
+        const tab = row.indexOf('\t')
+        if (tab < 0) continue
+        const meta = row.slice(0, tab).split(' ')
+        const rel = row.slice(tab + 1).replace(/\\/g, '/')
+        if (meta.length < 3 || !rel) continue
+        const stage = meta[2]
+        if (stage !== '0') return null
+        entries.set(rel, { mode: meta[0], oid: meta[1].toLowerCase() })
+      }
+      if (!stagedOnly) {
+        const snap = gitSnap || getGitStatusSync(root, { fresh: true, needPrefix: true })
+        if (!snap.ok || !snap.isRepo) return null
+        const toHash = []
+        for (const e of snap.entries || []) {
+          const rel = (e.repoPath || e.relPath || '').replace(/\\/g, '/')
+          if (!rel) continue
+          const xy = e.xy || '  '
+          const y = xy[1] || ' '
+          if (xy === '??') {
+            if (isIgnorableUntrackedFile(rel) || NON_TRIGGER_DOC_RE.test(rel)) continue
+            toHash.push(rel)
+          } else if (y === 'D') {
+            entries.delete(rel)
+          } else if (y === 'M' || y === 'T') {
+            toHash.push(rel)
+          }
+        }
+        if (toHash.length) {
+          const unique = [...new Set(toHash)]
+          const existingToHash = []
+          for (const rel of unique) {
+            const full = path.join(root, rel)
+            const st = fs.lstatSync(full, { throwIfNoEntry: false })
+            if (!st) {
+              entries.delete(rel)
+              continue
+            }
+            if (!st.isFile() && !st.isSymbolicLink()) return null
+            if (st.size > MAX_CONTENT_HASH_BYTES) return null
+            existingToHash.push(rel)
+          }
+          if (existingToHash.length) {
+            const oids = hashWorktreeBlobs(root, existingToHash)
+            if (!oids) return null
+            for (const rel of existingToHash) {
+              const prev = entries.get(rel)
+              const mode = prev ? prev.mode : '100644'
+              entries.set(rel, { mode, oid: oids.get(rel) })
+            }
+          }
+        }
+      }
+    }
+    const sorted = [...entries.entries()].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+    const h = crypto.createHash('sha256')
+    for (const [rel, meta] of sorted) {
+      h.update(rel).update('\0').update(meta.mode).update('\0').update(meta.oid).update('\n')
+    }
+    return h.digest('hex')
+  } catch {
+    return null
+  }
+}
 
 const DEFAULT_SLOW_SUITE_MS = 45_000
 const DEFAULT_STOP_BG_MS = 25_000
@@ -150,18 +316,19 @@ export function runtimeKey(root) {
   } catch { return null }
 }
 
-export function workspaceEnvKey(plan, policy, protection, commit, runtime) {
+export function workspaceEnvKey(plan, policy, protection, _commit, runtime, semanticConfigHash = null) {
   if (!plan) return null
   try {
     return crypto.createHash('sha256').update(JSON.stringify([
-      runtime, commit || '',
+      runtime,
       plan.runner || '',
       plan.test?.cmd || '',
       plan.test?.args || [],
       plan.build || [],
-      protection?.id || null,
+      protection ? [protection.runner || '', true] : null,
       Boolean(policy?.strict),
       policy?.values?.gateMode || 'smart',
+      semanticConfigHash || null,
     ])).digest('hex')
   } catch {
     return null
@@ -187,14 +354,17 @@ export function matchesFullVerifiedSnapshot(projectRoot, dirtyFiles, currentHash
   return true
 }
 
-export function workspaceContentKey(projectRoot, dirtyFiles, plan, policy, protection, commit, precomputedHashes = null, envKey = workspaceEnvKey(plan,policy,protection,commit,runtimeKey(projectRoot))) {
+export function workspaceContentKey(projectRoot, dirtyFiles, plan, policy, protection, _commit, precomputedHashes = null, envKey = workspaceEnvKey(plan,policy,protection,_commit,runtimeKey(projectRoot)), treeDigest = null) {
   if (!plan || !Array.isArray(dirtyFiles)) return null
   try {
+    if (!envKey) return null
+    if (typeof treeDigest === 'string' && treeDigest) {
+      return crypto.createHash('sha256').update(JSON.stringify([envKey, 'tree', treeDigest])).digest('hex')
+    }
     const sorted = [...new Set(dirtyFiles)].sort()
     const fileHashes = precomputedHashes || workspaceFileHashes(projectRoot, sorted)
     if (!fileHashes) return null
     const digest = crypto.createHash('sha256')
-    if (!envKey) return null
     digest.update(JSON.stringify([envKey,sorted]))
     for (const rel of sorted) {
       const h = fileHashes[rel]
@@ -214,10 +384,11 @@ export function computeIncrementalDelta(dirtyFiles, currentHashes, prevFullRun, 
   const okDecision = prevFullRun.decision === 'pass' ||
     (prevFullRun.decision === 'unevaluated' && FULL_PASSED_DELIVERY_ESCALATIONS.has(prevFullRun.reason))
   if (!okDecision) return null
-  if ((prevFullRun.commit || null) !== (ctx.commit || null)) return null
+  const envMatched = Boolean(ctx.verifiedEnvKey && prevFullRun.verifiedEnvKey && prevFullRun.verifiedEnvKey === ctx.verifiedEnvKey)
+  if (!envMatched && (prevFullRun.commit || null) !== (ctx.commit || null)) return null
   if ((prevFullRun.module || '.') !== (ctx.moduleRel || '.')) return null
   if (prevFullRun.runner !== ctx.runner) return null
-  if ((prevFullRun.protection?.id || null) !== (ctx.protection?.id || null)) return null
+  if (!envMatched && (prevFullRun.protection?.id || null) !== (ctx.protection?.id || null)) return null
   const prevFiles = prevFullRun.verifiedFiles
   if (!prevFiles || typeof prevFiles !== 'object' || Array.isArray(prevFiles)) return null
   // If any previously verified dirty file was removed or reverted, fall back conservatively to full dirtyFiles.

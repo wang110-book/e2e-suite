@@ -131,6 +131,70 @@ export function atomicWriteJson(file, value, opts = {}) {
   atomicWriteFile(file, JSON.stringify(value, null, 2), opts)
 }
 
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (e) {
+    return e?.code !== 'ESRCH'
+  }
+}
+
+// Atomic cross-process file lock modeled on proper-lockfile:
+// open('wx') + PID liveness probe + stale TTL reclamation.
+export function withFileLock(targetPath, fn, { staleMs = 30_000, waitMs = 5_000, retryMs = 25 } = {}) {
+  const lockPath = targetPath + '.lock'
+  fs.mkdirSync(path.dirname(lockPath), { recursive: true, mode: 0o700 })
+  const token = randomUUID()
+  const deadline = Date.now() + Math.max(100, waitMs)
+  let acquired = false
+
+  while (!acquired) {
+    try {
+      const fd = fs.openSync(lockPath, 'wx', 0o600)
+      try {
+        fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, token, at: Date.now() }), 'utf8')
+      } finally {
+        fs.closeSync(fd)
+      }
+      acquired = true
+    } catch (e) {
+      if (e?.code !== 'EEXIST') throw e
+      let reclaim = false
+      try {
+        const raw = fs.readFileSync(lockPath, 'utf8')
+        const info = JSON.parse(raw)
+        const age = Date.now() - (Number(info?.at) || 0)
+        if (age > staleMs || !isPidAlive(Number(info?.pid))) reclaim = true
+      } catch (readErr) {
+        if (readErr?.code === 'ENOENT') continue
+        try {
+          const st = fs.statSync(lockPath)
+          if (Date.now() - st.mtimeMs > staleMs) reclaim = true
+        } catch {}
+      }
+      if (reclaim) {
+        try { fs.unlinkSync(lockPath) } catch {}
+        continue
+      }
+      if (Date.now() >= deadline) {
+        throw Error('等待文件锁超时：' + path.basename(targetPath))
+      }
+      sleepSync(retryMs)
+    }
+  }
+
+  try {
+    return fn()
+  } finally {
+    try {
+      const cur = JSON.parse(fs.readFileSync(lockPath, 'utf8'))
+      if (cur?.token === token) fs.unlinkSync(lockPath)
+    } catch {}
+  }
+}
+
 // 在同一目录发布完整版本。并发进程竞争同一版本时只有一个硬链接能成功。
 export function publish(dir, name, value) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
@@ -326,15 +390,101 @@ function archiveCurrentProtection(root, reason) {
     try { fs.rmSync(path.join(histDir, name), { force: true }) } catch {}
   }
 }
+const protectionBranchDir = root => path.join(projectDir(root), 'protection-branches')
+
+export function currentGitBranch(root) {
+  try {
+    const r = spawnSync('git', ['--no-optional-locks', 'symbolic-ref', '--short', 'HEAD'], {
+      cwd: root,
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 3000,
+    })
+    if (r.status !== 0) return null
+    const name = String(r.stdout || '').trim()
+    return name || null
+  } catch {
+    return null
+  }
+}
+
+function saveBranchSnapshot(root, branch, doc) {
+  if (!branch || !doc || !doc.id) return
+  try {
+    const dir = protectionBranchDir(root)
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+    atomicWriteJson(path.join(dir, digest(branch) + '.json'), { ...doc, branch })
+  } catch {}
+}
+
 // 默认不可变保护（已有基线时抛错，防止任务特征或并发基线静默覆盖）。显式 overwrite:true 才会归档旧基线并替换。
 export function publishProtection(root, data, opts = {}) {
-  if (opts.overwrite === true) {
-    archiveCurrentProtection(root, 'replaced')
-    atomicWriteJson(protectionPath(root), { ...data, schemaVersion: 1, id: randomUUID(), at: new Date().toISOString() })
-    return
-  }
-  publish(projectDir(root), 'protection.json', { ...data, schemaVersion: 1, id: randomUUID(), at: new Date().toISOString() })
+  const target = protectionPath(root)
+  return withFileLock(target, () => {
+    const branch = data.branch || currentGitBranch(root)
+    const doc = { ...data, ...(branch ? { branch } : {}), schemaVersion: 1, id: randomUUID(), at: new Date().toISOString() }
+    if (opts.overwrite === true) {
+      archiveCurrentProtection(root, 'replaced')
+      atomicWriteJson(target, doc)
+    } else {
+      publish(projectDir(root), 'protection.json', doc)
+    }
+    if (branch) saveBranchSnapshot(root, branch, doc)
+    return doc
+  })
 }
+
+export function resolveProtectionForHead(root, head, hasAncestorFn) {
+  const current = protectionFor(root)
+  if (!current || !head || typeof hasAncestorFn !== 'function') {
+    return { protection: current, switched: false }
+  }
+  if (hasAncestorFn(root, current.commit, head)) {
+    return { protection: current, switched: false }
+  }
+  const branch = currentGitBranch(root)
+  const candidates = []
+  const bDir = protectionBranchDir(root)
+  for (const name of list(bDir, /^[a-f0-9]{64}\.json$/)) {
+    try {
+      const doc = read(path.join(bDir, name), null)
+      if (doc && doc.id && doc.commit && doc.runner && Array.isArray(doc.cases) && doc.total > 0) {
+        candidates.push(doc)
+      }
+    } catch {}
+  }
+  for (const hist of listProtectionHistory(root)) {
+    if (hist && hist.id && hist.commit && hist.runner && Array.isArray(hist.cases) && hist.total > 0) {
+      candidates.push(hist)
+    }
+  }
+  const matching = candidates.filter(c => {
+    if (branch && c.branch === branch && hasAncestorFn(root, c.commit, head)) return true
+    return hasAncestorFn(root, c.commit, head)
+  })
+  if (!matching.length) {
+    return { protection: current, switched: false, unrelated: true }
+  }
+  matching.sort((a, b) => {
+    const aBranch = branch && a.branch === branch ? 1 : 0
+    const bBranch = branch && b.branch === branch ? 1 : 0
+    if (aBranch !== bBranch) return bBranch - aBranch
+    return String(b.at || '').localeCompare(String(a.at || ''))
+  })
+  const chosen = matching[0]
+  const target = protectionPath(root)
+  const activated = withFileLock(target, () => {
+    if (current.branch) saveBranchSnapshot(root, current.branch, current)
+    const cleanDoc = { ...chosen }
+    delete cleanDoc.archivedAt
+    delete cleanDoc.reason
+    delete cleanDoc.historyId
+    atomicWriteJson(target, cleanDoc)
+    return protectionFor(root)
+  })
+  return { protection: activated, switched: true }
+}
+
 export function recordRecoveries(root, protection, passed) {
   const dir = path.join(projectDir(root), 'recovered', protection.id)
   for (const name of protection.failing) {
@@ -345,10 +495,13 @@ export function recordRecoveries(root, protection, passed) {
 }
 
 export function resetProtection(root) {
-  const existed = fs.existsSync(protectionPath(root))
-  if (existed) archiveCurrentProtection(root, 'reset')
-  try { fs.unlinkSync(protectionPath(root)); return true }
-  catch (e) { if (e.code !== 'ENOENT') throw e; return false }
+  const target = protectionPath(root)
+  return withFileLock(target, () => {
+    const existed = fs.existsSync(target)
+    if (existed) archiveCurrentProtection(root, 'reset')
+    try { fs.unlinkSync(target); return true }
+    catch (e) { if (e.code !== 'ENOENT') throw e; return false }
+  })
 }
 
 export function listProtectionHistory(root) {

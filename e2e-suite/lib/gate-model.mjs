@@ -5,6 +5,7 @@ import { redactDiagnostic } from './diagnostics.mjs'
 import { randomUUID } from 'node:crypto'
 import { projectDir, runDetail, atomicWriteJson } from './project-store.mjs'
 import { readSecret, readSecretMeta, writeSecret, deleteSecret, secretBackendLabel } from './secret-store.mjs'
+import picomatch from './vendor/picomatch.mjs'
 
 const MAX_RESPONSE_BYTES = 1024 * 1024
 
@@ -29,31 +30,44 @@ const DEFAULTS = {
 }
 const REASONING_EFFORTS = ['', 'low', 'medium', 'high']
 
-function globToRegExp(pattern) {
-  let raw = String(pattern || '').trim().replace(/\\/g, '/').replace(/^\.\//, '')
-  if (!raw) return null
-  if (raw.endsWith('/')) raw = raw.replace(/\/+$/, '') + '/**'
-  const hasSlash = raw.includes('/')
-  const esc = raw
-    .replace(/[.+^${}()|[\]\\]/g, '\\$&')
-    .replace(/\*\*\//g, '\u0001')
-    .replace(/\*\*/g, '\u0002')
-    .replace(/\*/g, '[^/]*')
-    .replace(/\?/g, '[^/]')
-    .replace(/\u0001/g, '(?:.*/)?')
-    .replace(/\u0002/g, '.*')
-  return esc ? new RegExp('(?:^|/)' + esc + (hasSlash ? '$' : '(?:/|$)'), 'i') : null
+function compileExcludeMatcher(rawPattern) {
+  const trimmed = String(rawPattern || '').trim().replace(/\\/g, '/')
+  if (!trimmed) return null
+  const negated = trimmed.startsWith('!')
+  let pat = (negated ? trimmed.slice(1) : trimmed).replace(/^\.\//, '')
+  if (!pat) return null
+  const opts = { dot: true, nocase: true }
+  const patterns = []
+  if (pat.endsWith('/')) {
+    const dir = pat.replace(/\/+$/, '')
+    if (!dir) return null
+    patterns.push(`${dir}/**`, `**/${dir}/**`)
+  } else if (pat.includes('/')) {
+    const clean = pat.replace(/^\/+/, '')
+    patterns.push(clean, `**/${clean}`)
+    if (!clean.endsWith('**') && !clean.endsWith('*')) {
+      patterns.push(`${clean}/**`, `**/${clean}/**`)
+    }
+  } else {
+    patterns.push(pat, `**/${pat}`, `${pat}/**`, `**/${pat}/**`)
+  }
+  const match = picomatch(patterns, opts)
+  return { negated, match }
 }
 
 export function isExcludedModelPath(relPath, extraPatterns = []) {
   if (!relPath || typeof relPath !== 'string') return false
-  const norm = relPath.replace(/\\/g, '/').replace(/^\.\//, '')
+  const norm = relPath.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '')
   const all = [...DEFAULT_EXCLUDED_PATTERNS, ...(Array.isArray(extraPatterns) ? extraPatterns : [])]
+  let excluded = false
   for (const pat of all) {
-    const re = globToRegExp(pat)
-    if (re && re.test(norm)) return true
+    const compiled = compileExcludeMatcher(pat)
+    if (!compiled) continue
+    if (compiled.match(norm)) {
+      excluded = !compiled.negated
+    }
   }
-  return false
+  return excluded
 }
 
 function homeDir() {

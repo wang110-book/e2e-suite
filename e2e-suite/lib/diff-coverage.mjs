@@ -10,39 +10,92 @@ import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { maskJsCode, analyzePyFiles } from './code-ast.mjs'
+import parseDiff from './vendor/parse-diff.mjs'
 
-const HUNK_RE = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/
 const CODE_EXT_RE = /\.(?:[cm]?js|jsx|[cm]?ts|tsx)$/i
 const PY_EXT_RE = /\.py$/i
 const TEST_FILE_RE = /(?:^|\/)(?:tests?|__tests__|spec)\/|(?:^|\/)(?:test\.[cm]?[jt]sx?|[^/]+\.(?:test|spec)\.[cm]?[jt]sx?|test_[^/]+\.py|[^/]+_test\.py)$/i
 
+function unquoteGitPath(rawPath) {
+  if (typeof rawPath !== 'string' || !rawPath) return ''
+  let s = rawPath.trim()
+  if (s.startsWith('"') && s.endsWith('"') && s.length >= 2) {
+    s = s.slice(1, -1)
+    const bytes = []
+    for (let i = 0; i < s.length; i++) {
+      if (s[i] === '\\' && i + 1 < s.length) {
+        const next = s[i + 1]
+        if (/[0-7]/.test(next)) {
+          const oct = s.slice(i + 1, i + 4)
+          if (/^[0-7]{3}$/.test(oct)) {
+            bytes.push(parseInt(oct, 8))
+            i += 3
+            continue
+          }
+        }
+        const map = { n: 10, r: 13, t: 9, b: 8, f: 12, v: 11, a: 7, '\\': 92, '"': 34 }
+        if (Object.hasOwn(map, next)) {
+          bytes.push(map[next])
+          i += 1
+          continue
+        }
+      }
+      const chunk = Buffer.from(s[i], 'utf8')
+      for (const b of chunk) bytes.push(b)
+    }
+    return Buffer.from(bytes).toString('utf8').replace(/\\/g, '/')
+  }
+  return s.replace(/\\/g, '/')
+}
+
+function extractRawToPath(diffText) {
+  const byIndex = []
+  let cur = null
+  for (const line of String(diffText || '').split(/\r?\n/)) {
+    if (line.startsWith('diff ')) {
+      cur = { to: null }
+      byIndex.push(cur)
+    } else if (line.startsWith('+++ ') && cur) {
+      const target = line.slice(4).trim()
+      if (target === '/dev/null') cur.to = '/dev/null'
+      else if (target.startsWith('"b/') && target.endsWith('"')) cur.to = unquoteGitPath('"' + target.slice(3))
+      else if (target.startsWith('b/')) cur.to = unquoteGitPath(target.slice(2))
+      else cur.to = unquoteGitPath(target)
+    }
+  }
+  return byIndex
+}
+
 /**
- * Parse unified `git diff -U0` output into Map<relPath, Set<1-based line>>.
+ * Parse unified `git diff -U0` output into Map<relPath, Set<1-based line>>
+ * using vendored MIT `parse-diff`.
  */
 export function parseDiffChangedLines(diffText) {
   const result = new Map()
   if (typeof diffText !== 'string' || !diffText) return result
-  let curFile = null
-  for (const line of diffText.split(/\r?\n/)) {
-    if (line.startsWith('+++ ')) {
-      const target = line.slice(4).trim()
-      if (target === '/dev/null') {
-        curFile = null
-      } else {
-        const clean = target.startsWith('b/') ? target.slice(2) : target
-        curFile = clean.replace(/\\/g, '/')
-        if (!result.has(curFile)) result.set(curFile, new Set())
-      }
-      continue
+  const normalized = diffText.replace(/\r\n/g, '\n')
+  const files = parseDiff(normalized)
+  const rawTargets = extractRawToPath(normalized)
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i]
+    const rawTo = rawTargets[i]?.to
+    const target = rawTo !== undefined ? rawTo : unquoteGitPath(f.to || '')
+    if (!target || target === '/dev/null' || f.deleted || f.binary) continue
+    const clean = target.replace(/^b\//, '').replace(/\\/g, '/')
+    if (!clean) continue
+    let lines = result.get(clean)
+    if (!lines) {
+      lines = new Set()
+      result.set(clean, lines)
     }
-    if (!curFile) continue
-    const hm = HUNK_RE.exec(line)
-    if (!hm) continue
-    const start = Number(hm[1])
-    const count = hm[2] === undefined ? 1 : Number(hm[2])
-    if (!Number.isInteger(start) || !Number.isInteger(count) || count <= 0) continue
-    const lines = result.get(curFile)
-    for (let ln = start; ln < start + count; ln++) lines.add(ln)
+    for (const chunk of f.chunks || []) {
+      for (const ch of chunk.changes || []) {
+        if (ch.type === 'add' && Number.isInteger(ch.ln) && ch.ln > 0) {
+          lines.add(ch.ln)
+        }
+      }
+    }
+    if (lines.size === 0) result.delete(clean)
   }
   return result
 }
@@ -208,7 +261,7 @@ export function collectGitDiffChangedLines(projectRoot, baseCommit = 'HEAD') {
   if (!baseCommit || !/^(?:HEAD(?:~\d+)?|[0-9a-f]{7,64})$/i.test(baseCommit)) return null
   let diffText = ''
   try {
-    diffText = execFileSync('git', ['--no-optional-locks', 'diff', '-U0', '--no-color', baseCommit, '--', '.'], {
+    diffText = execFileSync('git', ['--no-optional-locks', 'diff', '-U0', '--no-ext-diff', '--no-color', baseCommit, '--', '.'], {
       cwd: projectRoot,
       encoding: 'utf8',
       windowsHide: true,

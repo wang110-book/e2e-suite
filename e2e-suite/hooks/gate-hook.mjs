@@ -25,9 +25,56 @@ try {
   let input = {}
   try { input = JSON.parse(raw || '{}') } catch {}
   const event = input.hook_event_name || input.hookEventName || ''
-  if (event !== 'PostToolUse' && event !== 'Stop') process.exit(0)
+  if (event !== 'PreToolUse' && event !== 'PostToolUse' && event !== 'Stop') process.exit(0)
+  if (event === 'PreToolUse') {
+    const cmdLine = input?.tool_input?.command || ''
+    if (!cmdLine) process.exit(0)
+    try {
+      const [{ hostSession }, { evaluateGitCommandGate }] = await Promise.all([
+        import('../lib/project-store.mjs'),
+        import('../lib/git-command-guard.mjs'),
+      ])
+      const cwd = input.cwd || process.env.ZCODE_PROJECT_DIR || process.env.CLAUDE_PROJECT_DIR || process.cwd()
+      const workspace = process.env.ZCODE_PROJECT_DIR || process.env.CLAUDE_PROJECT_DIR || cwd
+      const session = hostSession() || input.session_id || input.sessionId
+      const res = evaluateGitCommandGate(cmdLine, {
+        cwd,
+        workspacePaths: [workspace],
+        session,
+        host: 'zcode',
+      })
+      if (res.warning) process.stderr.write(`[test-gate] ${res.warning}\n`)
+      if (res.decision === 'deny') {
+        process.stderr.write((res.message || '[test-gate] 提交前/推送前验证未通过。') + '\n')
+        process.exit(2)
+      }
+    } catch (e) {
+      process.stderr.write(`[test-gate] PreToolUse 门禁异常，已放行：${e?.message || e}\n`)
+    }
+    process.exit(0)
+  }
   if (event === 'PostToolUse') {
     if (input.error || input.tool_response?.is_error) process.exit(0)
+    if (input?.tool_input?.command && !(input?.tool_input?.file_path || input?.tool_input?.notebook_path)) {
+      try {
+        const [{ hostSession, settingsFor }, { parseGitIntent }, { findRoot }, { maybeAutoAdvanceBaseline }] = await Promise.all([
+          import('../lib/project-store.mjs'),
+          import('../lib/git-command-guard.mjs'),
+          import('../lib/gate-core.mjs'),
+          import('../lib/baseline-advance.mjs'),
+        ])
+        const cwd = input.cwd || process.env.ZCODE_PROJECT_DIR || process.env.CLAUDE_PROJECT_DIR || process.cwd()
+        const workspace = process.env.ZCODE_PROJECT_DIR || process.env.CLAUDE_PROJECT_DIR || cwd
+        const session = hostSession() || input.session_id || input.sessionId
+        const intent = parseGitIntent(input.tool_input.command, { cwd, workspacePaths: [workspace] })
+        if (intent.matched && intent.action === 'commit' && !intent.dryRun) {
+          const projectRoot = findRoot(intent.targetDir)
+          const { values } = settingsFor(projectRoot, session)
+          maybeAutoAdvanceBaseline(projectRoot, { session, gateMode: values.gateMode || 'smart' })
+        }
+      } catch {}
+      process.exit(0)
+    }
     const fp = input?.tool_input?.file_path || input?.tool_input?.notebook_path || ''
     if (!fp) process.exit(0)
     try {
