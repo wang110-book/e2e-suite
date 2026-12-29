@@ -1,5 +1,7 @@
 # e2e-suite
 
+<p><strong>简体中文</strong> · <a href="README.en.md">English</a></p>
+
 给 AI 编程助手装上一道**“收工测试门禁”**——改完代码自动跑回归，防止改 A 坏 B、偷改断言和假绿。
 
 ![e2e-suite 测试门禁概览](docs/assets/overview.png)
