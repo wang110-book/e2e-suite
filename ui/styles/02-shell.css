@@ -1,0 +1,186 @@
+/* 02-shell.css — Top bar, desktop left rail + workspace card, mobile pill nav, connecting skeleton */
+header {
+  position:sticky; top:0; z-index:20; min-height:56px;
+  margin-inline:calc(-1 * clamp(12px,3vw,28px));
+  padding:8px clamp(12px,3vw,28px);
+  border-bottom:1px solid var(--line);
+  background:var(--paper);
+  font-size:13px; gap:10px;
+}
+header > .inline { gap:6px; flex-wrap:nowrap }
+header svg:first-child { color:var(--muted) }
+#brand {
+  font-size:15px; font-weight:700; color:var(--ink); gap:9px; white-space:nowrap;
+}
+#brand .brand-mark {
+  display:inline-flex; align-items:center; justify-content:center;
+  width:28px; height:28px; border-radius:var(--radius-sm);
+  background:var(--accent); border:0; color:var(--on-accent); flex:none;
+  box-shadow:var(--shadow-xs);
+}
+#brand .brand-mark svg { width:15px; height:15px; stroke-width:2.4; color:var(--on-accent) }
+#brand span {
+  font-size:13px; font-weight:500; color:var(--muted);
+  border-left:1px solid var(--line-strong); padding-left:10px; margin-left:1px;
+}
+#hostName {
+  display:inline-flex; align-items:center; gap:5px;
+  font-size:12px; font-weight:500; color:var(--muted); white-space:nowrap;
+}
+#hostName:not(:empty) {
+  padding:2px 9px; border-radius:var(--radius-full);
+  background:var(--soft); border:1px solid var(--line); margin-right:2px;
+}
+#checkUpdate,#openGlobalSettings {
+  border-color:transparent; background:transparent; color:var(--muted);
+}
+#checkUpdate:hover:enabled,#openGlobalSettings:hover:enabled {
+  background:var(--soft); color:var(--ink); border-color:transparent;
+}
+#refresh {
+  width:34px; height:34px; min-height:34px; padding:0;
+  border:1px solid var(--line); border-radius:var(--radius-sm);
+  background:transparent; color:var(--muted); flex:none;
+}
+#refresh:hover:enabled { background:var(--soft); color:var(--ink); border-color:var(--line-strong) }
+
+/* Connecting shell (layout-matching static skeleton + semantic h1) */
+.connecting-shell {
+  max-width:720px; margin:clamp(24px,5vw,56px) auto 0;
+  padding:clamp(20px,3vw,28px);
+  background:var(--paper); border:1px solid var(--line); border-radius:var(--radius-lg);
+  box-shadow:var(--card-highlight), var(--shadow-sm);
+}
+.connecting-head { display:flex; align-items:baseline; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:18px }
+.connecting-head h1 { font-size:22px; font-weight:700 }
+.connecting-sub { font-size:13px; color:var(--muted) }
+.skeleton-bar { height:46px; border-radius:var(--radius-sm); background:var(--soft); border:1px solid var(--line); margin-bottom:16px }
+.skeleton-list { border:1px solid var(--line); border-radius:var(--radius-sm); overflow:hidden }
+.skeleton-row { display:flex; align-items:center; gap:12px; padding:14px 16px; border-bottom:1px solid var(--line); background:var(--paper) }
+.skeleton-row:last-child { border-bottom:0 }
+.skeleton-icon { width:36px; height:36px; border-radius:var(--radius-sm); background:var(--soft); flex:none }
+.skeleton-lines { flex:1; display:flex; flex-direction:column; gap:7px }
+.skeleton-line { height:12px; border-radius:var(--radius-full); background:var(--soft) }
+.skeleton-line.is-title { width:44%; height:14px }
+.skeleton-line.is-sub { width:72% }
+.skeleton-line.is-short { width:36% }
+
+/* Console shell: workspace card + navigation rail */
+.workspace-card { margin-top:16px }
+#projectHead { margin-top:0; align-items:center; gap:10px }
+#title { font-size:20px; font-weight:700; line-height:1.25; overflow-wrap:anywhere }
+#path {
+  user-select:all; overflow-wrap:anywhere;
+  font-family:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace;
+  font-size:12px; color:var(--muted);
+}
+.project-path { margin:6px 0 14px; gap:6px }
+#copyPath {
+  color:var(--muted); flex:none; width:30px; height:30px; min-height:30px; padding:0;
+  border:1px solid transparent; border-radius:var(--radius-xs); background:transparent;
+}
+#copyPath:hover:enabled { background:var(--paper); color:var(--ink); border-color:var(--line) }
+#copyPath svg { width:14px; height:14px }
+
+.tablist-wrap { position:relative; margin-bottom:18px }
+nav[role=tablist] {
+  display:flex; gap:4px; flex-wrap:nowrap; overflow-x:auto;
+  scrollbar-width:none; -webkit-overflow-scrolling:touch;
+  scroll-snap-type:inline proximity;
+}
+nav[role=tablist]::-webkit-scrollbar { display:none }
+nav[role=tablist] button {
+  position:relative; flex:none; padding:8px 12px; border:1px solid transparent;
+  background:transparent; border-radius:var(--radius-sm); white-space:nowrap;
+  color:var(--muted); gap:8px; font-weight:500; font-size:13px;
+  scroll-snap-align:start; min-height:40px;
+}
+nav[role=tablist] button:focus-visible { outline-offset:-2px }
+nav[role=tablist] button:hover:enabled { background:var(--soft); color:var(--ink) }
+nav[role=tablist] button[aria-selected=true] {
+  background:var(--accent-bg); color:var(--accent); font-weight:600;
+  border-color:var(--accent-border);
+}
+nav[role=tablist] button svg { width:16px; height:16px; color:var(--faint) }
+nav[role=tablist] button[aria-selected=true] svg { color:var(--accent) }
+
+/* Mobile & narrow sidebar (< 900px): sleek recessed pill-segmented tab bar */
+@media(max-width:899px) {
+  nav[role=tablist] {
+    padding:4px; border-radius:var(--radius-sm);
+    background:var(--soft); border:1px solid var(--line);
+    justify-content:space-between; gap:3px;
+  }
+  nav[role=tablist] button {
+    flex:1 1 0; padding:8px 6px; border-radius:var(--radius-xs);
+    border:0; min-height:38px; font-size:13px; justify-content:center;
+  }
+  nav[role=tablist] button[aria-selected=true] {
+    background:var(--paper); color:var(--ink); box-shadow:var(--shadow-xs);
+  }
+  nav[role=tablist] button::after { display:none }
+  nav[role=tablist] svg { display:none }
+}
+
+/* Desktop Left Rail Shell (>= 900px) */
+@media(min-width:900px) {
+  #console:not([hidden]) {
+    display:grid;
+    grid-template-columns:236px minmax(0,1fr);
+    column-gap:28px;
+    align-items:start;
+    margin-top:22px;
+  }
+  .console-rail {
+    position:sticky; top:74px;
+    display:flex; flex-direction:column; gap:14px;
+  }
+  .workspace-card {
+    margin-top:0; padding:14px;
+    background:var(--paper); border:1px solid var(--line);
+    border-radius:var(--radius);
+    box-shadow:var(--card-highlight), var(--shadow-xs);
+  }
+  #projectHead {
+    flex-direction:column; align-items:stretch; gap:10px;
+  }
+  #projectHead #title { font-size:17px }
+  #projectHead #switch {
+    width:100%; justify-content:center;
+    background:var(--surface); border-color:var(--line); color:var(--muted);
+    min-height:32px; font-size:12px;
+  }
+  #projectHead #switch:hover:enabled { color:var(--ink); border-color:var(--line-strong); background:var(--soft) }
+  .project-path {
+    margin:10px 0 0; padding:5px 6px 5px 8px;
+    border-radius:var(--radius-xs); background:var(--soft);
+    justify-content:space-between; flex-wrap:nowrap;
+  }
+  .project-path #path { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+  .tablist-wrap {
+    margin-bottom:0; padding-top:4px;
+  }
+  nav[role=tablist] { flex-direction:column; gap:3px; overflow:visible; border-bottom:0 }
+  nav[role=tablist] button {
+    width:100%; justify-content:flex-start; padding:9px 12px 9px 14px;
+    min-height:40px; font-size:14px;
+  }
+  nav[role=tablist] button[aria-selected=true]::after {
+    content:""; position:absolute; inset:8px auto 8px 0; width:3px;
+    background:var(--accent); border-radius:0 3px 3px 0;
+  }
+  nav[role=tablist] button .badge,
+  nav[role=tablist] button .dot { margin-left:auto }
+  .console-content { min-width:0 }
+  #settings,#assetsTab { max-width:980px; margin:0 }
+}
+
+@media(max-width:739px) { header { min-height:52px } }
+@media(max-width:480px) {
+  header button.sm { min-height:44px; padding-inline:10px }
+  #refresh { width:44px; height:44px; min-height:44px }
+  #brand span,#hostName { display:none }
+}
+@media(max-width:350px) {
+  nav[role=tablist] button { font-size:12px; gap:2px; padding-inline:4px }
+}

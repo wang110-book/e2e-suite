@@ -2,14 +2,17 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import crypto from 'node:crypto'
 import {spawnSync} from 'node:child_process'
 import {fileURLToPath} from 'node:url'
 import {tmpProject, cleanup, commitFixture} from '../harness/project.mjs'
-import {completeDevSource} from '../harness/dev-source.mjs'
 import {applyPreparedUpdate,preparePluginUpdate} from '../../e2e-suite/lib/plugin-update-service.mjs'
-import {applyChannelUpdate} from '../../e2e-suite/lib/plugin-update.mjs'
+import {applyPluginUpdate} from '../../e2e-suite/lib/plugin-update.mjs'
 import {runGate,markEdit,status} from '../../e2e-suite/lib/gate-core.mjs'
 import {changeSettings,settingsFor,runDetail,listRuns} from '../../e2e-suite/lib/project-store.mjs'
+
+const sha = s => crypto.createHash('sha256').update(s).digest('hex')
+const entry = s => ({ sha256: sha(s), size: Buffer.byteLength(s) })
 
 function setup(t) {
   const root=tmpProject({'package.json':'{"scripts":{"test":"node --test"}}','price.mjs':'export default 1',
@@ -52,44 +55,62 @@ test('clean status cannot discharge an unverified committed edit',t=>{
   assert.equal(runGate(root).reason,'green')
   assert.equal(runGate(root).reason,'clean-turn')
 })
-function install(t) {
+
+function makeFetch({ tag, manifest, files }) {
+  return async url => {
+    const ok = text => ({ ok: true, status: 200, text: async () => text })
+    const notFound = { ok: false, status: 404, text: async () => '' }
+    if (/\/tags\?/.test(url)) return ok(JSON.stringify([{ name: tag }]))
+    if (/\/update-manifest\.json$/.test(url)) return manifest ? ok(JSON.stringify(manifest)) : notFound
+    const f = String(url).match(/raw\.githubusercontent\.com\/[^/]+\/[^/]+\/([^/]+)\/(?:e2e-suite\/)?(.+)$/)
+    if (f) {
+      const k = decodeURIComponent(f[2])
+      if (files[k] !== undefined) return ok(files[k])
+    }
+    return notFound
+  }
+}
+
+test('stable updater refuses incomplete manifests and stale target before mutation',async t=>{
   const dir=tmpProject()
   t.after(()=>cleanup(dir))
-  const pluginRoot=path.join(dir,'inst'),devSourceDir=path.join(dir,'src')
+  const pluginRoot=path.join(dir,'inst')
   fs.mkdirSync(pluginRoot)
-  fs.mkdirSync(devSourceDir)
-  fs.writeFileSync(path.join(pluginRoot,'plugin.json'),JSON.stringify({name:'e2e-suite-dev',version:'1.0.0'}))
-  fs.writeFileSync(path.join(pluginRoot,'.e2e-suite-channel.json'),JSON.stringify({channel:'dev',devSourceDir}))
-  return {channel:'dev',pluginRoot,devSourceDir}
-}
-function descriptor(src) {
-  fs.mkdirSync(path.join(src,'.antigravity-plugin'))
-  fs.writeFileSync(path.join(src,'.antigravity-plugin/plugin.json'),JSON.stringify({name:'e2e-suite',version:'1.1.0'}))
-}
-test('dev refuses empty/incomplete sources and stale target before mutation',async t=>{
-  const opts=install(t),src=opts.devSourceDir
-  for (const partial of [false,true]) {
-    if(partial) descriptor(src)
-    assert.equal((await preparePluginUpdate(opts)).ok,false)
-    assert.equal((await applyChannelUpdate(opts)).reason,'invalid-dev-source')
-  }
-  completeDevSource(src)
-  const plan=await preparePluginUpdate(opts)
+  const file=path.join(pluginRoot,'plugin.json')
+  fs.writeFileSync(file,JSON.stringify({name:'e2e-suite',version:'1.0.0'}))
+  const badFetch=makeFetch({tag:'v1.1.0',manifest:{schemaVersion:1,version:'1.1.0',files:{'../bad.mjs':entry('x')}},files:{}})
+  assert.equal((await preparePluginUpdate({pluginRoot,fetchImpl:badFetch})).ok,false)
+  assert.equal((await applyPluginUpdate({pluginRoot,tag:'v1.1.0',fetchImpl:badFetch})).reason,'invalid-manifest')
+
+  const nextPlugin=JSON.stringify({name:'e2e-suite',version:'1.1.0'})
+  const goodFetch=makeFetch({
+    tag:'v1.1.0',
+    manifest:{schemaVersion:1,root:'e2e-suite',version:'1.1.0',tag:'v1.1.0',files:{'.antigravity-plugin/plugin.json':entry(nextPlugin),'lib/gate-core.mjs':entry('// new\n')}},
+    files:{'.antigravity-plugin/plugin.json':nextPlugin,'lib/gate-core.mjs':'// new\n'},
+  })
+  const plan=await preparePluginUpdate({pluginRoot,fetchImpl:goodFetch})
   assert.ok(plan.planToken)
-  const file=path.join(opts.pluginRoot,'plugin.json')
-  const edited=JSON.stringify({name:'e2e-suite-dev',version:'1.0.1'})
+  const edited=JSON.stringify({name:'e2e-suite',version:'1.0.1'})
   fs.writeFileSync(file,edited)
   assert.equal((await applyPreparedUpdate({token:plan.planToken})).reason,'plan-stale')
   assert.equal(fs.readFileSync(file,'utf8'),edited)
-  assert.equal(fs.existsSync(path.join(opts.pluginRoot,'lib')),false)
+  assert.equal(fs.existsSync(path.join(pluginRoot,'lib')),false)
 })
+
 test('partial rollback reports the affected file and retains its backup',async t=>{
-  const opts=install(t), src=opts.devSourceDir
-  descriptor(src)
-  completeDevSource(src)
-  const core=path.join(opts.pluginRoot,'lib','gate-core.mjs')
-  fs.mkdirSync(path.dirname(core))
+  const dir=tmpProject()
+  t.after(()=>cleanup(dir))
+  const pluginRoot=path.join(dir,'inst')
+  const core=path.join(pluginRoot,'lib','gate-core.mjs')
+  fs.mkdirSync(path.dirname(core),{recursive:true})
+  fs.writeFileSync(path.join(pluginRoot,'plugin.json'),JSON.stringify({name:'e2e-suite',version:'1.0.0'}))
   fs.writeFileSync(core,'old')
+  const nextPlugin=JSON.stringify({name:'e2e-suite',version:'1.1.0'})
+  const fetchImpl=makeFetch({
+    tag:'v1.1.0',
+    manifest:{schemaVersion:1,root:'e2e-suite',version:'1.1.0',tag:'v1.1.0',files:{'.antigravity-plugin/plugin.json':entry(nextPlugin),'lib/gate-core.mjs':entry('// new\n')}},
+    files:{'.antigravity-plugin/plugin.json':nextPlugin,'lib/gate-core.mjs':'// new\n'},
+  })
   const rename=fs.renameSync
   let wrote=false
   const mock=t.mock.method(fs,'renameSync',(from,to)=>{
@@ -98,7 +119,7 @@ test('partial rollback reports the affected file and retains its backup',async t
     if(to.endsWith('.e2e-suite-installed-manifest.json')) throw Error('write failure')
     return rename(from,to)
   })
-  const result=await applyChannelUpdate(opts)
+  const result=await applyPluginUpdate({pluginRoot,tag:'v1.1.0',fetchImpl})
   mock.mock.restore()
   assert.equal(result.rolledBack,false,JSON.stringify(result))
   assert.equal(result.rollbackErrors[0].path,'lib/gate-core.mjs')

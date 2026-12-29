@@ -101,7 +101,7 @@ npm run test:panel  # Chromium + real MCP panel tests (requires Playwright)
 
 - **Local-first & zero runtime dependencies**: Baselines, run history, and settings stay locally under `~/.e2e-suite/` (or `E2E_SUITE_HOME`).
 - **OS-protected credentials**: Optional analysis-model API keys use Windows DPAPI, macOS Keychain, or Linux `secret-tool` (falling back to `0600` file permissions), or zero-disk `env` variables.
-- **Ed25519-signed update manifests**: Self-updates verify `primary`/`backup` public key slots to prevent manifest tampering.
+- **SHA-256 verified GitHub updates & rollback**: Panel self-updates pull exclusively from official GitHub release tags and `update-manifest.json`, enforcing per-file SHA-256 checksums, path-traversal guards, `planHash` staleness checks, atomic writes, and automatic rollback.
 - **Redaction & CSP isolation**: Diagnostics and evidence are redacted before persistence; `project.html` enforces strict `Content-Security-Policy`; non-loopback HTTP MCP mode requires `--token` and rate-limits `/mcp`.
 - See [SECURITY.md](SECURITY.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
 

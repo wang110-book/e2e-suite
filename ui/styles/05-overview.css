@@ -1,0 +1,166 @@
+/* 05-overview.css — Full-width Command Hero + 2-column Bento telemetry & mode-first strategy */
+#overview { display:flex; flex-direction:column; gap:16px }
+
+/* Band 1: Full-width Command Hero */
+#runCard.hero-card {
+  position:relative; overflow:hidden; padding:20px 22px;
+  border-color:var(--line-strong);
+  box-shadow:inset 4px 0 0 var(--accent), var(--card-highlight), var(--shadow-sm);
+  transition:border-color var(--duration-base) var(--ease-out);
+}
+#runCard[data-tone="ok"] { box-shadow:inset 4px 0 0 var(--ok), var(--card-highlight), var(--shadow-sm) }
+#runCard[data-tone="danger"] { box-shadow:inset 4px 0 0 var(--danger), var(--card-highlight), var(--shadow-sm) }
+#runCard[data-tone="warn"] { box-shadow:inset 4px 0 0 var(--warn), var(--card-highlight), var(--shadow-sm) }
+#runCard[data-tone="accent"] { box-shadow:inset 4px 0 0 var(--accent), var(--card-highlight), var(--shadow-sm) }
+
+.hero-top { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:6px }
+#lastLabel { font-size:12px; font-weight:600; color:var(--muted) }
+.hero-body {
+  display:flex; flex-direction:column; gap:14px;
+}
+.hero-info { min-width:0; flex:1 }
+.result-line { margin:4px 0 6px; gap:12px }
+#result { font-weight:700; font-size:26px; line-height:1.2; color:var(--ink) }
+#resultIcon { color:var(--accent) }
+#resultIcon svg { width:24px; height:24px; stroke-width:2.2 }
+#resultIcon.ok { color:var(--ok) }
+#resultIcon.danger { color:var(--danger) }
+#resultIcon.warn { color:var(--warn) }
+#details { font-size:13px; color:var(--muted); line-height:1.6 }
+#runCard > #resume { margin-top:12px }
+
+#runActions {
+  margin:0; gap:8px; align-items:center;
+}
+#runActions button { min-height:38px; padding-inline:12px }
+#runActions #explainModes { min-height:34px; padding:4px 10px; color:var(--muted) }
+#modeHelp {
+  margin-top:14px; padding-top:12px;
+  border-top:1px dashed var(--line); font-size:13px;
+}
+#modeHelp p { margin-top:4px }
+
+@media(min-width:1040px) {
+  .hero-body {
+    flex-direction:row; align-items:center; justify-content:space-between; gap:20px;
+  }
+  #runActions {
+    flex:none; justify-content:flex-end; flex-wrap:wrap;
+  }
+  #runActions #explainModes { margin-left:2px }
+}
+
+/* Band 2: Clean 2-column Bento below Hero */
+.overview-grid { display:flex; flex-direction:column; gap:16px }
+.overview-primary,.overview-aside { display:flex; flex-direction:column; gap:16px; min-width:0 }
+@media(min-width:1120px) {
+  .overview-grid {
+    display:grid;
+    grid-template-columns:minmax(0,1.42fr) minmax(300px,360px);
+    gap:20px; align-items:start;
+  }
+}
+
+/* Telemetry card: borderless tonal KPI strip + 80px guided bar chart */
+#metrics {
+  display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:0;
+  margin:4px 0 14px; border:0; border-radius:var(--radius-sm);
+  overflow:hidden; background:var(--soft);
+}
+#metrics button {
+  display:flex; flex-direction:column; align-items:flex-start; justify-content:space-between;
+  gap:4px; padding:13px 16px; border:0; border-radius:0;
+  background:transparent; text-align:left; min-height:74px;
+}
+#metrics button + button { border-left:1px solid var(--line) }
+#metrics button:hover:enabled { background:var(--paper); border-color:var(--line) }
+#metrics button:active:enabled { transform:translateY(1px) }
+#metrics strong { font-size:26px; font-weight:700; line-height:1.15; font-variant-numeric:tabular-nums; color:var(--ink) }
+#metrics small { display:flex; align-items:center; gap:6px; font-size:12px; color:var(--muted); font-weight:500 }
+
+#timeline {
+  display:flex; align-items:end; overflow:hidden; gap:4px;
+  margin:4px 0 10px; padding:10px 6px 0;
+  border-block-end:1px solid var(--line);
+  background-color:var(--surface);
+  background-image:linear-gradient(to right,var(--line-strong) 50%,transparent 50%);
+  background-size:6px 1px; background-repeat:repeat-x; background-position:0 50%;
+  border-radius:var(--radius-sm) var(--radius-sm) 0 0;
+}
+#timeline button {
+  padding:0; flex:1 1 0; min-width:0; max-width:100%; height:80px;
+  border-radius:3px 3px 0 0; border:0; align-items:end;
+  background:transparent; color:var(--muted);
+}
+#timeline button::after {
+  content:""; width:min(74%,32px); height:var(--bar);
+  background:currentColor; border-radius:3px 3px 0 0;
+  transition:opacity var(--duration-fast) var(--ease-out), transform var(--duration-fast) var(--ease-out);
+}
+#timeline button:is(:hover,:focus-visible) { background:color-mix(in oklab,var(--soft) 80%,transparent); outline-offset:-2px }
+#timeline button:hover::after { transform:scaleY(1.05); transform-origin:bottom; opacity:.88 }
+#timelineHint { font-variant-numeric:tabular-nums; font-size:12px; color:var(--muted) }
+#activity > .row:has(#timelineHint) { gap:6px 10px; margin:2px 0 6px }
+#failureHistory { margin-top:8px; padding-top:8px; border-top:1px solid var(--line) }
+#timeline .ok { color:var(--ok) }
+#timeline .danger { color:var(--danger) }
+#timeline .warn { color:var(--warn) }
+
+/* Recent runs card */
+#recent { padding-bottom:10px }
+#recentRuns button:last-child { border-bottom:0 }
+#sampleCount:empty { display:none }
+
+/* Mode-first Strategy card */
+.strategy-card .mode-bar {
+  display:grid; grid-template-columns:repeat(3,1fr); gap:4px; margin:4px 0 10px;
+  padding:4px; border-radius:var(--radius-sm); background:var(--soft); border:0;
+}
+.mode-step {
+  padding:8px 4px; min-height:44px; border-radius:var(--radius-xs);
+  text-align:center; font-size:13px; font-weight:600;
+  border:1px solid transparent; background:transparent; color:var(--muted);
+  cursor:pointer; display:flex; flex-direction:column; align-items:center;
+  justify-content:center; gap:2px; line-height:1.25;
+}
+.mode-step small { font-size:12px; font-weight:400; color:var(--faint); white-space:nowrap }
+.mode-step:hover:enabled { background:var(--soft-hover); color:var(--ink) }
+.mode-step.current { background:var(--accent); color:var(--on-accent); border-color:transparent; box-shadow:var(--shadow-xs) }
+.mode-step.current small { color:color-mix(in srgb,var(--on-accent) 85%,transparent) }
+.mode-step.current:hover:enabled { background:var(--accent-hover) }
+#modeDesc { margin:0 0 12px; font-size:12.5px; line-height:1.55; color:var(--muted) }
+#summary .meta-grid-2 { gap:8px 14px; margin:8px 0 4px; padding-top:10px; border-top:1px solid var(--line) }
+#summary .meta-cell { padding:4px 0; border:0; border-radius:0; background:transparent }
+#pending:not(:empty),#limits:not(:empty),#hostInfo:not(:empty),#hint,#preview:not(:empty) { margin-top:8px }
+
+/* Low-noise System Inspector accordion */
+.tools-card { padding:10px 18px 4px }
+.tools-card > .eyebrow { padding-top:6px }
+.tools-card > details { border-top:1px solid var(--line); padding:0 }
+.tools-card > .eyebrow + details { border-top:0 }
+.tools-card > details > summary { padding:13px 2px; font-weight:600; font-size:13px }
+.tools-card > details > summary:hover { background:transparent; color:var(--accent) }
+.tools-card > details[open] { padding-bottom:14px }
+.tools-card > details.fold-main { border:0; border-top:1px solid var(--line); border-radius:0; padding:0; margin:0; box-shadow:none; background:transparent }
+.tools-card > details.fold-main[open] { padding-bottom:14px }
+.tools-card > details.fold-main[open] > summary { border-bottom:0; margin-bottom:4px }
+
+.blindspot-callout { border-color:color-mix(in oklab,var(--warn) 34%,var(--line)); background:var(--warn-bg) }
+
+@media(max-width:739px) {
+  #result { font-size:21px }
+  #metrics strong { font-size:22px }
+  #metrics button { padding:11px 10px; min-height:66px }
+}
+@media(max-width:420px) {
+  #runCard.hero-card { padding:14px }
+  #runActions { gap:6px }
+  #runActions button { padding-inline:12px; min-height:44px; flex:1 1 auto }
+  #runActions #explainModes { margin-left:0; flex:0 0 auto }
+  #result { font-size:20px }
+  article,.card { padding:14px }
+  .tools-card { padding:8px 14px 4px }
+}
+@media(max-width:350px) {
+  #runActions #run { flex-basis:100% }
+}

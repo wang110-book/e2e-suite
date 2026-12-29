@@ -1,0 +1,350 @@
+<main>
+  <header class="row">
+    <strong class="inline" id="brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 12 5 5L18 6M12 16l2 2 7-8"/></svg></span>e2e-suite<span>测试门禁</span></strong>
+    <div class="inline">
+      <small id="hostName"></small>
+      <button type="button" class="sm" id="checkUpdate" title="检查 GitHub 最新正式版更新">检查更新<span id="updateBadge" class="upd-badge" hidden aria-hidden="true"></span></button>
+      <button type="button" class="sm" id="openGlobalSettings" title="配置所有项目共用的默认规则和分析模型">全局设置</button>
+      <button type="button" class="plain" id="refresh" title="刷新" aria-label="刷新" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-2 8M20 4v6h-6"/></svg></button>
+    </div>
+  </header>
+
+  <div id="statusBar">
+    <span class="status-spinner" aria-hidden="true"></span>
+    <p id="message" role="status" aria-live="polite">正在连接项目服务…</p>
+    <button type="button" id="dismissMsg" aria-label="关闭提示" hidden>关闭</button>
+  </div>
+
+  <div id="connectError" class="empty-state" hidden>
+    <p id="connectErrorText" class="muted"></p>
+    <button type="button" id="retry" class="primary">重新连接</button>
+  </div>
+
+  <section id="connectingShell" class="connecting-shell" aria-labelledby="connectingTitle">
+    <div class="connecting-head">
+      <h1 id="connectingTitle">测试门禁</h1>
+      <span class="connecting-sub">正在载入工作区与运行状态…</span>
+    </div>
+    <div class="skeleton-bar" aria-hidden="true"></div>
+    <div class="skeleton-list" aria-hidden="true">
+      <div class="skeleton-row"><div class="skeleton-icon"></div><div class="skeleton-lines"><div class="skeleton-line is-title"></div><div class="skeleton-line is-sub"></div></div></div>
+      <div class="skeleton-row"><div class="skeleton-icon"></div><div class="skeleton-lines"><div class="skeleton-line is-short"></div><div class="skeleton-line is-sub"></div></div></div>
+      <div class="skeleton-row"><div class="skeleton-icon"></div><div class="skeleton-lines"><div class="skeleton-line is-title"></div><div class="skeleton-line is-short"></div></div></div>
+    </div>
+  </section>
+
+  <section id="chooser" hidden aria-labelledby="chooseTitle">
+    <div class="row">
+      <h1 id="chooseTitle" tabindex="-1">选择项目</h1>
+      <div class="inline">
+        <button type="button" id="returnProject" hidden>返回当前项目</button>
+        <button type="button" class="primary" id="add"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>添加项目</button>
+      </div>
+    </div>
+    <p id="guide" class="muted"></p>
+    <div id="breadcrumbs" aria-label="目录层级" hidden></div>
+    <div class="row start">
+      <button type="button" class="plain link" id="back" hidden>返回</button>
+      <button type="button" id="useFolder" hidden>选择此目录</button>
+    </div>
+    <label id="searchBox" class="inline"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/></svg><input type="search" id="search" aria-label="搜索项目名或路径" placeholder="搜索项目名或路径"></label>
+    <small id="searchMeta" hidden></small>
+    <div id="projects"></div>
+    <details id="help" class="fold-sub"><summary>找不到项目？</summary><div id="instructions"></div></details>
+  </section>
+
+  <div id="console" hidden>
+    <aside class="console-rail">
+      <div class="workspace-card">
+        <div id="projectHead" class="row">
+          <h1 id="title" tabindex="-1"></h1>
+          <button type="button" id="switch">切换项目</button>
+        </div>
+        <div class="inline project-path">
+          <p id="path" class="muted"></p>
+          <button type="button" class="plain" id="copyPath" aria-label="复制项目路径" title="复制项目路径"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5V3H3v12h2"/></svg></button>
+        </div>
+      </div>
+      <div class="tablist-wrap">
+        <nav role="tablist" aria-label="测试门禁">
+          <button type="button" role="tab" id="tab-overview" data-tab="overview" aria-controls="overview" aria-selected="true" tabindex="0">总览</button>
+          <button type="button" role="tab" id="tab-history" data-tab="history" aria-controls="history" aria-selected="false" tabindex="-1">运行记录<span id="badge-history" class="badge badge-danger" hidden></span></button>
+          <button type="button" role="tab" id="tab-assetsTab" data-tab="assetsTab" aria-controls="assetsTab" aria-selected="false" tabindex="-1">资产与技能<span id="badge-assets" class="badge" hidden></span></button>
+          <button type="button" role="tab" id="tab-settings" data-tab="settings" aria-controls="settings" aria-selected="false" tabindex="-1">设置<span id="dot-settings" class="dot dot-warn" hidden aria-hidden="true"></span></button>
+        </nav>
+      </div>
+    </aside>
+
+    <div class="console-content">
+      <section id="globalSettingsView" role="tabpanel" aria-labelledby="tab-settings" hidden></section>
+
+      <section id="overview" role="tabpanel" aria-labelledby="tab-overview">
+        <!-- Band 1: Full-width Command Hero -->
+        <article id="runCard" class="hero-card">
+          <div class="hero-top">
+            <small id="lastLabel">最近一次测试</small>
+            <span id="statusPill" class="pill" hidden></span>
+          </div>
+          <div class="hero-body">
+            <div class="hero-info">
+              <div class="inline result-line">
+                <span id="resultIcon"></span>
+                <p id="result"></p>
+                <button type="button" class="plain link sm" id="latestDetail" hidden>查看详情</button>
+              </div>
+              <p class="muted" id="details"></p>
+            </div>
+            <div class="actions row start" id="runActions">
+              <button type="button" class="primary" id="run"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 4 12 8-12 8Z"/></svg>运行全部测试</button>
+              <button type="button" id="runDelivery" title="按当前 Git 改动运行轻量交付检查">交付检查</button>
+              <button type="button" id="runFeedback" title="快速局部反馈测试">局部反馈</button>
+              <button type="button" id="rebuildBaseline" class="sm primary" hidden>重建保护基线并运行</button>
+              <button type="button" id="lookInside" hidden>浏览子目录</button>
+              <button type="button" id="askFailure" class="plain link" hidden>发到当前对话排查</button>
+              <button type="button" id="explainModes" class="plain link sm" aria-expanded="false" aria-controls="modeHelp">模式说明</button>
+            </div>
+          </div>
+          <div id="runProgress" class="run-progress" hidden>
+            <div class="run-progress-head">
+              <span class="run-progress-label">
+                <svg class="run-spinner" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="6" stroke="currentColor" stroke-opacity=".22" stroke-width="2"/><path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+                <span id="runProgressLabel">正在运行测试</span>
+                <span id="runProgressPct" class="run-progress-pct" hidden></span>
+              </span>
+              <span class="run-progress-right">
+                <span id="runProgressMeta" class="run-progress-meta"></span>
+                <button type="button" id="cancelRun" class="run-stop-btn" hidden><svg viewBox="0 0 12 12" aria-hidden="true"><rect x="2" y="2" width="8" height="8" rx="1.5"/></svg><span id="cancelRunLabel">停止</span></button>
+              </span>
+            </div>
+            <div id="runProgressBar" class="primer-progress is-indeterminate" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-labelledby="runProgressLabel">
+              <span id="runProgPass" class="primer-seg primer-seg-pass" data-zero="1"></span>
+              <span id="runProgFail" class="primer-seg primer-seg-fail" data-zero="1"></span>
+              <span class="primer-indet primer-indet-1" aria-hidden="true"></span>
+              <span class="primer-indet primer-indet-2" aria-hidden="true"></span>
+            </div>
+            <div id="runProgressFoot" class="run-progress-foot">
+              <span id="runProgressStats" class="run-progress-stats">正在启动测试…</span>
+              <span id="runProgressFile" class="run-progress-file" hidden></span>
+            </div>
+          </div>
+          <p id="pending" role="status"></p>
+          <button type="button" id="resume" hidden>在后台重新运行</button>
+          <div id="modeHelp" class="muted" hidden>
+            <p><b>全部测试</b>：执行项目默认测试入口。</p>
+            <p><b>交付检查</b>：核对当前 Git 改动、新增用例与回归结果。</p>
+            <p><b>局部反馈</b>：优先运行关联测试，无法定位时执行完整入口。</p>
+          </div>
+        </article>
+
+        <section id="blindSpotCard" class="card blindspot-callout" hidden>
+          <div class="row heading"><strong id="blindSpotTitle">覆盖盲区提示</strong><small id="blindSpotCount"></small></div>
+          <div id="blindSpotList"></div>
+          <div class="actions row start">
+            <button type="button" id="sendBlindSpot" class="primary sm">发到当前对话补测</button>
+            <button type="button" id="dismissBlindSpot" class="sm">忽略</button>
+          </div>
+        </section>
+
+        <!-- Band 2: Clean 2-column Bento -->
+        <div class="overview-grid">
+          <div class="overview-primary">
+            <section id="activity" class="card" aria-labelledby="activityTitle">
+              <div class="card-head">
+                <div class="inline">
+                  <h2 id="activityTitle">运行概况</h2>
+                  <span id="sampleCount" class="pill"></span>
+                </div>
+                <div class="inline">
+                  <button class="plain link sm" id="reviewQueue" type="button" hidden></button>
+                  <button class="sm" id="bulkReview" type="button" hidden></button>
+                </div>
+              </div>
+              <div id="metrics"></div>
+              <div id="timeline" role="group" aria-label="运行判定，按时间从早到晚"></div>
+              <div class="row"><small id="timelineHint"></small></div>
+              <details id="failureHistory" hidden></details>
+            </section>
+
+            <section id="recent" class="card">
+              <div class="card-head">
+                <h2>最近运行</h2>
+                <button type="button" class="plain link sm" id="allRuns">查看全部</button>
+              </div>
+              <div id="recentRuns"></div>
+            </section>
+          </div>
+
+          <div class="overview-aside">
+            <div class="card strategy-card">
+              <div class="card-head">
+                <h2>检查策略</h2>
+                <button type="button" class="plain link sm" id="configure">修改</button>
+              </div>
+              <div id="modeBar" class="mode-bar" aria-label="运行模式：智能 / 标准 / 严格"></div>
+              <p id="modeDesc" class="muted"></p>
+              <div id="summary"></div>
+              <p id="limits" class="muted"></p>
+            </div>
+
+            <div class="card tools-card">
+              <p class="eyebrow">工作区与系统状态</p>
+              <details id="gateDiag">
+                <summary id="gateDiagSummary">工作区与门禁诊断</summary>
+                <div id="gateDiagBody"></div>
+              </details>
+              <details id="baselineBox">
+                <summary>修改前的测试基线</summary>
+                <p id="protection"></p>
+                <div id="baselineProgress" class="run-progress" hidden>
+                  <div class="run-progress-head">
+                    <span class="run-progress-label">
+                      <svg class="run-spinner" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="6" stroke="currentColor" stroke-opacity=".22" stroke-width="2"/><path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+                      <span id="baselineProgressLabel">正在建立保护基线</span>
+                    </span>
+                    <span id="baselineProgressMeta" class="run-progress-meta"></span>
+                  </div>
+                  <div id="baselineProgressBar" class="primer-progress is-indeterminate" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-labelledby="baselineProgressLabel">
+                    <span id="baseProgPass" class="primer-seg primer-seg-pass" data-zero="1"></span>
+                    <span id="baseProgFail" class="primer-seg primer-seg-fail" data-zero="1"></span>
+                    <span class="primer-indet primer-indet-1" aria-hidden="true"></span>
+                    <span class="primer-indet primer-indet-2" aria-hidden="true"></span>
+                  </div>
+                </div>
+                <div id="prepareOptions">
+                  <p class="muted">开启自动基线时会在后台按当前提交记录基线，也可在此手动建立。</p>
+                  <div class="actions row"><input id="requirement" maxlength="500" placeholder="要保护的行为（可选）" aria-label="要保护的行为">
+                    <button type="button" id="prepare">运行并建立基线</button></div>
+                </div>
+                <div class="actions row start">
+                  <button type="button" id="openBaselineDetail" class="sm">查看基线详情</button>
+                </div>
+                <div class="actions row start" id="resetGateWrap" hidden>
+                  <button type="button" id="resetGate" class="danger-btn sm">重置基线与门禁缓存</button>
+                </div>
+              </details>
+              <details><summary>最近 50 次检查统计</summary><div id="quality"></div></details>
+              <details id="envStatusBox" class="fold-main"><summary>运行环境与连接状态</summary><div id="hostInfo"></div></details>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="history" role="tabpanel" aria-labelledby="tab-history" hidden>
+        <div class="row history-toolbar">
+          <div class="inline">
+            <select id="filter" aria-label="筛选判定"><option value="">全部判定</option><option value="unreviewed">待复核拦截</option><option value="block">已拦截</option><option value="unevaluated">无法评估</option><option value="pass">放行</option></select>
+            <label id="sessionFilter" class="inline muted"><input type="checkbox" id="sessionOnly"> 仅本次会话</label>
+            <button type="button" id="bulkReviewHistory" class="sm" hidden>模型批量复核</button>
+          </div>
+          <button type="button" id="clearFilters" class="plain link sm" hidden>清除筛选</button>
+        </div>
+        <details id="range" class="fold-sub">
+          <summary>按日期和模块筛选</summary>
+          <label>运行日期<input type="date" id="day"></label>
+          <label>模块相对路径<input id="module" placeholder="按模块路径筛选"></label>
+          <div class="actions row start"><button type="button" id="applyFilter">应用筛选</button></div>
+        </details>
+        <div id="activeFilters" hidden></div>
+        <div class="history-layout">
+          <div class="history-list">
+            <div id="records"></div>
+            <div id="historyPager" class="pager-bar"><button type="button" id="historyPrev" class="sm" disabled>上一页</button><small id="historyPageInfo">第 1 页</small><button type="button" id="historyNext" class="sm" disabled>下一页</button></div>
+          </div>
+          <div class="history-detail" id="detailHome" hidden>
+            <div id="detail" tabindex="-1"></div>
+          </div>
+        </div>
+      </section>
+
+      <section id="assetsTab" role="tabpanel" aria-labelledby="tab-assetsTab" hidden>
+        <details id="testCasesBox" class="fold-main" open>
+          <summary>测试用例资产</summary>
+          <div id="testCasesPanel"></div>
+        </details>
+        <details id="skillsLibBox" class="fold-main">
+          <summary>测试技能库</summary>
+          <div class="row heading actions-end"><button type="button" class="plain link sm" id="sendFamilyChat" hidden>在对话中按序执行</button></div>
+          <details id="importSkillBox" class="fold-sub mt-md">
+            <summary>导入自定义技能</summary>
+            <div class="form-grid">
+              <div class="form-2col">
+                <label>技能名称<input id="importSkillName" placeholder="小写字母/数字/连字符，如 rhino-geom"></label>
+                <label>保存层级<select id="importSkillScope"><option value="project">项目层（.e2e-suite/skills）</option><option value="global">全局层（~/.e2e-suite/skills）</option></select></label>
+              </div>
+              <label>选择 .md 文件（可选）<input id="importSkillFile" type="file" accept=".md,.markdown,text/markdown,text/plain"></label>
+              <label>技能内容<textarea id="importSkillContent" rows="5" placeholder="粘贴或上传 SKILL.md 内容…"></textarea></label>
+            </div>
+            <div class="actions row start mt-sm">
+              <button type="button" id="reviewImportSkill">审查并生成契约</button>
+              <button type="button" id="confirmImportSkill" class="primary" hidden>确认复制入库</button>
+            </div>
+            <div id="importSkillReport" class="block" hidden></div>
+          </details>
+          <div id="familyPanel"></div>
+        </details>
+      </section>
+
+      <section id="settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
+        <details id="policySection" class="fold-main" open>
+          <summary id="settingsHeader" class="row">
+            <span>门禁策略（当前项目）</span>
+            <span class="inline"><button type="button" class="settings-jump sm" id="jumpPolicyGlobal">全局设置</button></span>
+          </summary>
+          <p class="muted" id="hint"></p>
+          <div id="fields"></div>
+          <p id="preview" class="muted" aria-live="polite"></p>
+          <div class="actions row" id="saveBar">
+            <div class="inline">
+              <button type="button" id="reset" title="清除本项目的单独设置，恢复跟随全局默认">恢复跟随全局</button>
+              <button id="discardPolicy" type="button" hidden>放弃修改</button>
+              <button id="reloadSettings" type="button" hidden>重新载入</button><span id="dirtyBadge" class="dirty-note" hidden>有未保存修改</span>
+            </div>
+            <button type="button" class="primary" id="save">保存设置</button>
+          </div>
+          <div id="changes"></div>
+        </details>
+        <details id="gateModelBox" class="fold-main">
+          <summary id="gateModelSummary">分析模型</summary>
+          <div id="gateModelPanel"></div>
+        </details>
+      </section>
+    </div>
+  </div>
+</main>
+
+<dialog id="confirmDialog" closedby="closerequest" aria-labelledby="confirmTitle">
+  <h1 id="confirmTitle"></h1>
+  <p id="confirmBody"></p>
+  <form method="dialog">
+    <button type="button" value="cancel" autofocus>取消</button>
+    <button type="button" value="confirm" id="confirmSubmit" class="primary">确认</button>
+  </form>
+</dialog>
+
+<dialog id="baselineDialog" class="dialog-wide" closedby="any" aria-labelledby="baselineTitle">
+  <div class="dialog-head"><h1 id="baselineTitle">测试基线详情</h1><button type="button" class="dialog-close" id="closeBaselineDialog" aria-label="关闭" title="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
+  <div id="baselineBody" class="dialog-scroll"></div>
+</dialog>
+
+<dialog id="testCaseDialog" class="dialog-wide" closedby="any" aria-labelledby="testCaseTitle">
+  <div class="dialog-head"><h1 id="testCaseTitle">测试用例详情</h1><button type="button" class="dialog-close" id="closeTestCaseDialog" aria-label="关闭" title="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
+  <div id="testCaseBody" class="dialog-scroll"></div>
+</dialog>
+
+<dialog id="updateDialog" class="dialog-wide" closedby="any" aria-labelledby="updateTitle">
+  <div class="dialog-head">
+    <div class="upd-head-row">
+      <h1 id="updateTitle">检查更新</h1>
+      <span class="upd-channel-pill">GitHub 正式版</span>
+    </div>
+    <button type="button" class="dialog-close" id="closeUpdateDialog" aria-label="关闭" title="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+  </div>
+  <div id="updateBody" class="dialog-scroll upd-body"></div>
+  <div class="upd-footer">
+    <span id="updateFootNote" class="upd-foot-note"></span>
+    <div class="upd-foot-actions">
+      <button type="button" id="updateLater">稍后</button>
+      <button type="button" id="updateApply" class="primary" hidden>立即更新</button>
+    </div>
+  </div>
+</dialog>

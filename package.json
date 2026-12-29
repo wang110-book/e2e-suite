@@ -5,6 +5,8 @@
   "description": "e2e-suite plugin marketplace: contract-based e2e skill family + automated test gate.",
   "scripts": {
     "test": "node tools/run-tests.mjs",
+    "build:ui": "node tools/build-ui.mjs",
+    "build:ui:check": "node tools/build-ui.mjs --check",
     "test:panel": "node tools/verify-panel.mjs",
     "test:pytest": "node --test tests/integration/pytest.mjs tests/integration/method-evidence-pytest.mjs",
     "mcp:chatgpt": "node e2e-suite/mcp/http-server.mjs"

@@ -1,4 +1,3 @@
-import { completeDevSource } from '../harness/dev-source.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -13,8 +12,8 @@ import { createProjectService, projectTools } from '../../e2e-suite/mcp/project.
 import { createMcpRuntime } from '../../e2e-suite/mcp/runtime.mjs'
 import { runGate } from '../../e2e-suite/lib/gate-core.mjs'
 import { observedFailureNames } from '../../e2e-suite/lib/evidence.mjs'
-import { detectPluginLayout, checkChannelUpdate, applyChannelUpdate, applyPluginUpdate } from '../../e2e-suite/lib/plugin-update.mjs'
-import { preparePluginUpdate, applyPreparedUpdate, resolveDevSourceFromRegistry } from '../../e2e-suite/lib/plugin-update-service.mjs'
+import { detectPluginLayout, checkForPluginUpdate, applyPluginUpdate } from '../../e2e-suite/lib/plugin-update.mjs'
+import { preparePluginUpdate, applyPreparedUpdate } from '../../e2e-suite/lib/plugin-update-service.mjs'
 import { renderContractBlock, disableSkill, enableSkill, applySkillPreset, discoverFamily } from '../../e2e-suite/lib/family.mjs'
 import { modulesConfig, updateModulesConfig } from '../../e2e-suite/lib/modules-store.mjs'
 import { redactDiagnostic } from '../../e2e-suite/lib/diagnostics.mjs'
@@ -94,7 +93,7 @@ test('P0-01: gate_model rejects non-model env vars, clears secret on baseUrl cha
   assert.equal(libBlocked.ok, false)
 })
 
-test('P0-02: applyChannelUpdate(dev) refuses unknown/source layouts without deleting files and keeps locally modified removed files', async t => {
+test('P0-02: applyPluginUpdate refuses unknown/source layouts without deleting files and keeps locally modified removed files', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-p0-02-'))
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   const target = path.join(dir, 'lib', 'gate-core.mjs')
@@ -104,30 +103,31 @@ test('P0-02: applyChannelUpdate(dev) refuses unknown/source layouts without dele
     schemaVersion: 1, version: '1.4.8', layout: 'unknown',
     files: { 'lib/gate-core.mjs': { sha256: sha256(Buffer.from('// keep me\n')), size: 11 } },
   }))
-  const res = await applyChannelUpdate({ pluginRoot: dir, channel: 'dev', devSourceDir: path.join(REPO, 'e2e-suite') })
+  const res = await applyPluginUpdate({ pluginRoot: dir, tag: 'v1.5.0', fetchImpl: async () => { throw Error('should not fetch') } })
   assert.equal(res.ok, false)
   assert.equal(res.reason, 'source-repo')
   assert.equal(fs.existsSync(target), true, '异常布局下绝不得删除托管文件')
 
-  // 开发版同步：旧托管文件若被本地修改，应保留到 keptLocal 而非删除
-  const devSrc = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-dev-src-'))
-  const devInst = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-dev-inst-'))
-  t.after(() => {
-    fs.rmSync(devSrc, { recursive: true, force: true })
-    fs.rmSync(devInst, { recursive: true, force: true })
-  })
-  fs.mkdirSync(path.join(devSrc, '.zcode-plugin'), { recursive: true })
-  fs.writeFileSync(path.join(devSrc, '.zcode-plugin/plugin.json'), JSON.stringify({ name: 'e2e-suite', version: '1.4.8' }) + '\n')
-  fs.mkdirSync(path.join(devInst, '.zcode-plugin'), { recursive: true })
-  fs.writeFileSync(path.join(devInst, '.zcode-plugin/plugin.json'), JSON.stringify({ name: 'e2e-suite-dev', version: '1.4.8' }) + '\n')
-  fs.mkdirSync(path.join(devInst, 'lib'), { recursive: true })
-  fs.writeFileSync(path.join(devInst, 'lib', 'old.mjs'), '// locally modified\n')
-  fs.writeFileSync(path.join(devInst, '.e2e-suite-installed-manifest.json'), JSON.stringify({
+  // 旧托管文件若被本地修改，应保留到 keptLocal 而非删除
+  const inst = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-upd-inst-'))
+  t.after(() => fs.rmSync(inst, { recursive: true, force: true }))
+  fs.mkdirSync(path.join(inst, '.zcode-plugin'), { recursive: true })
+  fs.writeFileSync(path.join(inst, '.zcode-plugin/plugin.json'), JSON.stringify({ name: 'e2e-suite', version: '1.4.8' }) + '\n')
+  fs.mkdirSync(path.join(inst, 'lib'), { recursive: true })
+  fs.writeFileSync(path.join(inst, 'lib', 'old.mjs'), '// locally modified\n')
+  fs.writeFileSync(path.join(inst, '.e2e-suite-installed-manifest.json'), JSON.stringify({
     schemaVersion: 1, version: '1.4.8', layout: 'zcode',
     files: { 'lib/old.mjs': { sha256: sha256(Buffer.from('// original\n')), size: 12 } },
   }))
-  completeDevSource(devSrc)
-  const chk = await checkChannelUpdate({ pluginRoot: devInst, channel: 'dev', devSourceDir: devSrc })
+  const nextJson = JSON.stringify({ name: 'e2e-suite', version: '1.4.9' }) + '\n'
+  const fetchImpl = async url => {
+    if (/\/tags\?/.test(url)) return { ok: true, status: 200, text: async () => JSON.stringify([{ name: 'v1.4.9' }]) }
+    if (url.endsWith('/update-manifest.json')) {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ schemaVersion: 1, root: 'e2e-suite', version: '1.4.9', tag: 'v1.4.9', files: { '.zcode-plugin/plugin.json': { sha256: sha256(Buffer.from(nextJson)), size: Buffer.byteLength(nextJson) } } }) }
+    }
+    return { ok: true, status: 200, arrayBuffer: async () => Buffer.from(nextJson) }
+  }
+  const chk = await checkForPluginUpdate({ pluginRoot: inst, fetchImpl })
   assert.equal(chk.diff.deleted.length, 0)
   assert.equal(chk.diff.keptLocal.length, 1)
   assert.equal(chk.diff.keptLocal[0].path, 'lib/old.mjs')
@@ -211,79 +211,85 @@ test('P1-04: test_case_detail rejects .env and symlinks outside root and redacts
   }
 })
 
-test('P1-06/07/08: track affinity, stable name preservation, marker resolution, case rename safety, codex layout stability', async t => {
+test('P1-06/07/08: stable name preservation, case rename safety, codex layout stability, and planHash staleness', async t => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-track-'))
   t.after(() => fs.rmSync(base, { recursive: true, force: true }))
-  const devDir = path.join(base, 'dev-ag')
-  const stableDir = path.join(base, 'stable-zcode')
-  const srcDir = path.join(base, 'src')
-  fs.mkdirSync(devDir, { recursive: true })
-  fs.mkdirSync(path.join(stableDir, '.zcode-plugin'), { recursive: true })
-  fs.mkdirSync(path.join(srcDir, '.antigravity-plugin'), { recursive: true })
-  fs.mkdirSync(path.join(srcDir, 'lib'), { recursive: true })
-  fs.writeFileSync(path.join(srcDir, '.antigravity-plugin/plugin.json'), JSON.stringify({ name: 'e2e-suite', version: '1.4.8' }) + '\n')
-  fs.writeFileSync(path.join(srcDir, 'lib/foo.mjs'), 'export const v = 2\n')
+  const agDir = path.join(base, 'ag-inst')
+  fs.mkdirSync(agDir, { recursive: true })
+  fs.writeFileSync(path.join(agDir, 'plugin.json'), JSON.stringify({ name: 'e2e-suite-custom', version: '1.4.8' }) + '\n')
 
-  fs.writeFileSync(path.join(devDir, 'plugin.json'), JSON.stringify({ name: 'e2e-suite-dev', version: '1.4.8' }) + '\n')
-  fs.writeFileSync(path.join(devDir, '.e2e-suite-channel.json'), JSON.stringify({ channel: 'dev', devSourceDir: srcDir }) + '\n')
-  fs.writeFileSync(path.join(stableDir, '.zcode-plugin/plugin.json'), JSON.stringify({ name: 'e2e-suite', version: '1.4.8' }) + '\n')
-
-  // resolveDevSourceFromRegistry 优先读插件内 marker
-  assert.equal(resolveDevSourceFromRegistry(devDir), srcDir)
-
-  // 轨道亲和性：dev 拒 stable，stable 拒 dev
-  const devStable = await preparePluginUpdate({ channel: 'stable', pluginRoot: devDir })
-  assert.equal(devStable.ok, false)
-  assert.equal(devStable.status, 'track-mismatch')
-  const stableDev = await preparePluginUpdate({ channel: 'dev', pluginRoot: stableDir })
-  assert.equal(stableDev.ok, false)
-  assert.equal(stableDev.status, 'track-mismatch')
-
-  // stable applyPluginUpdate 也保留本地 plugin.json.name
+  // stable applyPluginUpdate 保留本地 plugin.json.name
   const agSrcBuf = Buffer.from(JSON.stringify({ name: 'e2e-suite', version: '1.4.9' }, null, 2) + '\n')
   const fetchImpl = async url => {
+    if (/\/tags\?/.test(url)) return { ok: true, status: 200, text: async () => JSON.stringify([{ name: 'v1.4.9' }]) }
     if (url.endsWith('/update-manifest.json')) {
-      return { ok: true, text: async () => JSON.stringify({ schemaVersion: 1, root: 'e2e-suite', version: '1.4.9', tag: 'v1.4.9', files: { '.antigravity-plugin/plugin.json': { sha256: sha256(agSrcBuf), size: agSrcBuf.length } } }) }
+      return { ok: true, status: 200, text: async () => JSON.stringify({ schemaVersion: 1, root: 'e2e-suite', version: '1.4.9', tag: 'v1.4.9', files: { '.antigravity-plugin/plugin.json': { sha256: sha256(agSrcBuf), size: agSrcBuf.length } } }) }
     }
-    return { ok: true, arrayBuffer: async () => agSrcBuf }
+    return { ok: true, status: 200, arrayBuffer: async () => agSrcBuf }
   }
-  const apStable = await applyPluginUpdate({ pluginRoot: devDir, tag: 'v1.4.9', fetchImpl, requireSignature: false })
+  const apStable = await applyPluginUpdate({ pluginRoot: agDir, tag: 'v1.4.9', fetchImpl })
   assert.equal(apStable.ok, true)
-  assert.equal(JSON.parse(fs.readFileSync(path.join(devDir, 'plugin.json'), 'utf8')).name, 'e2e-suite-dev')
+  assert.equal(JSON.parse(fs.readFileSync(path.join(agDir, 'plugin.json'), 'utf8')).name, 'e2e-suite-custom')
 
   // 大小写重命名先删后写，不会误删新文件
   const caseInst = path.join(base, 'case-inst')
   fs.mkdirSync(path.join(caseInst, 'lib'), { recursive: true })
   const oldBuf = Buffer.from('export const v = 2\n')
-  fs.writeFileSync(path.join(caseInst, 'plugin.json'), JSON.stringify({ name: 'e2e-suite-dev', version: '1.4.8' }) + '\n')
+  fs.writeFileSync(path.join(caseInst, 'plugin.json'), JSON.stringify({ name: 'e2e-suite', version: '1.4.8' }) + '\n')
   fs.writeFileSync(path.join(caseInst, 'lib/Foo.mjs'), oldBuf)
   fs.writeFileSync(path.join(caseInst, '.e2e-suite-installed-manifest.json'), JSON.stringify({
     schemaVersion: 1, version: '1.4.8', layout: 'antigravity',
     files: { 'lib/Foo.mjs': { sha256: sha256(oldBuf), size: oldBuf.length } },
   }))
-  completeDevSource(srcDir)
-  const apCase = await applyChannelUpdate({ pluginRoot: caseInst, channel: 'dev', devSourceDir: srcDir })
-  assert.equal(apCase.ok, true)
+  const caseFetch = async url => {
+    if (url.endsWith('/update-manifest.json')) {
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          schemaVersion: 1, root: 'e2e-suite', version: '1.4.9', tag: 'v1.4.9',
+          files: {
+            '.antigravity-plugin/plugin.json': { sha256: sha256(agSrcBuf), size: agSrcBuf.length },
+            'lib/foo.mjs': { sha256: sha256(oldBuf), size: oldBuf.length },
+          },
+        }),
+      }
+    }
+    if (url.endsWith('lib/foo.mjs')) return { ok: true, status: 200, arrayBuffer: async () => oldBuf }
+    return { ok: true, status: 200, arrayBuffer: async () => agSrcBuf }
+  }
+  const apCase = await applyPluginUpdate({ pluginRoot: caseInst, tag: 'v1.4.9', fetchImpl: caseFetch })
+  assert.equal(apCase.ok, true, JSON.stringify(apCase))
   assert.equal(fs.existsSync(path.join(caseInst, 'lib/foo.mjs')), true)
   const listing = fs.readdirSync(path.join(caseInst, 'lib'))
   assert.equal(listing.includes('foo.mjs'), true)
 
-  // Codex 布局不被非 Codex 清单污染且不翻转
+  // Codex 布局不被非 Codex 清单污染且不翻转，且 expectedPlanHash 拒绝过期计划
   const codexInst = path.join(base, 'codex-inst')
   fs.mkdirSync(path.join(codexInst, '.codex-plugin'), { recursive: true })
   fs.writeFileSync(path.join(codexInst, '.codex-plugin/plugin.json'), JSON.stringify({ name: 'e2e-suite', version: '1.4.8' }) + '\n')
-  fs.mkdirSync(path.join(srcDir, '.zcode-plugin'), { recursive: true })
-  fs.writeFileSync(path.join(srcDir, '.zcode-plugin/plugin.json'), JSON.stringify({ name: 'e2e-suite', version: '1.4.8' }) + '\n')
-  fs.mkdirSync(path.join(srcDir, '.codex-plugin'), { recursive: true })
-  fs.writeFileSync(path.join(srcDir, '.codex-plugin/plugin.json'), JSON.stringify({ name: 'e2e-suite', version: '1.4.8' }) + '\n')
-  const apCodex = await applyChannelUpdate({ pluginRoot: codexInst, channel: 'dev', devSourceDir: srcDir })
+  const cxBuf = Buffer.from(JSON.stringify({ name: 'e2e-suite', version: '1.4.9' }, null, 2) + '\n')
+  const cxFetch = async url => {
+    if (url.endsWith('/update-manifest.json')) {
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          schemaVersion: 1, root: 'e2e-suite', version: '1.4.9', tag: 'v1.4.9',
+          files: {
+            '.zcode-plugin/plugin.json': { sha256: sha256(cxBuf), size: cxBuf.length },
+            '.codex-plugin/plugin.json': { sha256: sha256(cxBuf), size: cxBuf.length },
+          },
+        }),
+      }
+    }
+    return { ok: true, status: 200, arrayBuffer: async () => cxBuf }
+  }
+  const staleRes = await applyPluginUpdate({ pluginRoot: codexInst, tag: 'v1.4.9', fetchImpl: cxFetch, expectedPlanHash: '0'.repeat(64) })
+  assert.equal(staleRes.ok, false)
+  assert.equal(staleRes.reason, 'plan-stale')
+  const apCodex = await applyPluginUpdate({ pluginRoot: codexInst, tag: 'v1.4.9', fetchImpl: cxFetch })
   assert.equal(apCodex.ok, true)
   assert.equal(fs.existsSync(path.join(codexInst, '.zcode-plugin/plugin.json')), false)
   assert.equal(detectPluginLayout(codexInst), 'codex')
-  // TOCTOU expectedBuildHash 校验
-  const staleRes = await applyChannelUpdate({ pluginRoot: codexInst, channel: 'dev', devSourceDir: srcDir, expectedBuildHash: '000000000000' })
-  assert.equal(staleRes.ok, false)
-  assert.equal(staleRes.reason, 'plan-stale')
 })
 
 test('P2-01: node-evidence strips NODE_TEST_CONTEXT for async execFile(..., opts, cb) and exec(cmd, cb)', () => {
@@ -493,44 +499,12 @@ test('MCP runtime: tools/list and callTool stay consistent for Antigravity, dail
   }
 })
 
-test('dev-channel reports source version, __global__ update works without project bound (stdio only), and project.html has single proposal form', async t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-dev-ver-'))
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
-  const srcDir = path.join(dir, 'src')
-  const instDir = path.join(dir, 'inst')
-  fs.mkdirSync(path.join(srcDir, '.antigravity-plugin'), { recursive: true })
-  fs.mkdirSync(path.join(srcDir, 'lib'), { recursive: true })
-  fs.mkdirSync(path.join(instDir, 'lib'), { recursive: true })
-  fs.writeFileSync(path.join(srcDir, '.antigravity-plugin/plugin.json'), JSON.stringify({ name: 'e2e-suite', version: '2.0.0' }))
-  fs.writeFileSync(path.join(srcDir, 'lib/a.mjs'), 'export const v = 2\n')
-  fs.writeFileSync(path.join(instDir, 'plugin.json'), JSON.stringify({ name: 'e2e-suite-dev', version: '1.9.0' }))
-  fs.writeFileSync(path.join(instDir, 'lib/a.mjs'), 'export const v = 1\n')
-  fs.writeFileSync(path.join(instDir, '.e2e-suite-channel.json'), JSON.stringify({ channel: 'dev', devSourceDir: srcDir }))
-  fs.writeFileSync(path.join(instDir, '.e2e-suite-installed-manifest.json'), JSON.stringify({
-    schemaVersion: 1, version: '1.9.0', tag: 'dev-old', channel: 'dev', layout: 'antigravity',
-    files: {
-      'plugin.json': { source: '.antigravity-plugin/plugin.json', sha256: sha256(fs.readFileSync(path.join(instDir, 'plugin.json'))) },
-      'lib/a.mjs': { source: 'lib/a.mjs', sha256: sha256(Buffer.from('export const v = 1\n')) },
-    },
-  }))
-
-  completeDevSource(srcDir)
-  const chk = await checkChannelUpdate({ pluginRoot: instDir, channel: 'dev', devSourceDir: srcDir })
-  assert.equal(chk.ok, true)
-  assert.equal(chk.currentVersion, '1.9.0')
-  assert.equal(chk.latestVersion, '2.0.0')
-  const app = await applyChannelUpdate({ pluginRoot: instDir, channel: 'dev', devSourceDir: srcDir })
-  assert.equal(app.ok, true)
-  assert.equal(app.version, '2.0.0')
-  const savedManifest = JSON.parse(fs.readFileSync(path.join(instDir, '.e2e-suite-installed-manifest.json'), 'utf8'))
-  assert.equal(savedManifest.version, '2.0.0')
-  assert.equal(JSON.parse(fs.readFileSync(path.join(instDir, 'plugin.json'), 'utf8')).name, 'e2e-suite-dev')
-
+test('__global__ update works without project bound (stdio only), and project.html has single proposal form', async t => {
   // __global__ modules_manage without any project bound
   const stdioSvc = createProjectService(undefined, { hostOptions: { surface: 'mcp-stdio' } })
   stdioSvc.bind([])
   const info = await stdioSvc.call('modules_manage', { binding: '__global__', action: 'channel_info' })
-  assert.equal(typeof info.channel, 'string')
+  assert.equal(info.channel, 'stable')
   const httpSvc = createProjectService(undefined, { hostOptions: { surface: 'mcp-http' } })
   httpSvc.bind([])
   await assert.rejects(() => Promise.resolve().then(() => httpSvc.call('modules_manage', { binding: '__global__', action: 'channel_info' })), /远程 HTTP/)

@@ -14,7 +14,7 @@ import { discoverFamily, buildPlan, importSkill, enableSkill, disableSkill, unin
 import { modulesConfig, updateModulesConfig } from '../lib/modules-store.mjs'
 import { diagnoseFailure, updateBlindSpots, shouldAutoDeliverBrief, consumeBlindSpotBrief, reviewSkillImport, getQaStatus, suggestRunReview, bulkReviewUnreviewed, summarizeRunReasons } from '../lib/qa-assistant.mjs'
 import { preparePluginUpdate, applyPreparedUpdate } from '../lib/plugin-update-service.mjs'
-import { getCurrentChannel, readChannelMarker } from '../lib/plugin-channel.mjs'
+import { getCurrentChannel } from '../lib/plugin-channel.mjs'
 import { inventory } from '../lib/task-assets.mjs'
 import { refuse } from '../lib/task-guidance.mjs'
 import { trackTask, taskFlow } from '../lib/task-flow.mjs'
@@ -127,8 +127,8 @@ export const projectAppTools = [
   { ...tool('modules_manage', '管理技能启停/导入/卸载、用例查看、基线历史与插件增量更新。', {
     binding, id: text,
     action: { enum: ['get', 'skill_enable', 'skill_disable', 'skill_uninstall', 'skill_preset', 'skill_review', 'skill_import', 'check_update', 'apply_update', 'channel_info', 'baseline_history', 'baseline_detail', 'test_cases', 'test_case_detail', 'run_progress', 'cancel_run'] },
-    scope: { enum: ['project', 'global'] }, channel: { enum: ['stable', 'dev'] }, planToken: text,
-    name: text, file: text, devSourceDir: text, tier: { enum: ['project', 'global', 'builtin'] }, preset: { enum: ['all', 'backend', 'core'] },
+    scope: { enum: ['project', 'global'] }, channel: { enum: ['stable'] }, planToken: text,
+    name: text, file: text, tier: { enum: ['project', 'global', 'builtin'] }, preset: { enum: ['all', 'backend', 'core'] },
     content: text, contract: { type: 'object' }, sourceLabel: text, tag: text,
   }, ['binding', 'action']),
     _meta: { ui: { visibility: ['app'] } } },
@@ -141,24 +141,8 @@ export const projectAppTools = [
 ]
 
 
-const DEV_PLUGIN_MARKER_FILE = 'dev-source.json'
-
-function getChannelInfoAuto(root) {
-  const marker = readChannelMarker()
-  const out = { channel: getCurrentChannel(), devSourceDir: marker.devSourceDir || null }
-  if (out.devSourceDir && fs.existsSync(out.devSourceDir)) return out
-  // 后台自动探测本机开发市场绑定的仓库路径（用户无需填写）
-  const candidates = [
-    path.join(os.homedir(), '.e2e-suite-dev', 'source-repo.json'),
-    path.join(os.homedir(), '.e2e-suite-dev', 'market', DEV_PLUGIN_MARKER_FILE),
-  ]
-  for (const f of candidates) {
-    try {
-      const j = JSON.parse(fs.readFileSync(f, 'utf8'))
-      if (j.devSourceDir && fs.existsSync(j.devSourceDir)) { out.devSourceDir = j.devSourceDir; return out }
-    } catch {}
-  }
-  return out
+function getChannelInfoAuto() {
+  return { channel: getCurrentChannel() }
 }
 
 function safeProjectRel(root, rel) {
@@ -489,7 +473,7 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
       if (hostOptions.surface === 'mcp-http') {
         throw Error('远程 HTTP 连接器不允许修改本机插件或全局配置')
       }
-      if (args.action === 'check_update') return preparePluginUpdate({ channel: args.channel })
+      if (args.action === 'check_update') return preparePluginUpdate()
       if (args.action === 'apply_update') return applyPreparedUpdate({ token: args.planToken, hostInfo: hostInfo() })
       return getChannelInfoAuto()
     }
@@ -537,9 +521,9 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
       if (args.action === 'skill_preset') return { members: applySkillPreset(root, args.preset, args.scope || 'project'), modules: modulesConfig(root) }
       if (args.action === 'skill_review') return reviewSkillImport(root, { name: args.name, content: args.content, scope: args.scope || 'project' })
       if (args.action === 'skill_import') return importSkill(root, { name: args.name, content: args.content, scope: args.scope || 'project', contract: args.contract || {}, sourceLabel: args.sourceLabel || 'panel' })
-      if (args.action === 'check_update') return preparePluginUpdate({ channel: args.channel })
+      if (args.action === 'check_update') return preparePluginUpdate()
       if (args.action === 'apply_update') return applyPreparedUpdate({ token: args.planToken, hostInfo: hostInfo() })
-      if (args.action === 'channel_info') return getChannelInfoAuto(root)
+      if (args.action === 'channel_info') return getChannelInfoAuto()
       if (args.action === 'baseline_history') return { history: listProtectionHistory(root).map(h => ({ historyId: h.historyId, id: h.id, commit: h.commit, runner: h.runner, total: h.total, failing: h.failing?.length || 0, skipped: h.skipped || 0, at: h.at, archivedAt: h.archivedAt, reason: h.reason, requirement: h.requirement || '' })) }
       if (args.action === 'baseline_detail') return { detail: protectionDetail(root, args.id || null) }
       if (args.action === 'test_cases') return { items: listTestCases(root) }
@@ -735,7 +719,7 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
       reasonBreakdown,
       timeline: window.items.map(({id,at,decision,testResult,pending,durationMs}) => ({id,at,decision,testResult,pending,durationMs})), taskFlow: taskFlow(root),
       gateModel, gateStatus, family, modules, qa,
-      channelInfo: (() => { const m = readChannelMarker(); return { channel: m.channel || 'stable', devSourceDir: m.devSourceDir || null } })(),
+      channelInfo: { channel: getCurrentChannel() },
       host: hostInfo(), buildId:runtimeBuild(), serverVersion: '1.5.0', recentFailures:recentFailures(observed,baseline?.id),
       protection, background: activeBackground, liveProgress: readRunningProgress(root), autoBaseline, task,
       lastRun: runs.items[0] || legacy(root, 'last-run.json'),

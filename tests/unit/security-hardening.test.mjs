@@ -19,22 +19,12 @@ const sha = s => crypto.createHash('sha256').update(s).digest('hex')
 const entry = s => ({ sha256: sha(s), size: Buffer.byteLength(s) })
 const tmpDir = prefix => fs.mkdtempSync(path.join(os.tmpdir(), prefix))
 
-function genKeyPair(id) {
-  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519')
-  return {
-    id,
-    spkiPem: publicKey.export({ type: 'spki', format: 'pem' }),
-    privatePem: privateKey.export({ type: 'pkcs8', format: 'pem' }),
-  }
-}
-
-function makeSignedFetch({ tags, manifestText, sigText, files }) {
+function makeReleaseFetch({ tags, manifestObj, files }) {
   return async url => {
     const ok = text => ({ ok: true, status: 200, text: async () => text })
     const notFound = { ok: false, status: 404, text: async () => '' }
     if (/\/tags\?/.test(url)) return ok(JSON.stringify(tags))
-    if (/\/update-manifest\.json$/.test(url)) return manifestText !== undefined ? ok(manifestText) : notFound
-    if (/\/update-manifest\.sig$/.test(url)) return sigText !== undefined ? ok(sigText) : notFound
+    if (/\/update-manifest\.json$/.test(url)) return manifestObj !== undefined ? ok(JSON.stringify(manifestObj)) : notFound
     const f = String(url).match(/raw\.githubusercontent\.com\/[^/]+\/[^/]+\/([^/]+)\/(?:e2e-suite\/)?(.+)$/)
     if (f) {
       const key = f[1] + '/' + decodeURIComponent(f[2])
@@ -44,18 +34,14 @@ function makeSignedFetch({ tags, manifestText, sigText, files }) {
   }
 }
 
-test('Ed25519 manifest signing supports dual-key rotation, blocks tampering/missing sig, allows forks', async t => {
-  const root = tmpDir('e2e-upd-sig-')
+test('GitHub stable updater enforces SHA-256 verification, rollback, path guard, and planHash staleness without .sig', async t => {
+  const root = tmpDir('e2e-upd-integrity-')
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   fs.mkdirSync(path.join(root, '.zcode-plugin'), { recursive: true })
   fs.writeFileSync(path.join(root, '.zcode-plugin/plugin.json'), JSON.stringify({ version: '1.4.0' }))
+  fs.mkdirSync(path.join(root, 'lib'), { recursive: true })
+  fs.writeFileSync(path.join(root, 'lib/ok.mjs'), 'export const ok = false\n')
 
-  const primary = genKeyPair('primary')
-  const backup = genKeyPair('backup')
-  const publicKeys = [
-    { id: primary.id, spkiPem: primary.spkiPem },
-    { id: backup.id, spkiPem: backup.spkiPem },
-  ]
   const nextPlugin = JSON.stringify({ version: '1.5.0' })
   const manifestObj = {
     schemaVersion: 1,
@@ -64,59 +50,49 @@ test('Ed25519 manifest signing supports dual-key rotation, blocks tampering/miss
     tag: 'v1.5.0',
     files: { '.zcode-plugin/plugin.json': entry(nextPlugin), 'lib/ok.mjs': entry('export const ok = true\n') },
   }
-  const manifestText = JSON.stringify(manifestObj, null, 2)
-  const files = { 'v1.5.0/.zcode-plugin/plugin.json': nextPlugin, 'v1.5.0/lib/ok.mjs': 'export const ok = true\n' }
 
-  // 1. Valid primary signature passes check
-  const primarySig = UPD.signManifestBytes(manifestText, primary.privatePem, 'primary')
-  const okCheck = await UPD.checkForPluginUpdate({
-    pluginRoot: root,
-    publicKeys,
-    fetchImpl: makeSignedFetch({ tags: [{ name: 'v1.5.0' }], manifestText, sigText: primarySig, files }),
+  // 1. Check succeeds without any update-manifest.sig
+  const goodFetch = makeReleaseFetch({
+    tags: [{ name: 'v1.5.0' }],
+    manifestObj,
+    files: { 'v1.5.0/.zcode-plugin/plugin.json': nextPlugin, 'v1.5.0/lib/ok.mjs': 'export const ok = true\n' },
   })
+  const okCheck = await UPD.checkForPluginUpdate({ pluginRoot: root, fetchImpl: goodFetch })
   assert.equal(okCheck.ok, true, JSON.stringify(okCheck))
-  assert.equal(okCheck.signatureStatus, 'verified')
-  assert.equal(okCheck.signatureKeyId, 'primary')
+  assert.equal(okCheck.hasUpdate, true)
 
-  // 2. Missing signature on official repo rejected
-  const missCheck = await UPD.checkForPluginUpdate({
-    pluginRoot: root,
-    publicKeys,
-    fetchImpl: makeSignedFetch({ tags: [{ name: 'v1.5.0' }], manifestText, sigText: undefined, files }),
+  // 2. Tampered file content triggers SHA-256 mismatch and leaves local files untouched
+  const tamperedFetch = makeReleaseFetch({
+    tags: [{ name: 'v1.5.0' }],
+    manifestObj,
+    files: { 'v1.5.0/.zcode-plugin/plugin.json': nextPlugin, 'v1.5.0/lib/ok.mjs': 'export const ok = "TAMPERED"\n' },
   })
-  assert.equal(missCheck.ok, false)
-  assert.equal(missCheck.reason, 'signature-missing')
-
-  // 3. Tampered manifest (1 trailing space) rejected on both check & apply
-  const tamperedFetch = makeSignedFetch({ tags: [{ name: 'v1.5.0' }], manifestText: manifestText + ' ', sigText: primarySig, files })
-  const badCheck = await UPD.checkForPluginUpdate({ pluginRoot: root, publicKeys, fetchImpl: tamperedFetch })
-  assert.equal(badCheck.ok, false)
-  assert.equal(badCheck.reason, 'signature-invalid')
-  const badApply = await UPD.applyPluginUpdate({ pluginRoot: root, tag: 'v1.5.0', publicKeys, fetchImpl: tamperedFetch })
+  const badApply = await UPD.applyPluginUpdate({ pluginRoot: root, tag: 'v1.5.0', fetchImpl: tamperedFetch })
   assert.equal(badApply.ok, false)
-  assert.equal(badApply.reason, 'signature-invalid')
+  assert.equal(badApply.reason, 'apply-failed')
+  assert.equal(badApply.rolledBack, true)
+  assert.equal(fs.readFileSync(path.join(root, 'lib/ok.mjs'), 'utf8'), 'export const ok = false\n')
 
-  // 4. Custom fork without signature allowed
-  const forkCheck = await UPD.checkForPluginUpdate({
-    pluginRoot: root,
-    repo: 'community-fork/e2e-suite',
-    publicKeys,
-    fetchImpl: makeSignedFetch({ tags: [{ name: 'v1.5.0' }], manifestText, sigText: undefined, files }),
-  })
-  assert.equal(forkCheck.ok, true)
-  assert.equal(forkCheck.signatureStatus, 'skipped-custom-repo')
+  // 3. Stale planHash refuses to overwrite locally changed file
+  fs.writeFileSync(path.join(root, 'lib/ok.mjs'), 'export const ok = "LOCAL"\n')
+  const stale = await UPD.applyPluginUpdate({ pluginRoot: root, tag: 'v1.5.0', expectedPlanHash: okCheck.planHash, fetchImpl: goodFetch })
+  assert.equal(stale.ok, false)
+  assert.equal(stale.reason, 'plan-stale')
+  assert.equal(fs.readFileSync(path.join(root, 'lib/ok.mjs'), 'utf8'), 'export const ok = "LOCAL"\n')
 
-  // 5. Key rotation: backup key signature verifies and applies update
-  const backupSig = UPD.signManifestBytes(manifestText, backup.privatePem, 'backup')
-  const backupApply = await UPD.applyPluginUpdate({
+  // 4. Valid update applies cleanly without .sig
+  const applied = await UPD.applyPluginUpdate({ pluginRoot: root, tag: 'v1.5.0', fetchImpl: goodFetch })
+  assert.equal(applied.ok, true, JSON.stringify(applied))
+  assert.equal(fs.readFileSync(path.join(root, 'lib/ok.mjs'), 'utf8'), 'export const ok = true\n')
+
+  // 5. Path traversal in manifest is rejected
+  const badManifest = { ...manifestObj, version: '1.6.0', tag: 'v1.6.0', files: { '../evil.mjs': entry('x') } }
+  const evilCheck = await UPD.checkForPluginUpdate({
     pluginRoot: root,
-    tag: 'v1.5.0',
-    publicKeys,
-    fetchImpl: makeSignedFetch({ tags: [{ name: 'v1.5.0' }], manifestText, sigText: backupSig, files }),
+    fetchImpl: makeReleaseFetch({ tags: [{ name: 'v1.6.0' }], manifestObj: badManifest, files: {} }),
   })
-  assert.equal(backupApply.ok, true, JSON.stringify(backupApply))
-  assert.equal(backupApply.signatureStatus, 'verified')
-  assert.equal(backupApply.signatureKeyId, 'backup')
+  assert.equal(evilCheck.ok, false)
+  assert.equal(evilCheck.reason, 'invalid-manifest')
 })
 
 test('secret-store encrypts on Windows DPAPI, migrates legacy plaintext, and caches reads', t => {
@@ -295,32 +271,28 @@ test('project.html declares strict CSP meta and hooks include expectation-confli
   assert.match(core, /buildHumanDecisionPrompt\('coverage-reduced'/)
 })
 
-test('OFFICIAL_PUBLIC_KEYS enrolls dual Ed25519 slots and enforces signature by default', async t => {
-  assert.equal(UPD.OFFICIAL_PUBLIC_KEYS.length, 2)
-  assert.deepEqual(UPD.OFFICIAL_PUBLIC_KEYS.map(k => k.id), ['primary', 'backup'])
-  assert.notEqual(UPD.OFFICIAL_PUBLIC_KEYS[0].spkiPem, UPD.OFFICIAL_PUBLIC_KEYS[1].spkiPem)
-  for (const key of UPD.OFFICIAL_PUBLIC_KEYS) {
-    const pub = crypto.createPublicKey(key.spkiPem)
-    assert.equal(pub.asymmetricKeyType, 'ed25519')
-  }
-
-  const root = tmpDir('e2e-upd-default-sig-')
+test('GitHub stable updater formats rate-limit and missing-manifest errors clearly without requiring signature', async t => {
+  assert.equal(UPD.OFFICIAL_PUBLIC_KEYS, undefined, 'Ed25519 signature keys should be removed')
+  const root = tmpDir('e2e-upd-errors-')
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   fs.mkdirSync(path.join(root, '.zcode-plugin'), { recursive: true })
   fs.writeFileSync(path.join(root, '.zcode-plugin/plugin.json'), JSON.stringify({ version: '1.4.0' }))
-  const manifestText = JSON.stringify({
-    schemaVersion: 1,
-    root: 'e2e-suite',
-    version: '1.5.0',
-    tag: 'v1.5.0',
-    files: { 'lib/ok.mjs': entry('export const ok = true\n') },
-  })
-  const check = await UPD.checkForPluginUpdate({
+  const rateLimited = await UPD.checkForPluginUpdate({
     pluginRoot: root,
-    fetchImpl: makeSignedFetch({ tags: [{ name: 'v1.5.0' }], manifestText, sigText: undefined, files: {} }),
+    fetchImpl: async () => ({ ok: false, status: 403, text: async () => '' }),
   })
-  assert.equal(check.ok, false)
-  assert.equal(check.reason, 'signature-missing')
+  assert.equal(rateLimited.ok, false)
+  assert.equal(rateLimited.reason, 'network-error')
+  assert.match(rateLimited.error, /限流/)
+  const missingManifest = await UPD.checkForPluginUpdate({
+    pluginRoot: root,
+    fetchImpl: async url => /\/tags\?/.test(url)
+      ? { ok: true, status: 200, text: async () => JSON.stringify([{ name: 'v1.5.0' }]) }
+      : { ok: false, status: 404, text: async () => '' },
+  })
+  assert.equal(missingManifest.ok, false)
+  assert.equal(missingManifest.reason, 'manifest-missing')
+  assert.match(missingManifest.error, /update-manifest\.json/)
 })
 
 test('gate-model timeout defaults to 15m, allows up to 60m, and reports request-timeout', async t => {

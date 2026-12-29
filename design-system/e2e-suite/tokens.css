@@ -1,0 +1,67 @@
+/* Design Tokens - Auto-generated */
+/* Regenerated from the design query, hand edits are overwritten */
+
+
+/* === SEMANTIC === */
+:root {
+  --color-primary: #4338CA;
+  --color-on-primary: #FFFFFF;
+  --color-secondary: #634081;
+  --color-on-secondary: #FFFFFF;
+  --color-accent: #855000;
+  --color-on-accent: #FFFFFF;
+  --color-background: #F9FAFF;
+  --color-foreground: #101116;
+  --color-card: #FFFFFF;
+  --color-card-foreground: #101116;
+  --color-muted: #EAECF5;
+  --color-muted-foreground: #53555C;
+  --color-border: #C5C7D1;
+  --color-destructive: #DB2148;
+  --color-on-destructive: #FFFFFF;
+  --color-ring: #4338CA;
+  --font-heading: "Noto Sans SC", sans-serif;
+  --font-body: "Noto Sans SC", sans-serif;
+}
+
+/* Brand tonal ramp and interaction state tokens (OKLCH, WCAG verified) */
+:root {
+  --color-primary-hover: #3620B5;
+  --color-primary-active: #2E02A5;
+  --color-accent-hover: #6E4200;
+  --color-surface-hover: #EEF0F8;
+  --color-brand-50: #F2F4FF;
+  --color-brand-100: #E2E6FF;
+  --color-brand-200: #C9D1FF;
+  --color-brand-300: #A5B1FF;
+  --color-brand-400: #808AFF;
+  --color-brand-500: #6162F5;
+  --color-brand-600: #4B46D1;
+  --color-brand-700: #3930AD;
+  --color-brand-800: #281E86;
+  --color-brand-900: #180D5F;
+  --color-brand-950: #0A0239;
+}
+
+/* craft scale: motion/elevation/radius, see references/craft-guide.md; expressive motion via search --domain gsap */
+:root {
+  --duration-fast: 120ms;
+  --duration-base: 180ms;
+  --duration-slow: 280ms;
+  --ease-out: cubic-bezier(0,0,0.2,1);
+  --ease-in-out: cubic-bezier(0.4,0,0.2,1);
+  --shadow-sm: 0 1px 2px rgba(0,0,0,0.05);
+  --shadow-md: 0 4px 6px rgba(0,0,0,0.1);
+  --shadow-lg: 0 10px 15px rgba(0,0,0,0.1);
+  --shadow-xl: 0 20px 25px rgba(0,0,0,0.15);
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-full: 999px;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important; }
+}
+/* design-generation: 9c43ba1b162970c8 */

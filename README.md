@@ -132,7 +132,7 @@ e2e-suite/                 唯一插件（一体化）
   ├─ hooks/                           ZCode / Antigravity Stop & PostToolUse 薄壳
   └─ mcp/                             MCP stdio 薄壳（`server.mjs`）、控制台面板（`project.html`）、后台执行器（`tool-worker.mjs`）
 tools/install.mjs                     本机热调部署（支持 `--antigravity` / `--all`）
-tools/install-dev.mjs                 安装独立开发版轨道（`e2e-suite-dev`，共享 `~/.e2e-suite` 数据）
+tools/build-ui.mjs                    将 ui/ 模块化源码构建为单文件 e2e-suite/mcp/project.html
 tests/unit/gate-core.test.mjs         门禁与编排的回归测试（node --test，零依赖）
 .github/workflows/test.yml     CI：Node 20/22 × Ubuntu/Windows + 版本号一致性
 tools/bump.mjs             统一版本号（发版必跑，否则客户端更新不到）
@@ -266,7 +266,7 @@ npm run test:panel  # Chromium 浏览器与真实 MCP 进程，需 Playwright
 
 - **本机优先与零外部依赖**：核心运行代码零第三方依赖，基线、运行记录与设置仅保存在本机 `~/.e2e-suite/`（或 `E2E_SUITE_HOME`）。
 - **API Key 系统级凭据保护**：Windows 使用 DPAPI（`CurrentUser`）、macOS 使用 Keychain、Linux 桌面使用 `secret-tool`（无桌面环境自动降级为 `0600` 权限文件）；也推荐使用 `env` 环境变量模式实现零落盘。
-- **更新清单 Ed25519 签名**：官方自更新通道支持双公钥槽位（`primary` / `backup`）验签，防止同源清单篡改；自定义 Fork 与开发版通道不阻断。密钥生成与签发见 `tools/sign-manifest.mjs`。
+- **GitHub 正式版增量校验与回滚**：面板自更新仅拉取官方 GitHub 正式发布标签与 `update-manifest.json`，逐文件校验 **SHA-256**、路径边界与 `planHash` 过期状态，原子写入并在任意失败时自动回滚，不修改用户数据与自定义文件。
 - **外发脱敏与前端隔离**：诊断输出与复核证据在落盘/外发前经过脱敏与预算控制；`project.html` 声明严格 `Content-Security-Policy` meta；Streamable HTTP MCP 服务在非 loopback 地址监听时强制 `--token` 并启用 `/mcp` 速率限制。
 - **社区与漏洞报告**：安全漏洞私密报告与贡献流程见 [SECURITY.md](SECURITY.md) 与 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
