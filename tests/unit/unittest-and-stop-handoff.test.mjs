@@ -92,6 +92,11 @@ test('纯 Python unittest 项目：自动识别、基线采集、TIA 选测与�
   // Clean prepare records every case with stable file::class::method id
   const prep = runGate(root, { prepare: true, session: SESSION, requirement: 'unittest baseline' })
   assert.equal(prep.decision, 'pass', JSON.stringify(prep))
+  changeSettings(root, SESSION, {
+    revision: settingsFor(root, SESSION).revision,
+    operationId: 'unittest-std',
+    patch: { gateMode: 'standard' },
+  })
   assert.equal(prep.runner, 'unittest')
   const base = protectionFor(root)
   assert.ok(base, 'protection baseline should exist')
@@ -153,7 +158,7 @@ test('已通过但需人工确认的 block（frozen-test）在工作区未变化
     scope: 'project',
     revision: settingsFor(root, SESSION).revision,
     operationId: 'op-adaptive-1',
-    patch: { deliveryMode: 'adaptive' },
+    patch: { gateMode: 'smart' },
   })
 
   // Modify protected test file so gate returns block / frozen-test with testResult === 'passed'
@@ -326,7 +331,7 @@ test('background-card 全量通过后，即使宿主/Shell 环境变量不同且
     scope: 'project',
     revision: settingsFor(root, SESSION).revision,
     operationId: 'op-adaptive-bg-1',
-    patch: { deliveryMode: 'adaptive' },
+    patch: { gateMode: 'smart' },
   })
   // Dirty a source file + add an independent test so adaptive delivery passes green
   fs.writeFileSync(path.join(root, 'a.mjs'), 'export const a = 1 // dirty\n')

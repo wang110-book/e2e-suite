@@ -111,7 +111,7 @@ export function fixture(t, runner, scenario, options = {}) {
   t.after(() => cleanup(root))
   commitFixture(root)
   changeSettings(root, session, { revision: settingsFor(root, session).revision,
-    operationId: randomUUID(), patch: { level: 4, mode: 'autonomous', taskRepair: true, repairLimit: 2 } })
+    operationId: randomUUID(), patch: { gateMode: 'smart' } })
   const methodId = language.file + '#bulk'
   let task
   const call = (name, args = {}) => callTask(root, session, name, args)
@@ -130,8 +130,7 @@ export function fixture(t, runner, scenario, options = {}) {
     methods: [{ id: methodId, planned: true, purpose: 'Bulk pricing', output: 'Total', sideEffects: false }],
   })
   assert.equal(start.methods[0].status, 'planned')
-  assert.equal(start.level, 4)
-  assert.equal(start.limit, 2)
+  assert.equal(start.limit, 0)
   assert.deepEqual(start.protectedFiles, [language.protectedFile])
   let target = negativeCases.includes(scenario) && scenario !== 'collection-only-call' ? language.uncalled : language.target
   if (scenario === 'generator-not-iterated') target = 'def bulk(n):\n    raise AssertionError("TARGET_BODY_EXECUTED")\n    yield n * 25\n'
@@ -190,8 +189,7 @@ export function assertFullRun(f, observed) {
   assert.ok(observed.run.passed.includes(f.language.protectedCase))
   assert.equal(f.read(f.language.protectedFile), f.language.files[f.language.protectedFile])
   assert.deepEqual(f.task.protectedFiles, [f.language.protectedFile])
-  assert.equal(f.task.level, 4)
-  assert.equal(f.task.limit, 2)
+  assert.equal(f.task.limit, 0)
 }
 
 export function assertRejected(f, observed) {
@@ -206,7 +204,7 @@ export function assertRejected(f, observed) {
   assert.ok(f.task.history.at(-1).missing.includes(f.methodId))
   assert.equal(observed.asset.verifiedRun, undefined)
   assert.equal(observed.registered.length, 0)
-  assert.deepEqual(f.task.history.at(-1).budget, { plugin: 0, external: 0, used: 0, limit: 2 })
+  assert.deepEqual(f.task.history.at(-1).budget, { plugin: 0, external: 0, used: 0, limit: 0 })
 }
 
 export function assertVerified(f, observed, budget = 0) {

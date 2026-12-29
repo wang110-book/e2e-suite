@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
+import http from 'node:http'
 import { tmpProject, cleanup } from '../harness/project.mjs'
 import * as UPD from '../../e2e-suite/lib/plugin-update.mjs'
 import { writeSecret, readSecret, deleteSecret, clearSecretCache, secretBackendLabel } from '../../e2e-suite/lib/secret-store.mjs'
@@ -322,11 +323,11 @@ test('OFFICIAL_PUBLIC_KEYS enrolls dual Ed25519 slots and enforces signature by 
   assert.equal(check.reason, 'signature-missing')
 })
 
-test('gate-model timeout defaults to 5m, allows up to 60m, and reports request-timeout', async t => {
+test('gate-model timeout defaults to 15m, allows up to 60m, and reports request-timeout', async t => {
   const root = tmpProject({ 'package.json': JSON.stringify({ scripts: { test: 'node --test' } }) })
   t.after(() => cleanup(root))
 
-  assert.equal(gateModelConfig(root).timeoutMs, 300000)
+  assert.equal(gateModelConfig(root).timeoutMs, 900000)
   assert.equal(configureGateModel(root, { timeoutMs: 1800000 }).timeoutMs, 1800000)
   assert.equal(configureGateModel(root, { timeoutMs: 3600000 }).timeoutMs, 3600000)
   assert.throws(() => configureGateModel(root, { timeoutMs: 500 }))
@@ -365,7 +366,6 @@ test('suggestRunReview reviews prepare baseline runs via anchored commit diff', 
   configureGateModel(root, {
     enabled: true, provider: 'openai-compatible', authMode: 'api-key',
     baseUrl: 'https://example.invalid/v1', model: 'm1', apiKey: 'sk-prepare-test',
-    dataScope: 'diff-and-errors', allowReviewDiff: true,
   })
   const prepRun = appendRun(root, null, {
     decision: 'pass', reason: 'green', testResult: 'passed',
@@ -390,7 +390,7 @@ test('project.html eliminates user-visible ms units and labels timeout in second
   const visibleMsLines = html.split('\n')
     .filter(l => /['"`]\s*ms\b|\+\s*['"`]\s*ms\b|毫秒|（ms）/.test(l) && !/animation-duration|transition-duration/.test(l))
   assert.deepEqual(visibleMsLines, [], `found unexpected visible ms strings:\n${visibleMsLines.join('\n')}`)
-  assert.match(html, /超时时间（秒）/)
+  assert.match(html, /单次超时（秒，默认 900）/)
   assert.match(html, /request-timeout/)
   assert.match(html, /function isRuleDeterminedRun\(run\)/)
   assert.match(html, /verdictShortLabel\(r\.review\.verdict, r\)/)
@@ -427,4 +427,41 @@ test('readRunningProgress reports 0% determinate progress when expectedTotal is 
   assert.equal(p.total, 120)
   assert.equal(p.completed, 0)
   assert.equal(p.percent, 0)
+})
+
+test('HTTP MCP unauthenticated loopback server blocks non-loopback Host header (DNS rebinding)', async t => {
+  const root = tmpProject({ 'package.json': JSON.stringify({ scripts: { test: 'node --test' } }) })
+  const srv = await startHttpServer({ host: '127.0.0.1', port: 0, roots: [root] })
+  t.after(async () => {
+    await srv.close()
+    cleanup(root)
+  })
+  const reqWithHost = hostHeader => new Promise((resolve, reject) => {
+    const req = http.request({
+      hostname: '127.0.0.1',
+      port: srv.port,
+      path: '/mcp',
+      method: 'POST',
+      headers: {
+        Host: hostHeader,
+        'Content-Type': 'application/json',
+      },
+    }, res => {
+      let body = ''
+      res.on('data', c => { body += c })
+      res.on('end', () => resolve({ status: res.statusCode, body }))
+    })
+    req.on('error', reject)
+    req.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }))
+    req.end()
+  })
+
+  const evil = await reqWithHost('evil.example:8787')
+  assert.equal(evil.status, 403)
+  assert.match(evil.body, /Host not allowed/)
+
+  const okIp = await reqWithHost(`127.0.0.1:${srv.port}`)
+  assert.notEqual(okIp.status, 403)
+  const okLocal = await reqWithHost(`localhost:${srv.port}`)
+  assert.notEqual(okLocal.status, 403)
 })

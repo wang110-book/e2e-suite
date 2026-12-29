@@ -202,7 +202,7 @@ export function prepareBaselineFromHead(root, options = {}) {
       input: JSON.stringify({
         requirement: requirement || '自动基线（HEAD 快照）',
         budgetMs: remainingBudgetMs,
-        profile: cfg.values.profile,
+        gateMode: cfg.values.gateMode,
       }),
       stdio: ['pipe', 'ignore', 'ignore'],
       encoding: 'utf8',
@@ -316,7 +316,7 @@ export function ensureAutoBaseline(root, options = {}) {
     return { triggered: false, status: 'disabled' }
   }
   const cfg = settingsFor(root, options.session)
-  if (options.force !== true && (cfg.values.level === 0 || cfg.values.autoBaseline === false)) {
+  if (options.force !== true && cfg.values.autoBaseline === false) {
     return { triggered: false, status: 'disabled' }
   }
   if (protectionFor(root)) {

@@ -12,9 +12,7 @@ import { checkEvidence } from '../../e2e-suite/lib/evidence.mjs'
 import { runDetail } from '../../e2e-suite/lib/project-store.mjs'
 import { createProjectService } from '../../e2e-suite/mcp/project.mjs'
 import { configureGateModel, gateModelConfig } from '../../e2e-suite/lib/gate-model.mjs'
-import { autoDraftL5, diagnoseFailure, getQaStatus, reviewSkillImport } from '../../e2e-suite/lib/qa-assistant.mjs'
-import { updateModulesConfig } from '../../e2e-suite/lib/modules-store.mjs'
-import { applyCandidate, proposeAndVerifyCandidate } from '../../e2e-suite/lib/l5-assets.mjs'
+import { diagnoseFailure, getQaStatus, reviewSkillImport } from '../../e2e-suite/lib/qa-assistant.mjs'
 import { createMcpRuntime } from '../../e2e-suite/mcp/runtime.mjs'
 
 const pre = "import test from 'node:test';import assert from 'node:assert/strict';\n"
@@ -44,70 +42,24 @@ test('missing summaries, zero and skipped suites cannot establish a green histor
   assert.equal(out.testResult,'unknown')
 })
 
-test('affected checks reject weakened assertions and use the recorded file list for goal alerts',t=>{
+test('affected checks reject weakened assertions and record changed files',t=>{
   const {root,write}=fixture(t)
   assert.equal(runGate(root,{prepare:true}).decision,'pass')
-  updateModulesConfig(root,{designGoals:{items:[{text:'price',keywords:['price']}],driftSensitivity:'medium'}})
   write('price.mjs','export function price(){return 99}\n')
   const out=runGate(root,{force:true,full:true})
   assert.equal(out.decision,'block')
   assert.deepEqual(out.changedFiles,['price.mjs'])
   assert.ok(runDetail(root,out.runId).tail)
-  assert.equal(getQaStatus(root).activeDriftAlert.severity,'medium')
   write('price.test.mjs',priceTest.replace('assert.equal(price(),50)','assert.ok(true)'))
-  const weak=runGate(root)
+  const weak=runGate(root,{force:true,full:true})
   assert.equal(weak.reason,'assertion-review')
   assert.equal(weak.decision,'unevaluated')
 })
 
-test('automatic mapping stays a candidate and a manual rule cannot replace a full fallback',async t=>{
-  const {root,write}=fixture(t,{
-    'order.mjs':"export {price} from './price.mjs'\n",
-    'price.test.mjs':priceTest.replace('./price.mjs','./order.mjs')
-  })
-  assert.equal(runGate(root,{prepare:true}).decision,'pass')
-  write('price.mjs','export function price(){return 50} // edit\n')
-  write('other.test.mjs',pre+"test('other',()=>assert.ok(true)) // edit\n")
-  const first=runGate(root,{force:true,full:true})
-  const draft=await autoDraftL5(root,{runId:first.runId})
-  assert.equal(draft.candidate.status,'candidate')
-  assert.throws(()=>applyCandidate(root,null,draft.candidate.id,{capLevel:5}),/verified/)
-  write('other.test.mjs',pre+"test('other',()=>assert.ok(true))\n")
-  write('price.mjs','export function price(){return 99}\n')
-  const before=runGate(root)
-  assert.equal(before.decision,'block')
-  const rule=proposeAndVerifyCandidate(root,{kind:'selection-rule',module:'price.mjs',targets:['other.test.mjs'],
-    historyCases:[{dirtyFiles:['price.mjs'],expectedTargets:['other.test.mjs']}]})
-  applyCandidate(root,null,rule.candidate.id,{capLevel:5})
-  const after=runGate(root)
-  assert.equal(after.scope,'full')
-  assert.equal(after.decision,'block')
-  assert.deepEqual(after.failing,before.failing)
-})
-
-test('L5 requires the named case in the candidate file, runtime callers and an unchanged destination',t=>{
-  const {root,write,head}=fixture(t)
-  write('price.mjs','export function price(){return 99}\n')
-  const bugCommit=commitFixture(root)
-  const bad=proposeAndVerifyCandidate(root,{kind:'regression-test',file:'new.test.mjs',testName:'price',
-    content:pre+"test('unrelated',()=>assert.ok(true))",bugCommit,fixedCommit:head})
-  assert.equal(bad.verification.ok,false)
-  write('price.mjs','export function price(){return 50}\n')
-  commitFixture(root)
-  const empty=proposeAndVerifyCandidate(root,{kind:'shared-method',file:'helper.mjs',symbol:'todo',content:'// TODO todo'})
-  assert.equal(empty.verification.ok,false)
-  const good=proposeAndVerifyCandidate(root,{kind:'shared-method',file:'price.mjs',symbol:'price',
-    content:'export function price(){return 50}\n',callers:['price.test.mjs']})
-  assert.equal(good.verification.ok,true,JSON.stringify(good.verification))
-  write('price.mjs','// newly saved')
-  assert.throws(()=>applyCandidate(root,null,good.candidate.id,{capLevel:5}),/变化/)
-  assert.equal(fs.readFileSync(path.join(root,'price.mjs'),'utf8'),'// newly saved')
-})
-
-test('summary requests exclude patches and skill bodies; pack off prevents even authorized skill calls',async t=>{
+test('model diagnostics redact secrets and respect gate model enabled switch',async t=>{
   const {root,write}=fixture(t)
   write('price.mjs','export function price(){return 123} // DIFF_MARKER')
-  const run=runGate(root,{force:true,full:true,once:{profile:'strict'}})
+  const run=runGate(root,{force:true,full:true})
   configureGateModel(root,model)
   const requests=[]
   const fetchImpl=async (_,options)=>{
@@ -117,12 +69,9 @@ test('summary requests exclude patches and skill bodies; pack off prevents even 
   const skill={name:'helper',content:'# SKILL_MARKER',fetchImpl}
   await diagnoseFailure(root,run.runId,{fetchImpl})
   await reviewSkillImport(root,skill)
-  assert.equal(requests.length,1)
-  assert.doesNotMatch(requests[0],/DIFF_MARKER|SKILL_MARKER|AssertionError/)
-  configureGateModel(root,{allowSkillContent:true})
-  await reviewSkillImport(root,skill)
+  assert.equal(requests.length,2)
   assert.match(requests[1],/SKILL_MARKER/)
-  updateModulesConfig(root,{toolPacks:{gateModel:false}})
+  configureGateModel(root,{enabled:false})
   await reviewSkillImport(root,skill)
   await diagnoseFailure(root,run.runId,{fetchImpl})
   assert.equal(requests.length,2)
@@ -139,7 +88,7 @@ test('one daily slot across simultaneous MCP workers, counted at the provider',a
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
   const rt=createMcpRuntime({initialRoots:[root],chatgptMode:true})
   t.after(()=>{rt.cleanup();server.close()})
-  configureGateModel(root,{...model,baseUrl:'http://127.0.0.1:'+server.address().port,maxCallsPerDay:1,allowSkillContent:true})
+  configureGateModel(root,{...model,baseUrl:'http://127.0.0.1:'+server.address().port,maxCallsPerDay:1})
   let id=0
   async function call(name,args){
     const response=await rt.handleMessage({jsonrpc:'2.0',method:'tools/call',id:++id,params:{name,arguments:args}})
@@ -202,7 +151,7 @@ test('recovery guidance includes protected file, temp probe removal, and no-open
   assert.equal(noTask.next,'no-open-task')
   assert.match(noTask.hint,/project_run|task_start/)
   assert.equal(runGate(root,{prepare:true}).decision,'pass')
-  svc.call('settings_update',{binding:ov.project.binding,revision:ov.revision,operationId:'prep',patch:{level:5,mode:'autonomous',taskRepair:true,deliveryMode:'adaptive'}})
+  svc.call('settings_update',{binding:ov.project.binding,revision:ov.revision,operationId:'prep',patch:{gateMode:'smart'}})
 
   // 1) frozen-test includes exact protected file path & nextAction
   write('price.mjs','export function price(){return 50}\nexport function twice(){return 100}\n')
@@ -224,7 +173,7 @@ test('recovery guidance includes protected file, temp probe removal, and no-open
   assert.match(undisc.messages[0],/删除或移出/)
 })
 
-test('Stop hook blocks fake-green scripts in L5 autonomous or strict profile, but warns in balanced default',t=>{
+test('Stop hook blocks fake-green scripts in strict mode, but warns in smart default',t=>{
   const hook=fileURLToPath(new URL('../../e2e-suite/hooks/gate-hook.mjs',import.meta.url))
   const mkHome=()=>{const d=fs.mkdtempSync(path.join(os.tmpdir(),'e2e-p7-hook-'));t.after(()=>fs.rmSync(d,{recursive:true,force:true}));return d}
   const runStop=(root,session,homeDir,extraEnv={})=>spawnSync(process.execPath,[hook],{
@@ -234,7 +183,7 @@ test('Stop hook blocks fake-green scripts in L5 autonomous or strict profile, bu
     encoding:'utf8',
   })
 
-  // Default balanced / level 3 stays exit 0 with explicit warning
+  // Default smart mode stays exit 0 with explicit warning
   {
     const {root,write}=fixture(t,{'package.json':JSON.stringify({scripts:{test:'node -e "console.log(\'tests passed\')"'}})})
     write('price.mjs','export function price(){return 51}\n')
@@ -243,31 +192,31 @@ test('Stop hook blocks fake-green scripts in L5 autonomous or strict profile, bu
     assert.match(res.stderr,/missing-test-summary/)
   }
 
-  // L5 autonomous hard-blocks missing-test-summary (including repeat)
+  // Strict mode hard-blocks missing-test-summary (including repeat)
   {
     const {root,write}=fixture(t)
     const envHome=mkHome()
     const prev=process.env.E2E_SUITE_HOME
     process.env.E2E_SUITE_HOME=envHome
     t.after(()=>{if(prev===undefined)delete process.env.E2E_SUITE_HOME;else process.env.E2E_SUITE_HOME=prev})
-    const svc=createProjectService('l5-ses',{defaultView:'compact'})
+    const svc=createProjectService('strict-ms-ses',{defaultView:'compact'})
     svc.bind([root])
     const ov=svc.call('project_overview')
-    svc.call('settings_update',{binding:ov.project.binding,revision:ov.revision,operationId:'l5',patch:{level:5,mode:'autonomous',taskRepair:true,deliveryMode:'adaptive'}})
+    svc.call('settings_update',{binding:ov.project.binding,revision:ov.revision,operationId:'strict-ms',patch:{gateMode:'strict'}})
     svc.call('baseline_prepare',{binding:ov.project.binding})
     write('package.json',JSON.stringify({scripts:{test:'node -e "console.log(\'tests passed\')"'}}))
     write('price.mjs','export function price(){return 51}\n')
-    const first=runStop(root,'l5-ses',envHome)
+    const first=runStop(root,'strict-ms-ses',envHome)
     assert.equal(first.status,2,first.stderr)
-    assert.match(first.stderr,/禁止|拦截假绿/)
-    const second=runStop(root,'l5-ses',envHome)
+    assert.match(first.stderr,/严格模式|拦截假绿/)
+    const second=runStop(root,'strict-ms-ses',envHome)
     assert.equal(second.status,2,second.stderr)
   }
 
-  // Strict profile hard-blocks no-tests-executed
+  // Strict mode hard-blocks no-tests-executed
   {
     const {root,write}=fixture(t,{
-      '.e2e-suite/config.json':JSON.stringify({schemaVersion:1,gate:{profile:'strict'}}),
+      '.e2e-suite/config.json':JSON.stringify({schemaVersion:1,gate:{gateMode:'strict'}}),
       'package.json':JSON.stringify({scripts:{test:'node --test tests/missing-*.test.mjs'}}),
     })
     write('price.mjs','export function price(){return 51}\n')

@@ -12,11 +12,18 @@ const JS_EXT_RE = /\.(?:[cm]?js|jsx|[cm]?ts|tsx)$/i
 const PY_EXT_RE = /\.py$/i
 const TEST_FILE_RE = /(?:^|\/)(?:test\.[cm]?[jt]sx?|[^/]+\.(?:test|spec)\.[cm]?[jt]sx?|test_[^/]+\.py|[^/]+_test\.py)$/i
 const EXEMPT_DIR_RE = /(?:^|\/)(?:node_modules|\.git|dist|build|coverage|vendor|__pycache__|fixtures|mocks|__mocks__|factories|testdata|__fixtures__|harness)\//i
-const INTERNAL_IMPORT_RE = /(?:^|\/)(?:internal|_internal|private|vendor)\//i
+const INTERNAL_IMPORT_RE = /(?:^|[\\/#])(?:internal|_internal|private|vendor)\//i
+const ALIAS_IMPORT_RE = /^(?:@\/|~\/|#[^/\s]+\/)/
+const SOURCE_EXT_RE = /\.(?:[cm]?[jt]sx?|py|go|rs|cs|java)$/i
+const FIXTURE_OR_TEST_PATH_RE = /(?:^|\/)(?:fixtures?|testdata|__fixtures__|mocks?|__mocks__|snapshots?|samples?|templates?|tests?|__tests__|spec)\//i
+const FLAT_NON_UNIT_STEM_RE = /^(?:.*[-._])?(?:e2e|integration|integ|api|ui|smoke|acceptance|contract|flow)(?:[-._].*)?$/i
+const ASSERT_HELPER_RE = /(?:assert|expect|verify|check|must|should|validate|ensure|fail)/i
+const ASSERT_EQUAL_METHODS = new Set(['equal', 'strictEqual', 'deepEqual', 'deepStrictEqual'])
+const EXPECT_EQUAL_MATCHERS = new Set(['toBe', 'toEqual', 'toStrictEqual'])
 const MAX_FILE_BYTES = 256 * 1024
 const DEFAULT_MAX_EXISTING = 150
 const DEFAULT_MAX_MS = 150
-const MAX_WARNINGS = 3
+const MAX_WARNINGS = 5
 
 const BOILERPLATE_SYMBOLS = new Set([
   'test', 'describe', 'it', 'before', 'after', 'beforeEach', 'afterEach', 'suite',
@@ -58,6 +65,7 @@ export function detectTestLayer(relPath) {
   if (/(?:^|\/)integration\//.test(r)) return 'integration'
   if (/(?:^|\/)e2e\//.test(r)) return 'e2e'
   if (/(?:^|\/)ui\//.test(r)) return 'ui'
+  if (/^(?:tests?|__tests__)\/[^/]+$/i.test(r) && !FLAT_NON_UNIT_STEM_RE.test(fileStem(r))) return 'unit'
   return 'other'
 }
 
@@ -67,6 +75,10 @@ export function isHygieneTestFile(relPath, _content = null) {
   return TEST_FILE_RE.test(r)
 }
 
+function isLocalOrAliasImport(spec) {
+  return typeof spec === 'string' && (spec.startsWith('./') || spec.startsWith('../') || ALIAS_IMPORT_RE.test(spec))
+}
+
 function resolveRelativeImport(fromRel, spec) {
   if (!spec || typeof spec !== 'string') return ''
   const clean = spec.split(/[?#]/, 1)[0]
@@ -74,6 +86,16 @@ function resolveRelativeImport(fromRel, spec) {
   const dir = path.posix.dirname(normRel(fromRel))
   const joined = path.posix.normalize(path.posix.join(dir === '.' ? '' : dir, clean))
   return joined.replace(/^\.\//, '').replace(/\.(?:[cm]?js|jsx|[cm]?ts|tsx|py)$/i, '')
+}
+
+function normalizeLocalImport(fromRel, spec) {
+  if (!spec || typeof spec !== 'string') return ''
+  const clean = spec.startsWith('#') ? spec.split('?', 1)[0] : spec.split(/[?#]/, 1)[0]
+  if (clean.startsWith('./') || clean.startsWith('../')) return resolveRelativeImport(fromRel, clean)
+  if (ALIAS_IMPORT_RE.test(clean)) {
+    return clean.replace(/\.(?:[cm]?js|jsx|[cm]?ts|tsx|py)$/i, '')
+  }
+  return ''
 }
 
 function fileStem(relPath) {
@@ -202,9 +224,9 @@ export function extractTestProfile(_projectRoot, relPath, content) {
       walkEstree(ast, node => {
         if (node.type === 'ImportDeclaration' && typeof node.source?.value === 'string') {
           const spec = node.source.value
-          if (spec.startsWith('./') || spec.startsWith('../')) {
+          if (isLocalOrAliasImport(spec)) {
             rawRelativeImports.push(spec)
-            const resolved = resolveRelativeImport(r, spec)
+            const resolved = normalizeLocalImport(r, spec)
             if (resolved) localImports.add(resolved)
           }
           for (const s of node.specifiers || []) {
@@ -221,9 +243,9 @@ export function extractTestProfile(_projectRoot, relPath, content) {
             node.init.callee?.type === 'Identifier' && node.init.callee.name === 'require' &&
             node.init.arguments?.[0]?.type === 'Literal' && typeof node.init.arguments[0].value === 'string') {
           const spec = node.init.arguments[0].value
-          if (spec.startsWith('./') || spec.startsWith('../')) {
+          if (isLocalOrAliasImport(spec)) {
             rawRelativeImports.push(spec)
-            const resolved = resolveRelativeImport(r, spec)
+            const resolved = normalizeLocalImport(r, spec)
             if (resolved) localImports.add(resolved)
           }
           if (node.id?.type === 'ObjectPattern') {
@@ -239,9 +261,9 @@ export function extractTestProfile(_projectRoot, relPath, content) {
           if (callee?.type === 'Identifier') {
             if (callee.name === 'require' && node.arguments?.[0]?.type === 'Literal' && typeof node.arguments[0].value === 'string') {
               const spec = node.arguments[0].value
-              if (spec.startsWith('./') || spec.startsWith('../')) {
+              if (isLocalOrAliasImport(spec)) {
                 rawRelativeImports.push(spec)
-                const resolved = resolveRelativeImport(r, spec)
+                const resolved = normalizeLocalImport(r, spec)
                 if (resolved) localImports.add(resolved)
               }
             } else if (isMeaningfulSymbol(callee.name)) {
@@ -314,6 +336,319 @@ export function checkTestCoupling(projectRoot, relPath, content, profile = null)
   }
 
   return warnings
+}
+
+function staticStr(node) {
+  if (!node) return null
+  if (node.type === 'Literal' && typeof node.value === 'string') return node.value
+  if (node.type === 'TemplateLiteral' && node.expressions?.length === 0 && node.quasis?.length === 1) {
+    return node.quasis[0].value?.cooked ?? node.quasis[0].value?.raw ?? null
+  }
+  return null
+}
+
+function sameTrivialExpr(a, b) {
+  if (!a || !b) return false
+  if (a.type === 'Literal' && b.type === 'Literal') return Object.is(a.value, b.value)
+  if (a.type === 'Identifier' && b.type === 'Identifier') return a.name === b.name
+  return false
+}
+
+function isFocusedCall(node) {
+  if (node.type !== 'CallExpression') return null
+  const c = node.callee
+  if (c?.type === 'Identifier' && (c.name === 'fit' || c.name === 'fdescribe')) return c.name
+  if (c?.type === 'MemberExpression' && !c.computed && c.property?.type === 'Identifier' && c.property.name === 'only') {
+    const obj = c.object
+    if (obj?.type === 'Identifier' && (obj.name === 'test' || obj.name === 'it' || obj.name === 'describe')) {
+      return `${obj.name}.only`
+    }
+  }
+  return null
+}
+
+function classifyJsTestReg(node) {
+  if (node.type !== 'CallExpression') return null
+  const c = node.callee
+  if (c?.type === 'Identifier') {
+    if (c.name === 'test' || c.name === 'it' || c.name === 'fit') return { skip: false }
+    if (c.name === 'xtest' || c.name === 'xit') return { skip: true }
+    return null
+  }
+  if (c?.type === 'MemberExpression' && !c.computed && c.property?.type === 'Identifier') {
+    const objName = c.object?.type === 'Identifier' ? c.object.name : null
+    if (objName !== 'test' && objName !== 'it') return null
+    if (c.property.name === 'skip' || c.property.name === 'todo') return { skip: true }
+    if (c.property.name === 'only') return { skip: false }
+  }
+  return null
+}
+
+function hasAssertionInJsBody(bodyNode) {
+  let found = false
+  const visit = node => {
+    if (found || !node || typeof node !== 'object') return
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item)
+      return
+    }
+    if (typeof node.type !== 'string') return
+    if (node.type === 'CallExpression' && classifyJsTestReg(node)) return
+    if (node.type === 'ThrowStatement') { found = true; return }
+    if (node.type === 'MemberExpression' && !node.computed && node.property?.type === 'Identifier' && node.property.name === 'should') {
+      found = true
+      return
+    }
+    if (node.type === 'CallExpression') {
+      const c = node.callee
+      if (c?.type === 'Identifier' && ASSERT_HELPER_RE.test(c.name)) { found = true; return }
+      if (c?.type === 'MemberExpression' && !c.computed && c.property?.type === 'Identifier') {
+        const objName = c.object?.type === 'Identifier' ? c.object.name : ''
+        if (objName === 'assert' || objName === 'expect' || objName === 'chai' ||
+            (objName === 't' && /^assert/i.test(c.property.name)) ||
+            ASSERT_HELPER_RE.test(c.property.name)) {
+          found = true
+          return
+        }
+        if (c.object?.type === 'MemberExpression' && c.object.object?.type === 'Identifier' &&
+            (c.object.object.name === 'sinon' && c.object.property?.name === 'assert')) {
+          found = true
+          return
+        }
+      }
+    }
+    for (const key of Object.keys(node)) {
+      if (key === 'loc' || key === 'range' || key === 'start' || key === 'end' || key === 'parent') continue
+      const val = node[key]
+      if (val && typeof val === 'object') visit(val)
+    }
+  }
+  visit(bodyNode)
+  return found
+}
+
+function isTautologyCall(node) {
+  if (node.type !== 'CallExpression') return false
+  const c = node.callee
+  const args = node.arguments || []
+  if (c?.type === 'Identifier' && c.name === 'assert') {
+    return args.length >= 1 && args[0]?.type === 'Literal' && args[0].value === true
+  }
+  if (c?.type === 'MemberExpression' && !c.computed && c.property?.type === 'Identifier') {
+    const prop = c.property.name
+    if (c.object?.type === 'Identifier' && c.object.name === 'assert') {
+      if (prop === 'ok') return args.length >= 1 && args[0]?.type === 'Literal' && args[0].value === true
+      if (ASSERT_EQUAL_METHODS.has(prop)) return args.length >= 2 && sameTrivialExpr(args[0], args[1])
+    }
+    if (c.object?.type === 'CallExpression' && c.object.callee?.type === 'Identifier' && c.object.callee.name === 'expect') {
+      const eArg = c.object.arguments?.[0]
+      if (prop === 'toBeTruthy') return eArg?.type === 'Literal' && eArg.value === true
+      if (EXPECT_EQUAL_MATCHERS.has(prop)) {
+        if (args.length >= 1 && sameTrivialExpr(eArg, args[0])) return true
+      }
+    }
+  }
+  return false
+}
+
+function extractPathArgFromCall(node) {
+  if (!node) return null
+  const direct = staticStr(node)
+  if (direct) return direct
+  if (node.type === 'CallExpression' && node.callee?.type === 'MemberExpression' &&
+      !node.callee.computed && node.callee.property?.type === 'Identifier' &&
+      (node.callee.property.name === 'join' || node.callee.property.name === 'resolve')) {
+    const parts = (node.arguments || []).map(staticStr).filter(Boolean)
+    if (parts.length) return parts.join('/')
+  }
+  return null
+}
+
+function isBusinessSourcePath(p) {
+  if (!p) return false
+  const norm = p.replace(/\\/g, '/')
+  if (!SOURCE_EXT_RE.test(norm)) return false
+  if (FIXTURE_OR_TEST_PATH_RE.test(norm) || TEST_FILE_RE.test(norm)) return false
+  return true
+}
+
+function checkJsTestSmells(r, content) {
+  if (!content || content.length > MAX_FILE_BYTES) return []
+  let ast = null
+  try { ast = parseJsAst(content, { filename: r }) } catch { return [] }
+  if (!ast) return []
+
+  const focused = []
+  const assertionless = []
+  const tautologies = []
+  let readsSourceFile = ''
+  let hasTextAssertion = false
+
+  walkEstree(ast, node => {
+    const f = isFocusedCall(node)
+    if (f && focused.length < 3) focused.push(f)
+
+    const reg = classifyJsTestReg(node)
+    if (reg && !reg.skip) {
+      const args = node.arguments || []
+      const cb = args.find((a, i) => i > 0 && (a.type === 'ArrowFunctionExpression' || a.type === 'FunctionExpression'))
+      if (cb?.body && !hasAssertionInJsBody(cb.body)) {
+        const name = staticStr(args[0]) || '匿名用例'
+        if (assertionless.length < 3) assertionless.push(name)
+      }
+    }
+
+    if (tautologies.length < 3 && isTautologyCall(node)) {
+      const line = node.loc?.start?.line
+      tautologies.push(line ? `L${line}` : '恒真断言')
+    }
+
+    if (node.type === 'CallExpression') {
+      const c = node.callee
+      const prop = c?.type === 'MemberExpression' && !c.computed && c.property?.type === 'Identifier' ? c.property.name : ''
+      const id = c?.type === 'Identifier' ? c.name : ''
+      const obj = c?.type === 'MemberExpression' && c.object?.type === 'Identifier' ? c.object.name : ''
+      if (!readsSourceFile && (prop === 'readFileSync' || prop === 'readFile' || id === 'readFileSync' || id === 'readFile')) {
+        const target = extractPathArgFromCall(node.arguments?.[0])
+        if (isBusinessSourcePath(target)) readsSourceFile = target.replace(/\\/g, '/')
+      }
+      if ((obj === 'assert' && prop === 'match') || prop === 'toMatch' || prop === 'includes' || prop === 'match') {
+        hasTextAssertion = true
+      }
+    } else if (node.type === 'NewExpression' && node.callee?.type === 'Identifier' && node.callee.name === 'RegExp') {
+      hasTextAssertion = true
+    }
+  })
+
+  const warnings = []
+  if (focused.length) {
+    warnings.push({
+      code: 'focused-test',
+      file: r,
+      targets: focused,
+      msg: `测试文件残留聚焦标记：${r} 含 ${focused.join('、')}（可能导致其余用例被跳过）`,
+      fix: '提交或收工前移除 .only / fit / fdescribe（参考 eslint-plugin-jest/no-focused-tests）。',
+    })
+  }
+  if (assertionless.length) {
+    warnings.push({
+      code: 'assertionless-test',
+      file: r,
+      targets: assertionless,
+      msg: `检测到无断言用例：${r}（${assertionless.join('、')}）`,
+      fix: '补充真实行为断言（参考 eslint-plugin-jest/expect-expect 与 PyNose Empty Test）。',
+    })
+  }
+  if (tautologies.length) {
+    warnings.push({
+      code: 'tautological-assertion',
+      file: r,
+      targets: tautologies,
+      msg: `检测到恒真/自比较断言：${r}（${tautologies.join('、')}）`,
+      fix: '用真实的预期输出断言替代 assert.ok(true) / expect(x).toBe(x) 等无效断言（参考 PyNose Redundant Assertion）。',
+    })
+  }
+  if (readsSourceFile && hasTextAssertion) {
+    warnings.push({
+      code: 'source-text-coupling',
+      file: r,
+      targets: [readsSourceFile],
+      msg: `测试疑与源码文本耦合：${r} 读取了 ${readsSourceFile} 并做正则/子串匹配`,
+      fix: '优先断言公开行为与输出契约，而非匹配源码文本细节（参考 Google Testing Blog: Test Behavior, Not Implementation）。',
+    })
+  }
+  return warnings
+}
+
+function checkPyTestSmells(r, content) {
+  if (!content || content.length > MAX_FILE_BYTES) return []
+  const rawLines = String(content).split(/\r?\n/)
+  const stripped = stripPyCommentsAndStrings(content)
+  const warnings = []
+
+  // Collect test function blocks by indentation (zero-spawn scan)
+  const assertionless = []
+  let prevNonEmpty = []
+  for (let i = 0; i < rawLines.length; i++) {
+    const line = rawLines[i]
+    const trimmed = line.trim()
+    if (!trimmed || trimmed.startsWith('#')) continue
+    const m = line.match(/^([ \t]*)(?:async\s+)?def\s+(test_\w+)\s*\(/)
+    if (m) {
+      const skipped = prevNonEmpty.some(p => /^@(?:pytest\.mark\.(?:skip|xfail)|unittest\.skip)/.test(p))
+      const indent = m[1].length
+      const name = m[2]
+      const bodyLines = []
+      for (let j = i + 1; j < rawLines.length; j++) {
+        const bl = rawLines[j]
+        const bt = bl.trim()
+        if (!bt || bt.startsWith('#')) continue
+        const bi = (bl.match(/^[ \t]*/) || [''])[0].length
+        if (bi <= indent) break
+        bodyLines.push(bl)
+      }
+      if (!skipped) {
+        const bodyClean = stripPyCommentsAndStrings(bodyLines.join('\n'))
+        const hasAssert = /\bassert\s|\bself\.assert|\bpytest\.(?:raises|warns|fail)\b|\bself\.fail\b|\braise\s|\b\w*(?:assert|expect|verify|check)\w*\s*\(/i.test(bodyClean)
+        if (!hasAssert && assertionless.length < 3) assertionless.push(name)
+      }
+      prevNonEmpty = []
+      continue
+    }
+    if (trimmed.startsWith('@')) {
+      prevNonEmpty.push(trimmed)
+      if (prevNonEmpty.length > 6) prevNonEmpty.shift()
+    } else {
+      prevNonEmpty = []
+    }
+  }
+  if (assertionless.length) {
+    warnings.push({
+      code: 'assertionless-test',
+      file: r,
+      targets: assertionless,
+      msg: `检测到无断言用例：${r}（${assertionless.join('、')}）`,
+      fix: '补充真实行为断言（参考 PyNose Empty Test）。',
+    })
+  }
+
+  // Tautological assertions (ignore comments/docstrings lightly by scanning line-by-line)
+  const rawNoComments = rawLines.filter(l => !/^\s*#/.test(l)).join('\n')
+  if (/^\s*assert\s+(?:True\b|1\s*==\s*1|(['"])([^'"]*)\1\s*==\s*\1\2\1)/m.test(rawNoComments) ||
+      /\bself\.assertTrue\(\s*True\s*\)/.test(rawNoComments)) {
+    warnings.push({
+      code: 'tautological-assertion',
+      file: r,
+      msg: `检测到恒真断言：${r}（assert True / 字面量自相等）`,
+      fix: '用真实的预期输出断言替代恒真断言（参考 PyNose Redundant Assertion / Ruff B011）。',
+    })
+  }
+
+  // Source-text coupling: reading business source code + regex/substring assertion
+  const srcMatch = [...rawNoComments.matchAll(/(?:\bopen\s*\(|(?:\.read_text\s*\())[^\n)]*['"]([^'"]+\.(?:py|[cm]?[jt]sx?))['"]/g)]
+    .map(m => m[1])
+    .find(isBusinessSourcePath)
+  if (srcMatch && (/\bre\.(?:search|match)\b/.test(stripped) || /\bassert\b[^\n]*\bin\b/.test(stripped))) {
+    warnings.push({
+      code: 'source-text-coupling',
+      file: r,
+      targets: [srcMatch.replace(/\\/g, '/')],
+      msg: `测试疑与源码文本耦合：${r} 读取了 ${srcMatch.replace(/\\/g, '/')} 并做正则/子串匹配`,
+      fix: '优先断言公开行为与输出契约，而非匹配源码文本细节（参考 Google Testing Blog: Test Behavior, Not Implementation）。',
+    })
+  }
+  return warnings
+}
+
+export function checkTestSmells(projectRoot, relPath, content) {
+  if (hygieneDisabled()) return []
+  const r = normRel(relPath)
+  if (!isHygieneTestFile(r, content)) return []
+  const text = typeof content === 'string' ? content : ''
+  if (!text || text.length > MAX_FILE_BYTES) return []
+  if (PY_EXT_RE.test(r)) return checkPyTestSmells(r, text)
+  if (JS_EXT_RE.test(r)) return checkJsTestSmells(r, text)
+  return []
 }
 
 function readSmallFile(projectRoot, relPath) {
@@ -436,6 +771,10 @@ export function inspectTestHygiene(projectRoot, relPath, content, opts = {}) {
   if (!isHygieneTestFile(r, content)) return []
   const profile = extractTestProfile(projectRoot, r, content)
   const warnings = checkTestCoupling(projectRoot, r, content, profile)
+  for (const s of checkTestSmells(projectRoot, r, content)) {
+    if (warnings.length >= MAX_WARNINGS) break
+    warnings.push(s)
+  }
   if (opts.checkRedundancy !== false && warnings.length < MAX_WARNINGS) {
     const existing = Array.isArray(opts.allTestFiles) && opts.allTestFiles.length
       ? opts.allTestFiles

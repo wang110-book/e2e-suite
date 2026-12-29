@@ -3,6 +3,22 @@
 按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 格式，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 记录本插件**对外行为**的变化；内部重构与测试补充不单列。
 
+## 1.5.0 — 2026-12-29
+
+### 架构收敛与只读边界
+- **三模式统一收敛与常开收工把关**：合并原 L0–L5、`profile`、`deliveryMode`、`testScope` 等多轴配置为单一 `gateMode`（智能模式 `smart` / 标准模式 `standard` / 严格模式 `strict`，默认智能模式）；移除关闭自动检查入口（保留 `TEST_GATE_SKIP=1` 单次环境变量逃生阀）。核心设置收敛为 4 项（`gateMode`、`foregroundBudgetMs` 默认 20 分钟四档、`autoBaseline`、`namespaceWarnings`），仅保留 `global` / `project` 两层作用域（移除 `session` / `once`），旧配置只读兼容迁移。
+- **100% 项目仓库只读边界**：移除插件向用户仓库写代码或写测试的 L3/L4/L5 写路径（移除 `task_backfill`、`task_correct_test`、`task_characterize`、`task_probe`、`task_repair`、`l5_assets` 及「功能模块」「目标守卫」重复模块）；保留只读任务验收（`task_start`/`task_verify`/`task_get`/`task_assets`）与「覆盖盲区提示」。
+
+### 智能里程碑与安全加固
+- **智能里程碑 6 条硬红线安全闭环**：`smart` 模式交付/提交时校验保护基线、安全子集入口、`file-cache` 与配置/入口未变、无高危/公开导出移除/未追踪非代码资产/受保护测试修改、无依赖图外新增代码、爆炸半径 `< 70%`；全部满足执行 100% 受影响闭环（无变更时复用并清理 `obligationPath`），任一命中安全升档全量。
+- **严格模式公开导出移除拦截**：基于内置 AST 检测（支持多行导出、多声明变量、TS 类型导出及 monorepo 子目录 `./` 路径解析），在 `strict` 模式下对未重新导出的公开 API 移除直接拦截（`public-api-removed`），在 `smart` 里程碑下作为升档全量红线。
+- **本机 HTTP 服务防护**：`http-server.mjs` 增加 `Host` 头回环校验，拦截非回环 `Host` 的 DNS 重绑定请求（返回 `403`）。
+
+### 分析模型、面板与测试卫生
+- **分析模型默认与脱敏过滤**：默认关闭、默认不限次调用（`maxCallsPerDay: 0`）、单次超时 15 分钟（`900000ms`），自动触发随 `gateMode` 联动；强制脱敏并支持 `excludePaths`（含 trailing-slash 目录、单/双通配符及 `prepare` 提交 diff 过滤）；移除 `dataScope` / `allowReview*` / `autoTriggers` 等冗余开关。
+- **控制面板修复与脚本同步**：修复分析模型「不限次」默认继承态假脏与输入被吞、移除重复 `unlimitedCallsChk` ID、修复全局分析模型表单 `renderSeq` 守卫死锁；全局设置保存返回后自动刷新项目页 `revision` 与模式条，无变更保存改为本地提示，历史自定义 `foregroundBudgetMs` 动态保留兜底选项；修复 `protectionFor()` Windows TOCTOU 竞态与 `pending-notices.json` 原子写入；同步更新 `tools/verify-panel.mjs` 与 `README.md`。
+- **测试卫生提示**：补齐 `PreInvocation` 测试卫生提示钩子与 `AGENTS.md` 单测解耦规范（仅提示不篡改门禁判定）。
+
 ## 1.4.9 — 2026-12-25
 
 ### 安全与权限收敛

@@ -43,7 +43,7 @@ function enableAdaptive(root) {
     scope: 'project',
     revision: settingsFor(root, SESSION).revision,
     operationId: 'op-adaptive-' + Date.now() + '-' + Math.random(),
-    patch: { deliveryMode: 'adaptive' },
+    patch: { gateMode: 'smart' },
   })
 }
 
@@ -135,6 +135,12 @@ test('assertion-review (unevaluated, full, passed) persists and reuses verifiedK
   commitFixture(root)
 
   assert.equal(runGate(root, { prepare: true, session: SESSION }).decision, 'pass')
+  changeSettings(root, SESSION, {
+    scope: 'project',
+    revision: settingsFor(root, SESSION).revision,
+    operationId: 'op-std-ar',
+    patch: { gateMode: 'standard' },
+  })
 
   // Weaken assertion so gate produces unevaluated / assertion-review / full / passed
   fs.writeFileSync(
@@ -249,11 +255,17 @@ test('duplicate test-timeout marks duplicate/skippedRepeat/not-run and QA review
   commitFixture(root)
   fs.writeFileSync(path.join(root, 'slow.test.mjs'), "import test from 'node:test'; test('slow', async () => { await new Promise(r => setTimeout(r, 1500)) }) // dirty\n")
 
-  const first = runGate(root, { session: SESSION, once: { foregroundBudgetMs: 120 } })
+  changeSettings(root, SESSION, {
+    scope: 'project',
+    revision: settingsFor(root, SESSION).revision,
+    operationId: 'op-timeout-120',
+    patch: { foregroundBudgetMs: 120 },
+  })
+  const first = runGate(root, { session: SESSION })
   assert.equal(first.reason, 'test-timeout')
   assert.equal(first.scope, 'full')
 
-  const second = runGate(root, { session: SESSION, once: { foregroundBudgetMs: 120 } })
+  const second = runGate(root, { session: SESSION })
   assert.equal(second.reason, 'test-timeout')
   assert.equal(second.scope, 'none')
   assert.equal(second.duplicate, true)

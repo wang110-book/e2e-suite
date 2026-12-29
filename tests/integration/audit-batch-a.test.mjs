@@ -16,7 +16,7 @@ function setup(t) {
     'price.test.mjs':"import test from 'node:test';import assert from 'node:assert/strict';import n from './price.mjs';test('A',()=>assert.equal(n,1));test('B',()=>{})"})
   t.after(()=>cleanup(root))
   commitFixture(root)
-  changeSettings(root,null,{revision:settingsFor(root,null).revision,operationId:'strict',patch:{profile:'strict',autoBaseline:false}})
+  changeSettings(root,null,{revision:settingsFor(root,null).revision,operationId:'strict',patch:{gateMode:'strict',autoBaseline:false}})
   assert.equal(runGate(root,{prepare:true}).reason,'green')
   fs.writeFileSync(path.join(root,'price.mjs'),'export default 2')
   markEdit(root,'price.mjs')

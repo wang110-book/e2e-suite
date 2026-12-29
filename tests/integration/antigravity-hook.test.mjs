@@ -80,7 +80,7 @@ test('反重力只处理挂载目录，跳过失败写入、取消、后台任�
   assert.equal(runs(a).length,0)
 })
 
-test('反重力命令行改动通过 Git 检出，关闭自动测试及主动跳过仍生效',t=>{
+test('反重力命令行改动通过 Git 检出，主动跳过仍生效且收工钩子常开',t=>{
   const root=fixture(t)
   commitFixture(root)
   fs.writeFileSync(path.join(root,'价格.mjs'),'export default 9 // changed')
@@ -92,9 +92,9 @@ test('反重力命令行改动通过 Git 检出，关闭自动测试及主动跳
   fs.mkdirSync(path.join(root,'.e2e-suite'))
   fs.writeFileSync(path.join(root,'.e2e-suite','config.json'),'{"schemaVersion":1,"autonomy":{"level":0}}')
   edit(root)
-  const off=stop(root,{}, {TEST_GATE_GIT_CHECK:'1'})
-  assert.equal(off.stderr,'')
-  assert.equal(runs(root).length,1)
+  const on=stop(root,{}, {TEST_GATE_GIT_CHECK:'1'})
+  assert.equal(on.response.decision,'stop')
+  assert.equal(runs(root).length,2)
 })
 
 test('反重力未验证时提示并放行，不伪报测试通过',t=>{

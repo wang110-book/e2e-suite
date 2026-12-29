@@ -126,29 +126,20 @@ async function check(ag) {
     },'*'),ag?'light':'dark')
     await loc(ag?'html[style*="light"]':'html[style*="dark"]').waitFor()
     // Regression: configuring Global Settings directly from the project chooser (before selecting any project)
-    // must work for model save, test connection, and pack toggles without "Cannot read properties of undefined (reading 'project')".
+    // must work for model save and policy save without "Cannot read properties of undefined (reading 'project')".
     await click('#openGlobalSettings')
     await loc('#globalSettings').waitFor({ state: 'visible' })
     const chooserGm = loc('#globalSettings [data-section="model"]')
-    await chooserGm.locator('label').filter({hasText:'自动复核'}).locator('input').check()
     await chooserGm.locator('input[placeholder="模型名"]').fill('chooser-global-model')
     await chooserGm.getByRole('button', { name: '保存到个人全局默认' }).click()
     await ui.getByText(/已保存「个人全局默认」分析模型配置/).waitFor()
-    // Global pack toggle from chooser global settings also must not touch undefined current
-    const chooserPacks = loc('#globalSettings [data-section="packs"]')
-    await chooserPacks.locator('input[data-pack="l5Assets"]').click()
-    await ui.getByText(/已关闭「回归资产」/).waitFor()
-    await chooserPacks.locator('input[data-pack="l5Assets"]').click()
-    await ui.getByText(/已开启「回归资产」/).waitFor()
-    // Check the inherited trigger on the first project, then restore the fixture defaults.
     const projLayersCleanup = path.join(tmp, 'data', 'global')
     await click('#closeGlobalSettings')
     await loc('#chooser').waitFor({ state: 'visible' })
 
     await click('.directory:first-of-type button')
     await loc('#overview').waitFor()
-    assert.equal(await page.frames()[1].evaluate(()=>current.gateModel.autoTriggers.autoReview),true)
-    assert.equal(await loc('#gateModelPanel label').filter({hasText:'自动复核'}).locator('input').isChecked(),true)
+    assert.equal(await page.frames()[1].evaluate(()=>current.gateModel.layers.global.model),'chooser-global-model')
     for (const f of ['gate-model.json', 'gate-model.secret.json']) fs.rmSync(path.join(projLayersCleanup, f), { force: true })
     assert.equal(await loc('#run').isDisabled(),true)
     await click('#lookInside')
@@ -170,24 +161,31 @@ async function check(ag) {
     await click('#explainModes')
     await loc('#modeHelp').waitFor()
     await click('#explainModes')
+    // Verify 3-mode instant switch bar (#modeBar) in overview and sync with #gateMode in settings
+    assert.equal(await loc('#modeBar button[data-mode]').count(), 3)
+    await loc('#modeBar button[data-mode="strict"]').click()
+    await loc('#modeBar button[data-mode="strict"][aria-pressed="true"]').waitFor()
+    await loc('#modeBar button[data-mode="smart"]').click()
+    await loc('#modeBar button[data-mode="smart"][aria-pressed="true"]').waitFor()
     await loc('#policySection').evaluate(el => { el.open = true })
     await click('#configure')
-    assert.equal(await loc('#profile').inputValue(),ag?'':'strict')
+    assert.equal(await loc('#gateMode').inputValue(),ag?'':'strict')
     // No-op save must not issue a redundant settings_update.
     await click('#save')
-    await loc('#message').getByText('当前检查策略没有变化').waitFor()
-    await loc('#profile').selectOption(ag?'strict':'balanced')
+    await loc('#message').getByText('当前门禁策略没有变化').waitFor()
+    await loc('#gateMode').selectOption(ag?'strict':'standard')
     await loc('#dirtyBadge').waitFor({state:'visible'})
     // Discard restores saved policy and clears dirty indicator.
     await click('#discardPolicy')
-    assert.equal(await loc('#profile').inputValue(),ag?'':'strict')
+    assert.equal(await loc('#gateMode').inputValue(),ag?'':'strict')
     assert.equal(await loc('#dirtyBadge').isVisible(),false)
-    await loc('#profile').selectOption(ag?'strict':'balanced')
+    await loc('#gateMode').selectOption(ag?'strict':'standard')
     await loc('#dirtyBadge').waitFor({state:'visible'})
-    // Gate model conditional authMode fields & hidden-field dirty reset
+    // Gate model default inherited state must not be dirty; conditional authMode fields & hidden-field dirty reset
     await loc('#gateModelBox').evaluate(el => { el.open = true })
-    const gmAuth = loc('#gateModelPanel label').filter({ hasText: '认证方式' }).locator('select')
     const gmDiscard = loc('#gateModelPanel').getByRole('button',{name:'放弃修改'})
+    assert.equal(await gmDiscard.isVisible(), false, '默认继承态不得误标为有未保存修改')
+    const gmAuth = loc('#gateModelPanel label').filter({ hasText: '认证方式' }).locator('select')
     await gmAuth.selectOption('env')
     const gmEnv = loc('#gateModelPanel input[placeholder*="OPENAI_API_KEY"]')
     await gmEnv.waitFor({state:'visible'})
@@ -204,9 +202,7 @@ async function check(ag) {
     await click('#refresh')
     await loc('#refresh:enabled').waitFor()
     assert.equal(await model.inputValue(),'panel-test')
-    // Unsaved draft with Base URL + model + API Key must enable "测试连接", test live against mock server without saving,
-    // switch scope to global without blocking, copy from project, and restore inherit cleanly.
-    const gmScopeSel = loc('#gateModelPanel select').nth(0)
+    // Unsaved draft with Base URL + model + API Key must enable "测试连接" and test live against mock server without saving
     const gmBaseUrl = loc('#gateModelPanel input[placeholder*="api.openai.com"]')
     const gmApiKey = loc('#gateModelPanel input[type="password"]')
     const gmTestBtn = loc('#gateModelPanel').getByRole('button',{name:'测试连接'})
@@ -215,45 +211,55 @@ async function check(ag) {
     assert.equal(await gmTestBtn.isDisabled(), false)
     await gmTestBtn.click()
     await loc('#modelTestResult').getByText(/模型连接成功/).waitFor()
-    // Unsaved project draft must survive opening and closing Global Settings
+    // Unsaved project draft must survive opening and closing Global Settings without edits
     await click('#openGlobalSettings')
     await loc('#globalSettings').waitFor({ state: 'visible' })
     await click('#closeGlobalSettings')
     await loc('#gateModelBox').evaluate(el => { el.open = true })
     assert.equal(await model.inputValue(), 'panel-test')
-    const saveModel = loc('#gateModelPanel').getByRole('button',{name:'保存到本机当前项目'})
+    const saveModel = loc('#gateModelPanel').getByRole('button',{name:'保存到当前项目'})
     if (ag) {
-      // Save project overrides including autoTriggers, copy into global, test global, then restore project inherit.
-      await loc('#gateModelPanel label').filter({hasText:'资产起草'}).locator('input[type="checkbox"]').click()
+      // Save project overrides, verify global settings model & policy save + auto-refresh on close (no revision conflict)
       await saveModel.click()
       await loc('#refresh:enabled').waitFor()
-      // Global model is edited from the standalone Global Settings page (not a scope dropdown inside project settings)
-      assert.equal(await gmScopeSel.isVisible(), false)
       await click('#openGlobalSettings')
       await loc('#globalSettings').waitFor({ state: 'visible' })
+      // No-op global policy save must not call backend or show error
+      await loc('#globalSettings').getByRole('button', { name: '保存全局检查策略' }).click()
+      await loc('#message').getByText('全局门禁策略没有变化').waitFor()
       const gmGlobal = loc('#globalSettings [data-section="model"]')
-      await gmGlobal.getByRole('button',{name:'从当前项目填入'}).click()
-      await gmGlobal.getByRole('button',{name:'保存到个人全局默认'}).click()
-      await loc('#message').getByText(/分析模型配置/).waitFor()
-      await loc('#refresh:enabled').waitFor()
-      await loc('#globalSettings [data-section="model"] summary').getByText(/分析模型/).waitFor()
-      // Test global model connection with reasoningEffort + maxInputChars fields visible in Global Settings
-      assert.equal(await gmGlobal.locator('#unlimitedCallsChk').isVisible(), true)
-      await gmGlobal.locator('#unlimitedCallsChk').click()
+      await gmGlobal.locator('input[placeholder="模型名"]').fill('global-panel-test')
+      await gmGlobal.locator('input[placeholder*="api.openai.com"]').fill(mockModelUrl)
+      await gmGlobal.locator('input[type="password"]').fill('sk-global-123456')
+      const gmGlobalAdv = gmGlobal.locator('details').first()
+      await gmGlobalAdv.evaluate(el => { el.open = true })
+      const unlimitedChk = gmGlobal.locator('input[data-role="unlimited-calls"]')
+      assert.equal(await unlimitedChk.isVisible(), true)
+      await unlimitedChk.click()
+      await gmGlobal.locator('input[type="number"]').first().fill('25')
+      assert.equal(await unlimitedChk.isChecked(), false, '填写具体次数时应自动取消「不限次」勾选')
       await gmGlobal.getByRole('button',{name:'保存到个人全局默认'}).click()
       await loc('#message').getByText(/分析模型配置/).waitFor()
       await gmGlobal.getByRole('button',{name:'测试连接'}).click()
       await gmGlobal.getByText(/模型连接成功/).waitFor()
+      // Save global policy and verify closing Global Settings refreshes project overview & revision cleanly
+      await loc('#g_foregroundBudgetMs').selectOption('600000')
+      await loc('#globalSettings').getByRole('button', { name: '保存全局检查策略' }).click()
+      await loc('#message').getByText('全局门禁策略已保存').waitFor()
       await click('#closeGlobalSettings')
-      assert.equal(await loc('#gateModelPanel').getByRole('button',{name:'重置为全局默认'}).count(), 1)
-      await loc('#gateModelPanel').getByRole('button',{name:'重置为全局默认'}).click()
+      await loc('#refresh:enabled').waitFor()
+      await page.waitForFunction(() => current?.layers?.global?.foregroundBudgetMs === 600000)
+      await loc('#gateModelBox').evaluate(el => { el.open = true })
+      assert.equal(await loc('#gateModelPanel').getByRole('button',{name:'恢复跟随全局'}).count(), 1)
+      await loc('#gateModelPanel').getByRole('button',{name:'恢复跟随全局'}).click()
       await saveModel.click()
       await loc('#refresh:enabled').waitFor()
-      assert.equal(await loc('#gateModelPanel').getByRole('button',{name:'重置为全局默认'}).count(), 0)
-      // Clean global gate-model files so ZCode check starts with default empty model.
+      assert.equal(await loc('#gateModelPanel').getByRole('button',{name:'恢复跟随全局'}).count(), 0)
+      // Clean global settings & gate-model files so ZCode check starts with default empty state.
       for (const f of ['gate-model.json', 'gate-model.secret.json']) {
         fs.rmSync(path.join(tmp, 'data', 'global', f), { force: true })
       }
+      fs.rmSync(path.join(tmp, 'data', 'global', 'settings'), { recursive: true, force: true })
       await click('#refresh')
       await loc('#refresh:enabled').waitFor()
     } else {
@@ -266,14 +272,13 @@ async function check(ag) {
       await loc('#refresh:enabled').waitFor()
       assert.equal(await model.inputValue(),'')
     }
-    // Verify project scope dropdown no longer mixes in global scope; project settings can jump to Global Settings with highlight
+    // Verify project settings can jump to Global Settings with highlight (no session/once scope dropdown)
     await click('#tab-settings')
-    assert.equal(await loc('#scope option[value="global"]').count(), 0)
+    assert.equal(await loc('#scope').count(), 0)
     await click('#jumpPolicyGlobal')
     await loc('#globalSettings').waitFor({ state: 'visible' })
     await loc('#globalSettings [data-section="policy"].guide-highlight').waitFor()
     await click('#closeGlobalSettings')
-    assert.equal(await loc('#scope').inputValue(), 'project')
     await loc('#gateModelBox').evaluate(el => { el.open = true })
     await screenshot(page,name+'-settings')
     await loc('#envStatusBox').evaluate(el => { el.open = true })
@@ -304,13 +309,14 @@ async function check(ag) {
     assert.equal(await page.frames()[1].evaluate(()=>current.project.binding),chosen)
     assert.equal(await loc('#run').isEnabled(),true)
     console.log(name+' inherited settings and delayed response OK')
-    assert.equal(await loc('#profile').inputValue(),'')
+    assert.equal(await loc('#gateMode').inputValue(),'')
     if (ag) {
       await click('#configure')
-      await loc('#scope').selectOption('once')
-      await loc('#foregroundBudgetMs').selectOption('900000')
-      assert.equal(await loc('#foregroundBudgetMs').inputValue(),'900000')
+      await loc('#foregroundBudgetMs').selectOption('600000')
+      assert.equal(await loc('#foregroundBudgetMs').inputValue(),'600000')
       await click('#save')
+      await loc('#refresh:enabled').waitFor()
+      await click('#run')
     } else await click('#run')
     await loc('#refresh:enabled').waitFor()
     await loc('#runProgress').waitFor({ state: 'hidden', timeout: 15000 })
@@ -387,38 +393,7 @@ async function check(ag) {
     }
     await loc('#skillsLibBox').evaluate(el => { el.open = false })
     assert.equal(await loc('#toggleReportDefect').count(), 0)
-    assert.equal(await loc('#l5PipelineBox').count(), 1)
-    if (ag) {
-      assert.equal(await loc('#l5PipelineBox').isVisible(), false, '空态下 L5 候选与统计应默认隐藏')
-    } else {
-      assert.equal(await loc('#l5PipelineBox').isVisible(), true, '存在待处理回归/缺陷时应展示')
-    }
-    // 通过 MCP 工具登记一条测试缺陷（替代已删除的手动表单），验证面板后续候选登记闭环
-    await page.frames()[1].evaluate(async () => {
-      await window.tool('l5_assets', { binding: current.project.binding, action: 'report_defect', summary: '折扣异常', behavior: '折扣后金额不能低于零', module: '.' })
-    })
-    await click('#refresh')
-    await loc('#refresh:enabled').waitFor()
-    await loc('#l5PipelineBox').evaluate(el => { el.open = true })
-    await loc('#defectsFold').evaluate(el => { el.open = true })
-    await loc('.defect-card').first().waitFor({ state: 'visible' })
     await screenshot(page, name + '-assets')
-    await loc('.defect-card').first().getByRole('button', { name: '登记候选' }).click()
-    await loc('#proposalKind').selectOption('selection-rule')
-    await loc('[name=targets]').fill('price.test.mjs')
-    await loc('[name=dirtyFiles]').fill('price.js')
-    await loc('[name=expectedTargets]').fill('price.test.mjs')
-    await click('#saveProposal')
-    await loc('#refresh:enabled').waitFor()
-    if (ag) {
-      await loc('.candidate-card').getByRole('button', { name: '重放验证' }).first().click()
-      await click('#confirmSubmit')
-    }
-    await loc('.candidate-card').getByText('已验证', { exact: true }).first().waitFor({ timeout: 60000 })
-    await loc('.candidate-card summary').first().click()
-    await loc('.candidate-card').getByText('price.test.mjs', { exact: false }).first().waitFor()
-    await loc('#refresh:enabled').waitFor()
-    await screenshot(page, name + '-candidate')
     // Check overview -> reset confirmation dialog (cancel then confirm)
     await click('#tab-overview')
     await loc('#baselineBox summary').click()
@@ -466,10 +441,9 @@ async function check(ag) {
     const original = fs.readFileSync(testFile)
     try {
       fs.writeFileSync(testFile, "import test from 'node:test';test('price',()=>{throw Error('discount')})")
-      await click('#configure')
-      await loc('#scope').selectOption('once')
-      await loc('#profile').selectOption('strict')
-      await click('#save')
+      await loc('#modeBar button[data-mode="strict"]').click()
+      await loc('#modeBar button[data-mode="strict"][aria-pressed="true"]').waitFor()
+      await click('#run')
       await loc('#reviewQueue').waitFor()
       await loc('#bulkReview').waitFor()
       assert.match(await loc('#bulkReview').textContent(), /1 条/)
@@ -500,56 +474,7 @@ async function check(ag) {
     await loc('#result').filter({ hasText: '测试通过' }).waitFor({ timeout: 15000 })
     await loc('#refresh:enabled').waitFor()
     assert.equal(await loc('#result').textContent(),'测试通过')
-    // Verify Phase 7: tool packs toggle & cross-panel sync, design goals, 3-tier skill list/preset, skill import invalidate/import/uninstall, and task asset search.
-    await click('#tab-settings')
-    await loc('#toolPacksBox').evaluate(el => { el.open = true })
-    const l4Pack = loc('#toolPacksPanel input[data-pack="taskRepairL4"]')
-    await l4Pack.click()
-    await ui.getByText(/已关闭「代码修复/).waitFor()
-    await l4Pack.click()
-    await ui.getByText(/已开启「代码修复/).waitFor()
-    if (ag) {
-      // Global tool packs are now configured from the dedicated Global Settings page
-      await click('#openGlobalSettings')
-      await loc('#globalSettings').waitFor({ state: 'visible' })
-      const gPacksContainer = loc('#globalSettings [data-section="packs"]')
-      await gPacksContainer.locator('input[data-pack="gateModel"]').click()
-      await loc('#message').getByText(/已关闭「分析模型」/).waitFor()
-      await gPacksContainer.locator('input[data-pack="gateModel"]').click()
-      await loc('#message').getByText(/已开启「分析模型」/).waitFor()
-      await click('#closeGlobalSettings')
-      // Toggle gateModel pack OFF -> banner inside #gateModelPanel -> 1-click re-enable
-      await loc('#gateModelBox').evaluate(el => { el.open = true })
-      await loc('#toolPacksPanel input[data-pack="gateModel"]').click()
-      await loc('#gateModelPanel .banner-warn').waitFor()
-      await loc('#gateModelPanel .banner-warn').getByRole('button',{name:'立即开启'}).click()
-      await loc('#gateModelPanel .banner-warn').waitFor({state:'hidden'})
-      await loc('#gateModelBox').evaluate(el => { el.open = true })
-      // Toggle l5Assets pack OFF -> banner inside #l5Assets -> 1-click re-enable
-      await loc('#toolPacksPanel input[data-pack="l5Assets"]').click()
-      await click('#tab-assetsTab')
-      await loc('#l5Assets .banner-warn').waitFor()
-      await loc('#l5Assets .banner-warn').getByRole('button',{name:'立即开启'}).click()
-      await loc('#l5Assets .banner-warn').waitFor({state:'hidden'})
-      // Design goals: add via Enter, check drift, remove
-      await click('#tab-settings')
-      await loc('#designGoalsBox summary').click()
-      const goalInput = loc('#designGoalsPanel input[placeholder*="设计目标"]')
-      await goalInput.fill('所有核心接口保持向后兼容')
-      await goalInput.press('Enter')
-      await loc('#designGoalsPanel').getByText('所有核心接口保持向后兼容', { exact: true }).waitFor()
-      await loc('#designGoalsPanel').getByRole('button',{name:'立即检查偏离'}).click()
-      await ui.getByText(/未检测到目标偏离|检测到目标偏离风险/).waitFor()
-      await loc('#designGoalsPanel').getByRole('button',{name:'移除'}).click()
-      await loc('#designGoalsPanel').getByText('所有核心接口保持向后兼容', { exact: true }).waitFor({state:'hidden'})
-      // Commercial-grade goal drift manager: lifecycle status, popup vs threshold switch, copy action
-      await loc('#designGoalsBox').evaluate(el => { el.open = true })
-      await loc('#designGoalsPanel #driftManager').waitFor({ state: 'attached' })
-      await loc('#designGoalsPanel input[type="checkbox"].switch').last().waitFor() // medium/low popup toggle
-      await loc('#designGoalsPanel').getByText('偏离提醒记录').waitFor()
-      await loc('#driftDialog').evaluate(el => { el.returnValue = 'dismissed-by-action'; el.close() })
-      await loc('#designGoalsBox summary').click()
-    }
+    // Verify 3-tier skill list/preset, skill import invalidate/import/uninstall, and task asset search.
     await click('#tab-assetsTab')
     await loc('#testCasesPanel .record').first().waitFor()
     await loc('#skillsLibBox').evaluate(el => { el.open = true })
@@ -628,7 +553,7 @@ async function check(ag) {
       assert.equal(await loc('.directory').count(),1)
     }
   if (!ag) {
-    // 末尾统一验证 L5 解锁与补齐按钮可用性（在当前转换器目录临时初始化 Git，不影响前序步骤）
+    // 末尾验证基线建立与详情弹窗可用性（在当前转换器目录临时初始化 Git，不影响前序步骤）
     const nestedPath = nested
     const gitInit = (...args) => execFileSync('git', args, { cwd: nestedPath, windowsHide: true, stdio: 'pipe' })
     gitInit('init', '-q')
@@ -647,26 +572,12 @@ async function check(ag) {
     await click('#tab-overview')
     await click('#refresh')
     await loc('#refresh:enabled').waitFor()
-    await loc('#levelUnlockBox').waitFor()
-    let ub = loc('#levelUnlockBox').getByRole('button', { name: /启用 L5/ })
-    assert.equal(await ub.isEnabled(), true, '启用 L5 按钮不得灰色禁用')
-    await ub.click()
-    await loc('#confirmDialog[open]').waitFor()
-    if (await loc('#confirmDialog').getByText('需要先建立保护基线', { exact: true }).count()) {
-      await click('#confirmSubmit')
-      const deadline = Date.now() + 90000
-      while (Date.now() < deadline) {
-        if (await page.frames()[1].evaluate(() => Boolean(current?.protection))) break
-        await page.waitForTimeout(800)
-      }
-      assert.equal(await page.frames()[1].evaluate(() => Boolean(current?.protection)), true, 'fromHead 保护基线应建立成功')
-      await loc('#refresh:enabled').waitFor()
-      ub = loc('#levelUnlockBox').getByRole('button', { name: /启用 L5/ })
-      await ub.click()
-      await loc('#confirmDialog[open]').waitFor()
+    const deadline = Date.now() + 90000
+    while (Date.now() < deadline) {
+      if (await page.frames()[1].evaluate(() => Boolean(current?.protection))) break
+      await page.waitForTimeout(800)
     }
-    await click('#confirmSubmit')
-    await loc('#levelUnlockBox').getByText('L4 / L5 前置条件已全部满足').waitFor({ timeout: 30000 })
+    assert.equal(await page.frames()[1].evaluate(() => Boolean(current?.protection)), true, 'autoBaseline 保护基线应建立成功')
     // 验证基线详情弹窗可打开
     await loc('#baselineBox').evaluate(el => { el.open = true })
     await click('#openBaselineDetail')

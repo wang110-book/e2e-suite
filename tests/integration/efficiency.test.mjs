@@ -43,8 +43,8 @@ test('建任务自带相关资产，条件读取感知同路径再次变化、�
   write(impl+'// second')
   assert.notEqual(get(changed.etag).etag,changed.etag)
   const old=get().etag
-  changeSettings(root,'owner',{revision:settingsFor(root,'owner').revision,operationId:'test',patch:{level:2}})
-  assert.equal(get(old).guidance.reason,'level-required')
+  changeSettings(root,'owner',{revision:settingsFor(root,'owner').revision,operationId:'test',patch:{gateMode:'strict'}})
+  assert.notEqual(get(old).etag,old)
   const other=createProjectService('other',{defaultView:'compact'})
   other.bind([root])
   const {binding}=other.call('project_overview').project

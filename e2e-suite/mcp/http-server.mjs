@@ -32,6 +32,18 @@ function isLoopbackHost(host) {
   return normalized === '127.0.0.1' || normalized === 'localhost' || normalized === '::1'
 }
 
+function isLoopbackHostHeader(hostHeader) {
+  const raw = String(hostHeader || '').trim()
+  if (!raw) return false
+  if (raw.startsWith('[')) {
+    const end = raw.indexOf(']')
+    if (end < 0) return false
+    return isLoopbackHost(raw.slice(1, end))
+  }
+  const hostname = raw.replace(/:\d+$/, '')
+  return isLoopbackHost(hostname)
+}
+
 function matchOriginPattern(origin, pattern) {
   if (pattern === origin) return true
   if (!pattern.includes('*')) return false
@@ -251,6 +263,10 @@ export function startHttpServer(options = {}) {
 
       if (pathname !== '/mcp') {
         return sendJson(res, 404, { error: 'Not found' })
+      }
+
+      if (isLoopbackHost(host) && !expectedDigest && req.headers.host && !isLoopbackHostHeader(req.headers.host)) {
+        return sendJson(res, 403, { error: 'Host not allowed' })
       }
 
       const origin = req.headers.origin

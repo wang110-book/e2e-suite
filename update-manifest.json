@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
   "root": "e2e-suite",
-  "version": "1.4.9",
-  "tag": "v1.4.9",
-  "generatedAt": "2026-12-28T13:23:52.673Z",
-  "notes": "### 安全与权限收敛\n- **封堵 `gate_model` 三条凭据/环境变量外泄链**：`env` 仅允许安全白名单环境变量；修改 `baseUrl` 且未传新 `apiKey` 时清除旧密钥；禁止跨 `baseUrl` 的 `copySecretFrom`；HTTP 通道拒绝草稿级 `env`/`copySecretFrom` 探测。\n- **强化本地 HTTP 服务（`mcp-http`）与文件读取边界**：`safeProjectRel` 校验真实路径（`realpathSync.native`），`testCaseDetail` 仅允许读取测试文件并对输出脱敏；HTTP 模式拦截插件更新（`check_update`/`apply_update`/`channel_info`）及全局配置/技能写入。\n- **强化 L5 候选与重放安全边界**：收紧危险代码静态拦截规则；`level < 2` 或 `assisted` 模式下拦截 `verify`/`propose_and_verify`；隔离门禁支持子目录工作区自动定位仓库根与 `node_modules` 链接；新生成测试文件采用 `0o644` 权限；缺陷计数排除已忽略项；扩展 `git-write-guard.cjs` 覆盖 `--git-dir`、`GIT_DIR` 与 `cp.exec`，补强日志与诊断脱敏。\n\n### 双通道升级与工具链修复\n- **修复 `applyChannelUpdate('dev')` 误删与并发竞态**：新增 `source`/`unknown` 布局守卫与并发互斥锁；`planDevUpdate` 校验 `layout` 一致性与旧文件 `sha256`（本地已修改文件保留至 `keptLocal`）；正式版与开发版更新均强制轨道亲和并保留本地 `plugin.json` 的 `name`；修复大小写重命名顺序与 Codex 布局过滤；增加 `buildHash` 校验、二进制文件检测、20 秒下载超时与 tag 分页。\n- **修复工具链脚本**：`install-dev.mjs --antigravity-only` 正确写入 `source-repo.json` 与初始安装清单并移除硬编码路径；`update-manifest.mjs` 改用 `git ls-files` 并校验 `notes`/`root`/`tag`；`bump.mjs` 增加写回校验；`sync.mjs` 改用 semver 排序且非写入模式不建目录；`install.mjs` 清理残留 `hooks`/`catalog`。\n\n### 门禁引擎、证据采集与面板修复\n- **修复门禁引擎与证据采集**：修复 `e2eSuite.runner: \"pytest\"` 解析崩溃与 `observedFailureNames` 兜底返回结构错误；修复 `node-evidence.cjs` 在 `execFile(..., opts, cb)` / `exec(cmd, cb)` 重载下漏剥 `NODE_TEST_CONTEXT`；补齐 `auto-baseline.mjs` 1 小时预算上限、Stop Hook 超时（1320s）与失败工具调用过滤。\n- **修复控制面板与 MCP Schema 缺口**：`modules_manage` 补齐 `id` 参数、`gate_model` 补齐 `maxInputChars` 参数（同时保持 `projectTools` 字节预算 `< 13,500 B`）、HTTP/wire Schema 支持不限时预算值；修复 Antigravity 无 `roots` 模式下 `project_pick_folder` / `project_recent` 被 `isToolVisibleInCatalog` 误拦的问题（`tools/list` 与 `callTool` 共享 `hostExtraTools()` 单一清单）；修复面板历史基线点击报错处理、`[object HTMLSpanElement]` 渲染、多处 `el()` 传参错误、`preview.ontoggle` 忙碌态等待与升级完成刷新提示；修复项目级 `enabledSkills` 启用状态覆盖全局禁用且不污染全局配置。",
+  "version": "1.5.0",
+  "tag": "v1.5.0",
+  "generatedAt": "2026-12-29T01:47:11.794Z",
+  "notes": "### 架构收敛与只读边界\n- **三模式统一收敛与常开收工把关**：合并原 L0–L5、`profile`、`deliveryMode`、`testScope` 等多轴配置为单一 `gateMode`（智能模式 `smart` / 标准模式 `standard` / 严格模式 `strict`，默认智能模式）；移除关闭自动检查入口（保留 `TEST_GATE_SKIP=1` 单次环境变量逃生阀）。核心设置收敛为 4 项（`gateMode`、`foregroundBudgetMs` 默认 20 分钟四档、`autoBaseline`、`namespaceWarnings`），仅保留 `global` / `project` 两层作用域（移除 `session` / `once`），旧配置只读兼容迁移。\n- **100% 项目仓库只读边界**：移除插件向用户仓库写代码或写测试的 L3/L4/L5 写路径（移除 `task_backfill`、`task_correct_test`、`task_characterize`、`task_probe`、`task_repair`、`l5_assets` 及「功能模块」「目标守卫」重复模块）；保留只读任务验收（`task_start`/`task_verify`/`task_get`/`task_assets`）与「覆盖盲区提示」。\n\n### 智能里程碑与安全加固\n- **智能里程碑 6 条硬红线安全闭环**：`smart` 模式交付/提交时校验保护基线、安全子集入口、`file-cache` 与配置/入口未变、无高危/公开导出移除/未追踪非代码资产/受保护测试修改、无依赖图外新增代码、爆炸半径 `< 70%`；全部满足执行 100% 受影响闭环（无变更时复用并清理 `obligationPath`），任一命中安全升档全量。\n- **严格模式公开导出移除拦截**：基于内置 AST 检测（支持多行导出、多声明变量、TS 类型导出及 monorepo 子目录 `./` 路径解析），在 `strict` 模式下对未重新导出的公开 API 移除直接拦截（`public-api-removed`），在 `smart` 里程碑下作为升档全量红线。\n- **本机 HTTP 服务防护**：`http-server.mjs` 增加 `Host` 头回环校验，拦截非回环 `Host` 的 DNS 重绑定请求（返回 `403`）。\n\n### 分析模型、面板与测试卫生\n- **分析模型默认与脱敏过滤**：默认关闭、默认不限次调用（`maxCallsPerDay: 0`）、单次超时 15 分钟（`900000ms`），自动触发随 `gateMode` 联动；强制脱敏并支持 `excludePaths`（含 trailing-slash 目录、单/双通配符及 `prepare` 提交 diff 过滤）；移除 `dataScope` / `allowReview*` / `autoTriggers` 等冗余开关。\n- **控制面板修复与脚本同步**：修复分析模型「不限次」默认继承态假脏与输入被吞、移除重复 `unlimitedCallsChk` ID、修复全局分析模型表单 `renderSeq` 守卫死锁；全局设置保存返回后自动刷新项目页 `revision` 与模式条，无变更保存改为本地提示，历史自定义 `foregroundBudgetMs` 动态保留兜底选项；修复 `protectionFor()` Windows TOCTOU 竞态与 `pending-notices.json` 原子写入；同步更新 `tools/verify-panel.mjs` 与 `README.md`。\n- **测试卫生提示**：补齐 `PreInvocation` 测试卫生提示钩子与 `AGENTS.md` 单测解耦规范（仅提示不篡改门禁判定）。",
   "files": {
     ".antigravity-plugin/plugin.json": {
-      "sha256": "a47e9de27cb08df15d391a3bfb8a26c2c4fd1f111cc897cad34d5441e7e3aa57",
+      "sha256": "3d7758d140c8b5da202cbe5f7468d1f65e77e879f219b2cabbb9348a13dd5a94",
       "size": 701
     },
     ".codex-plugin/mcp.json": {
@@ -15,15 +15,15 @@
       "size": 187
     },
     ".codex-plugin/plugin.json": {
-      "sha256": "7a91897571f08aedc15c997497b1e5734f86a85aede464fecf1ed15fe55f165a",
-      "size": 1346
+      "sha256": "211f36a1fc696a5c5f6bf40e16ebb9f2d3118b9c1866b082c9737dbd138cc680",
+      "size": 1364
     },
     ".mcp.json": {
       "sha256": "1a3a6fa3db6873de32bb14ed2c3d2b28b655105704d681bdd3383c9519ec5dc6",
       "size": 324
     },
     ".zcode-plugin/plugin.json": {
-      "sha256": "5fe246fa74fe8dbcc107a07253c8d80a87683d3324b00731780ec353debc3ae0",
+      "sha256": "b3bfc546405e391676e029be701ee16750fd92f40d367b308ef26575b850512a",
       "size": 2366
     },
     "assets/project-tests.svg": {
@@ -151,16 +151,16 @@
       "size": 3545
     },
     "hooks.json": {
-      "sha256": "3a65e9d823b28dbaf704aef41bab3a2b320c71a819f31bb229d252c5400c4418",
-      "size": 405
+      "sha256": "0f3e0d845d45f907bed0d0434677dd35457f0e52e47448a975bacbb06590723b",
+      "size": 520
     },
     "hooks/antigravity.mjs": {
-      "sha256": "5c57e5cdabe65427dbef6940ca1784d8321942d7c164be9ab3508f4b5c41db39",
-      "size": 9563
+      "sha256": "26c3cfb694ee91be8c8934856fb02bb924406a38e8e068251574803a662ba76a",
+      "size": 14281
     },
     "hooks/gate-hook.mjs": {
-      "sha256": "d849a6a44255a9267ba83831bdac8e56d71820e3cf33a75199cbe994df691ba6",
-      "size": 9246
+      "sha256": "9c181be5f59175f14d2e0246ffa9a7e6695fe2c6835e31a68998acd936fa2bc3",
+      "size": 9569
     },
     "hooks/hooks.json": {
       "sha256": "46c2db198438f963a855477aeddfc0c1cc227b4ac52e441e921aa909235d2fa3",
@@ -171,20 +171,20 @@
       "size": 10924
     },
     "lib/auto-baseline-runner.mjs": {
-      "sha256": "d9a55919792eec21598bb398ec1422a6b7dbe2b0fed0a3e04fb47310242850f4",
-      "size": 3929
+      "sha256": "a78b51b4fff4a3d9842ffb2ce75d0a56484155d9a1c686edc7204760fb925b13",
+      "size": 3818
     },
     "lib/auto-baseline.mjs": {
-      "sha256": "e751fbd3900a5c15b4dc920faaacac559ef4aa2266a132fc6f2313b21309cdc2",
-      "size": 16081
+      "sha256": "3dc5cf23388c9f29d5a9f90dec1eebd2dd832a891b4a41998a404e6dcaa41c89",
+      "size": 16055
     },
     "lib/background.mjs": {
       "sha256": "eec157d52c9a7e22552e31b0649fef8c487c300f3ece1e827db316a0eaf9f26c",
       "size": 434
     },
     "lib/baseline-advance.mjs": {
-      "sha256": "b72cfa759e66508082d9bb5d2c8d7538e9832c1aac2a4e7791b05f6b2f6af22b",
-      "size": 27402
+      "sha256": "138937fb2490fd39cfa430ca18a9cd5cfed41fceaf11f813813949841f294be1",
+      "size": 26668
     },
     "lib/behavior-plan.mjs": {
       "sha256": "06151eddb6c617b5513f6b2ea73c49ed91bb7e701ae67dfc81fd0d7dd2a13eff",
@@ -195,16 +195,12 @@
       "size": 9691
     },
     "lib/behavior.mjs": {
-      "sha256": "b62a8e80ebbff3ff504c1eef3dd2ea7c57f8f572734879397cd9bbcb66a172d9",
-      "size": 11935
+      "sha256": "33396143d11b104ca901bb0e20d967d6054b35258970ba3464a8ca5b2d44f07a",
+      "size": 11933
     },
     "lib/boundary-gaps.mjs": {
       "sha256": "5a9545b38e258c5023e2340e9d970dcfbae470023e8ef0fb5b87811456d7a8e8",
       "size": 41573
-    },
-    "lib/candidate.mjs": {
-      "sha256": "28c2a782c3c85f0c9b197b3a1d5209300061c723fb4a48aac35cf21ca9e0f040",
-      "size": 4388
     },
     "lib/case-reporter.mjs": {
       "sha256": "0611a633f9f330b640fb1349847d18cb9b75def7c3128ec5a1e13852d730ded2",
@@ -215,8 +211,8 @@
       "size": 20414
     },
     "lib/compact.mjs": {
-      "sha256": "224bf790090b6457baeef24bb56ad9a412f79f2702f8c17ed29770f707fa604f",
-      "size": 8967
+      "sha256": "3b44587a87ab0c339f6495ae249ea1a9644e6a1406b92fcb7af0c03aac0a5bac",
+      "size": 8281
     },
     "lib/continuity.mjs": {
       "sha256": "3e66557cdcbcabe4fca7f4c545da7a20f96b9647fb27a28182b6d82b19fb3e3c",
@@ -259,16 +255,16 @@
       "size": 19379
     },
     "lib/evidence.mjs": {
-      "sha256": "61ac5b24253594f16ad0c2e673bdfca34c75c4eb6a70de47a2546a4552318f4a",
-      "size": 31151
+      "sha256": "22bfbef0f0288ead522a01e8158f6465cc0c169be4b34c7e374c8a2c8aed0a74",
+      "size": 31168
     },
     "lib/example-input.mjs": {
       "sha256": "21736dde29ca619daed0fa6ba3f84f892f0bcaadcace6d7fe13524c329e3065c",
       "size": 4378
     },
     "lib/expectations.mjs": {
-      "sha256": "5ec8267e75f49c46cc028a5c05ed1600ddb44889b19b49cdb7834628763bbc5f",
-      "size": 10462
+      "sha256": "00e326149efcf7185ac8e30a693441242030f3ef302e80e293af616572a1f6a1",
+      "size": 10440
     },
     "lib/family.mjs": {
       "sha256": "19c719ec4ce937de36bffc85868e09434464683299d5522570cefd67f78995ad",
@@ -287,16 +283,16 @@
       "size": 1649
     },
     "lib/gate-cli.mjs": {
-      "sha256": "3381a37942f59e0361e9f958dd9db734c7ee104e82f3d1dfab4577af0e351cce",
-      "size": 11914
+      "sha256": "b1e0ef6be68a3f9a19f7019c053554bc88f933d9c1caec6a33fa7e0e3580014c",
+      "size": 11591
     },
     "lib/gate-core.mjs": {
-      "sha256": "13c08da094b27ea12ad269eed75098f91ec1f53ebb5caacd9ccbd6232657ff2a",
-      "size": 152385
+      "sha256": "055e6a8d3581a5b2e0257fc92bd8af75015f09e192dd87f1ab7df6e6fa1c813c",
+      "size": 161926
     },
     "lib/gate-model.mjs": {
-      "sha256": "1ea2ce078f3bdc1fb0f70871d7cf4888a4b3d10b4a62f86180f7dfd694857841",
-      "size": 44244
+      "sha256": "673adb34d3cc15a5c1c882b6b49e6c6cb49a4edfcf69f48a44f4dec581d28d4f",
+      "size": 42372
     },
     "lib/git_guard/sitecustomize.py": {
       "sha256": "7024dca542109f9f2f7cc9b99a97cbcd4e0b559e6e96fb0efcd58d6617b17e5d",
@@ -318,21 +314,17 @@
       "sha256": "ab6af23ca4791146d5eaec600e7409ba617f8edf6f55d7c0a25e426438ad269f",
       "size": 7364
     },
-    "lib/l5-assets.mjs": {
-      "sha256": "0ca34f42a8217086bd9da3d5231870700043b101a9caf60e61300108ff9ae974",
-      "size": 34138
-    },
     "lib/managed.mjs": {
-      "sha256": "0623aae9bed8b2e01beac0662f1ac31db923b033e8fed61bf7cd49154e5327a8",
-      "size": 4649
+      "sha256": "02cbd05effb4af4a68f7f3796bd049a05e9126bf1410f9286f89a85114f4c7de",
+      "size": 4674
     },
     "lib/method-evidence.mjs": {
       "sha256": "9fd7c64319895ff9f86c9b6f8db9ee2c3468585cd39e42cf50d04d2bd368560e",
       "size": 6259
     },
     "lib/modules-store.mjs": {
-      "sha256": "1bdd5935855925f7ce17cb5641a3aac9809b32ab4b0fae5560b58395a86dce2a",
-      "size": 7934
+      "sha256": "4e9542a6d28409d58420c59f60cd8962a1d18c12800213b331e5fbefd7efb1d3",
+      "size": 3140
     },
     "lib/node-evidence.cjs": {
       "sha256": "9b52419828804956d3e83ab15e7c08e72604eb9a8b8c1df4a2280dbc74c4b790",
@@ -355,12 +347,12 @@
       "size": 37225
     },
     "lib/project-store.mjs": {
-      "sha256": "55ed51e5280b369e7dbdfbe8d6c3ab1625e8018e833ea8407de7b7e7c1d89b00",
-      "size": 31088
+      "sha256": "f942a6af29f51f8ccb5fcbe634f0cd5bd3b14a1c208493ce82894119732f7a9d",
+      "size": 30213
     },
     "lib/qa-assistant.mjs": {
-      "sha256": "ff13ad6e49b547fb8fabe637d02b202332e4eff10c81285275895ab1dcbb76b3",
-      "size": 81443
+      "sha256": "2eaeeb6c16810c8268d0872e51b5f5a7a2e3df66eb9298973beff5548763dbe7",
+      "size": 63484
     },
     "lib/qa-event.mjs": {
       "sha256": "d99c48f0a65876189fc4af0e1850e7cf38d28eae577fa7b973c851c85def6888",
@@ -371,48 +363,44 @@
       "size": 6008
     },
     "lib/repair.mjs": {
-      "sha256": "5c92a0f7c0df80016369c0555a9eb403fb58085a54bb62f7f8edbaff7aa2558b",
-      "size": 12896
+      "sha256": "4976f5e0b49129b186613b2fc1d8229fd341efa085f62399b9adfb49cb8a955e",
+      "size": 9886
     },
     "lib/secret-store.mjs": {
       "sha256": "6c980dad4e840649571a08682a187700f769f3d1a4adc7b2cc1476b7d6e27cee",
       "size": 10761
     },
     "lib/smart-schedule.mjs": {
-      "sha256": "2309cd866553970acbebbf280dbbe7c99a2650a65b11664eabb760571d5b671f",
-      "size": 23624
+      "sha256": "df799e072ce2bf590acc56b981fad6cfc77cf5ebe4e5f4729ea685ce329ee4a2",
+      "size": 23549
     },
     "lib/task-assets.mjs": {
-      "sha256": "4ddd16aaed989aab94666aa4870456150d74cd9883e96c8865a37f53bd076acb",
-      "size": 19284
-    },
-    "lib/task-backfill.mjs": {
-      "sha256": "73718f08b4c33767da6814ac03eeaeef3f54b2c48e05d3887887e7f8781176b0",
-      "size": 24049
+      "sha256": "efbb221680e05b2a959cf226b1b2e6fc638e4f8bbfe680aea839d8ed18a32b79",
+      "size": 19377
     },
     "lib/task-cost.mjs": {
       "sha256": "4e72c1b324e2a9e547b779666db9943f955477625cc153dd3b3ee01ae41f9a62",
       "size": 537
     },
     "lib/task-flow.mjs": {
-      "sha256": "785f55f8a9b2e57bcac80489c11a87984668c67f19491b79c5eb3b6072835727",
-      "size": 4256
+      "sha256": "7fc781edd5c92d0b07fef5dde347d5b89fb224134113cab18253662eb170cd55",
+      "size": 4075
     },
     "lib/task-guidance.mjs": {
       "sha256": "3ed8c89bd2a7990ad35fe2206d50b6fcd0d2ece6ba46acd11ff1f740489f2fda",
       "size": 5127
     },
     "lib/tasks.mjs": {
-      "sha256": "7e2757cb9a9a96ddc10b41579a5a69df0d961fe6d391219728885846896a91c3",
-      "size": 62501
+      "sha256": "675336bf7a2f337e0f1fbc30283f86258ac276cb35cf9d2861cb419061f6dcec",
+      "size": 42668
     },
     "lib/test-cache.mjs": {
       "sha256": "4dc731b1374ec00d6132cc646d6121e8c1e3ae000d8522fa8e8eb0a81da42171",
       "size": 22733
     },
     "lib/test-hygiene.mjs": {
-      "sha256": "2f72a179d411d52686dcf8dd94bf689db5e46b204962ff0f5cb8158e224fff42",
-      "size": 21229
+      "sha256": "e4842db3914cea11a7dcc271f970afaed8840082e58c9e0b9fba56dc187fa98b",
+      "size": 35341
     },
     "lib/test-safety.mjs": {
       "sha256": "e75b56a2fb19836cadb1eee11dac214c5bff86229f03482084bd4620848e9280",
@@ -439,20 +427,20 @@
       "size": 2046
     },
     "mcp/http-server.mjs": {
-      "sha256": "08b026804bba2e96787eec07f80d2a17f8c6af5580a8d7cad693a6ea184ae6f0",
-      "size": 18546
+      "sha256": "c8ae5b28697b5f094454419e0d7660f5a697d2e9096e333cad7dd7795fde43c1",
+      "size": 19073
     },
     "mcp/project.html": {
-      "sha256": "cacbd5601e6680b401ed3ff17abe8a6dc2a679d00d4f3fc6f29fe831ea6d9905",
-      "size": 356833
+      "sha256": "7d8a27b8d535c8a0e657260a0cf8d9e6dfd00aabd815ffcaaffb4f710c0c72b2",
+      "size": 295341
     },
     "mcp/project.mjs": {
-      "sha256": "8e30e81e879c8ba2be1ae2760bef22139346c84446efa93a3ac6711813400381",
-      "size": 50689
+      "sha256": "fa806fc5892cb7f4070cb40490c9266b76cfd188e8b79d361a373bcbd3dd9123",
+      "size": 42306
     },
     "mcp/runtime.mjs": {
-      "sha256": "7fc9945bafdb7addb98bcdaf832eb5e6e42a0cf62b47a542d01a0e12abc91655",
-      "size": 25722
+      "sha256": "2e57bd229cc7af1e93b1e5a14bb6f16679621803e633affded25e715aa7b0e9b",
+      "size": 24473
     },
     "mcp/server.mjs": {
       "sha256": "155de7c30dc537f569c9c843f75e10878ac79556277a5850472f878353126810",
@@ -461,6 +449,10 @@
     "mcp/tool-worker.mjs": {
       "sha256": "6450e19836ecbae8316f441f937d5c0f396578b8b25a55602f58bd0fc2369fb6",
       "size": 1242
+    },
+    "rules/AGENTS.md": {
+      "sha256": "59df3e379d17ee5f92d984c1252cbdb6cba237fe04440f39cb643d8268aad0ec",
+      "size": 1934
     },
     "skills/frontend-backend-e2e/agents/openai.yaml": {
       "sha256": "9ab4ead962c2a66c6265006cf346f5d55d32f5a052d0d70b8bfb593288265b1a",
@@ -475,8 +467,8 @@
       "size": 7148
     },
     "skills/gate-guide/SKILL.md": {
-      "sha256": "7b874ab429f2f7b9f6f7681a268541bbf12939411a092c20c766da9c612925d5",
-      "size": 23450
+      "sha256": "4c53d2d876656f162b503e028eb7b8f46853bedd246e146782396ec90f91b612",
+      "size": 5586
     },
     "skills/test-namespace/SKILL.md": {
       "sha256": "533e39529050dc47c840730674943cfb03621fb29a460209f19abf00924718b6",

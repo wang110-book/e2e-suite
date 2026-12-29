@@ -98,18 +98,9 @@ export function compactTask(name, task) {
   }
   if (task.testPlan && name!=='task_verify') {
     result.testPlan=task.testPlan.slice(0,5)
-    result.autoBackfill=task.autoBackfill!==false && task.testPlan[0].strategy!=='supply-matrix'
-  }
-  // 连续生成测试时只交回本次新增项；完整视图保留全部文件和历史。
-  if (name==='task_backfill' && task.behavior && !task.preview && task.added.at(-1)?.behavior) {
-    result.added=[take(task.added.at(-1),['test','file','method','behavior'])]
-    result.addedCount=task.added.length
-    result.next='task_verify'
-    if (task.guidance?.canBackfill) result.guidance=hintView(task.guidance)
-    return result
   }
   const last = task.history.at(-1)
-  const success = task.state === 'verified' && ['task_verify','task_repair','task_correct_test'].includes(name)
+  const success = task.state === 'verified' && name === 'task_verify'
   if (task.reason !== 'awaiting-verification') result.assessment = assessment(task.assessment)
   result.protectedCount = task.protectedCases.length
   if (last) {
@@ -128,7 +119,7 @@ export function compactTask(name, task) {
     result.next = 'done'
     if (task.assessment?.basis==='tests') result.hint='仅指定测试通过，业务预期未独立复核。'
     if (task.assessment?.boundaryGaps?.length) {
-      result.hint = '存在未覆盖边界（见 assessment.boundaryGaps），建议按独立业务预期调用 task_backfill 补充边界测试，勿依据当前实现猜测预期值。'
+      result.hint = '存在未覆盖边界（见 assessment.boundaryGaps），建议在工作区按独立业务预期补充边界测试后复验。'
     }
     return result
   }
@@ -136,9 +127,9 @@ export function compactTask(name, task) {
     result.next='check-evidence'
     result.hint='请在指定用例中实际调用目标并按独立预期断言，再执行 task_verify。'
   }
-  if (last?.repeatFailure && ['task_verify','task_repair'].includes(name)) {
+  if (last?.repeatFailure && name === 'task_verify') {
     result.repeatFailure = last.repeatFailure
-    result.next = task.state === 'repairable' ? 'task_repair' : 'review'
+    result.next = 'review'
     return result
   }
   Object.assign(result,take(task,['title','level','beforeRun','commit','runner','preview','relatedAssets','pendingCorrection']))

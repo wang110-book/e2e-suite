@@ -14,8 +14,8 @@ export function bindExamples(task, checks) {
   for (const input of checks) {
     if (input.examples===undefined) continue
     const methods=task.methods.filter(m=>m.sideEffects===false && task.files.includes(m.file))
-    if (methods.length!==1 || task.level<3 || !['node-test','pytest'].includes(task.runner)) {
-      throw Error('开工样例需要 L3、唯一授权纯函数和可验证的测试入口')
+    if (methods.length!==1 || !['node-test','pytest'].includes(task.runner)) {
+      throw Error('开工样例需要唯一授权纯函数和可验证的测试入口')
     }
     const id=methods[0].id, name=input.test.trim()
     const samples=expandBehavior({matrix:{examples:input.examples}}).samples

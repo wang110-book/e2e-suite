@@ -80,7 +80,7 @@ test('Pillar 2: adaptive mode with wrapper runs only newly added standalone test
 
   const prep = runGate(root, { prepare: true })
   assert.equal(prep.decision, 'pass')
-  setProjectSettings(root, { deliveryMode: 'adaptive', profile: 'balanced' })
+  setProjectSettings(root, { gateMode: 'smart' })
 
   fs.writeFileSync(
     path.join(root, 'tests/standalone.test.mjs'),
@@ -171,7 +171,7 @@ test('Pillar 4A: slow suite runs direct tests in daily adaptive mode and escalat
 
   const prep = runGate(root, { prepare: true })
   assert.equal(prep.decision, 'pass')
-  setProjectSettings(root, { deliveryMode: 'adaptive', profile: 'balanced' })
+  setProjectSettings(root, { gateMode: 'smart' })
   // Seed a slow full-run history sample so median >= 50ms
   appendRun(root, null, {
     decision: 'pass', reason: 'green', testResult: 'passed',
@@ -189,16 +189,28 @@ test('Pillar 4A: slow suite runs direct tests in daily adaptive mode and escalat
   assert.equal(daily.evidence.total, 1)
   assert.ok(fs.existsSync(stateFor(root).obligationPath), 'obligation must remain until full commit/delivery verification')
 
-  // Committing the edit triggers committedEdit -> full suite escalation
+  // Committing a fresh safe 1/4-blast-radius edit in smart mode runs smart-milestone-closure (100% stale closure)
+  fs.writeFileSync(path.join(root, 'alpha.mjs'), "import { shared } from './shared-util.mjs'; export function alpha() { return shared() + 1 } // commit\n")
+  markEdit(root, 'alpha.mjs')
   commitFixture(root)
   const afterCommit = runGate(root)
-  assert.equal(afterCommit.scope, 'full')
+  assert.equal(afterCommit.scope, 'subset')
   assert.equal(afterCommit.testResult, 'passed')
-  assert.equal(afterCommit.schedule.reason, 'strict')
+  assert.equal(afterCommit.schedule.reason, 'smart-milestone-closure')
+  assert.equal(afterCommit.evidence.total, 1)
+
+  // Editing and committing shared-util.mjs (4/4 = 100% >= 70% red line) escalates to full
+  fs.writeFileSync(path.join(root, 'shared-util.mjs'), 'export function shared() { return 10 } // shared\n')
+  markEdit(root, 'shared-util.mjs')
+  commitFixture(root)
+  const afterSharedCommit = runGate(root)
+  assert.equal(afterSharedCommit.scope, 'full')
+  assert.equal(afterSharedCommit.testResult, 'passed')
 
   // Strict profile escalates to full
   fs.writeFileSync(path.join(root, 'alpha.mjs'), "import { shared } from './shared-util.mjs'; export function alpha() { return shared() + 1 } // strict\n")
-  const strictRes = runGate(root, { once: { profile: 'strict' } })
+  setProjectSettings(root, { gateMode: 'strict' })
+  const strictRes = runGate(root, {})
   assert.equal(strictRes.scope, 'full')
 })
 
@@ -226,15 +238,19 @@ test('Pillar 4B: fast-fail catches failing direct test in 1 attempt before runni
 
   const prep = runGate(root, { prepare: true })
   assert.equal(prep.decision, 'pass')
-  setProjectSettings(root, { deliveryMode: 'adaptive', profile: 'balanced' })
+  setProjectSettings(root, { gateMode: 'smart' })
   appendRun(root, null, {
     decision: 'pass', reason: 'green', testResult: 'passed',
     scope: 'full', trigger: 'stop', durationMs: 5000, module: '.', runner: 'node-test',
   })
 
-  // Break alpha, mark edit, then commit so committedEdit forces full scope -> fast-fail must intercept in 1 attempt
+  // Break alpha and also touch beta/gamma so >= 70% blast radius triggers full escalation on commit -> fast-fail intercepts in 1 attempt
   fs.writeFileSync(path.join(root, 'alpha.mjs'), 'export function alpha() { return 999 }\n')
+  fs.writeFileSync(path.join(root, 'beta.mjs'), 'export function beta() { return 2 } // touch\n')
+  fs.writeFileSync(path.join(root, 'gamma.mjs'), 'export function gamma() { return 3 } // touch\n')
   markEdit(root, 'alpha.mjs')
+  markEdit(root, 'beta.mjs')
+  markEdit(root, 'gamma.mjs')
   commitFixture(root)
 
   const res = runGate(root)
@@ -242,7 +258,7 @@ test('Pillar 4B: fast-fail catches failing direct test in 1 attempt before runni
   assert.equal(res.schedule.reason, 'fast-fail')
   assert.equal(res.schedule.fastFail, true)
   assert.equal(res.scope, 'subset')
-  assert.equal(res.evidence.total, 1)
+  assert.equal(res.evidence.total, 3)
   const saved = listRuns(root, { limit: 1 }).items[0]
   assert.equal(saved.decision, 'block')
 })
@@ -258,7 +274,7 @@ test('Defects A+B: sensitive-change full pass clears marker/obligation, caches h
 
   const prep = runGate(root, { prepare: true })
   assert.equal(prep.decision, 'pass')
-  setProjectSettings(root, { deliveryMode: 'adaptive', profile: 'balanced' })
+  setProjectSettings(root, { gateMode: 'smart' })
 
   // Sensitive edit: full suite passes, adaptive delivery escalates to unevaluated/sensitive-change.
   fs.writeFileSync(path.join(root, 'auth.mjs'), 'export function check() { return true } // v1\n')
@@ -314,7 +330,7 @@ test('Defects A: committed edit full pass clears obligation so next stop returns
   commitFixture(root)
 
   runGate(root, { prepare: true })
-  setProjectSettings(root, { deliveryMode: 'adaptive', profile: 'balanced' })
+  setProjectSettings(root, { gateMode: 'smart' })
 
   fs.writeFileSync(path.join(root, 'fee.mjs'), 'export function fee(x) { return x * 2 } // committed\n')
   markEdit(root, 'fee.mjs')
@@ -356,7 +372,7 @@ test('Defect C: incrementalDelta scopes follow-up edit to only changed file and 
   const head = commitFixture(root)
 
   runGate(root, { prepare: true })
-  setProjectSettings(root, { deliveryMode: 'adaptive', profile: 'balanced' })
+  setProjectSettings(root, { gateMode: 'smart' })
   appendRun(root, null, {
     decision: 'pass', reason: 'green', testResult: 'passed',
     scope: 'full', trigger: 'stop', durationMs: 5000, module: '.', runner: 'node-test',
@@ -424,7 +440,7 @@ test('Superset snapshot match avoids second full run after pending-edit.json cle
   commitFixture(root)
 
   runGate(root, { prepare: true })
-  setProjectSettings(root, { deliveryMode: 'adaptive', profile: 'balanced' })
+  setProjectSettings(root, { gateMode: 'smart' })
 
   // Commit old.mjs while pending-edit.json still tracks it, then leave auth.mjs uncommitted.
   fs.writeFileSync(path.join(root, 'old.mjs'), 'export function oldFn() { return 1 } // committed\n')

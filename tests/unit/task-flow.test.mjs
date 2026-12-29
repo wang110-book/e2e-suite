@@ -12,7 +12,7 @@ test('同一组连续拒绝最终受理只计一次，其他操作不替代恢�
 test('统计按会话、任务与用例隔离，预览和只读不计入，窗口最多 100 条', t=>{
   const root=tmpProject()
   t.after(()=>cleanup(root))
-  const send=(session,id,test,fail=false)=>trackTask({root},session,'task_backfill',{id,test},()=>{
+  const send=(session,id,test,fail=false)=>trackTask({root},session,'task_verify',{id,test},()=>{
     if (fail) throw Error('fail')
   })
   assert.throws(()=>send('a','1','x',true))
@@ -26,11 +26,11 @@ test('统计按会话、任务与用例隔离，预览和只读不计入，窗�
   assert.equal(taskFlow(root).calls,100)
   assert.equal(taskFlow(root).recovered,0)
   assert.ok(taskFlow(root).trend)
-  assert.equal(taskFlow(root).trend.byTool.task_backfill,100)
+  assert.equal(taskFlow(root).trend.byTool.task_verify,100)
 })
 
 test('flowTrend 计算均值、P95 与工具分布',()=>{
-  const events=[10,20,30,40,100].map((ms,i)=>({name:i%2?'task_verify':'task_repair',ms}))
-  assert.deepEqual(flowTrend(events),{avgMs:40,p95Ms:100,byTool:{task_repair:3,task_verify:2}})
+  const events=[10,20,30,40,100].map((ms,i)=>({name:i%2?'task_verify':'task_start',ms}))
+  assert.deepEqual(flowTrend(events),{avgMs:40,p95Ms:100,byTool:{task_start:3,task_verify:2}})
   assert.deepEqual(flowTrend([]),{avgMs:0,p95Ms:0,byTool:{}})
 })

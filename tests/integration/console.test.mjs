@@ -40,7 +40,7 @@ test('面板运行一次返回同一份结果与历史，普通工具保持原�
   const service=createProjectService()
   service.bind([root])
   const {binding}=service.call('project_overview',{view:'projects'}).projects[0]
-  const result=service.call('project_run',{binding,view:'panel',once:{foregroundBudgetMs:900000}})
+  const result=service.call('project_run',{binding,view:'panel'})
   assert.equal(result.testResult,'passed')
   assert.ok(result.runId)
   assert.equal(result.page.lastRun.id,result.runId)
@@ -51,14 +51,13 @@ test('面板运行一次返回同一份结果与历史，普通工具保持原�
   assert.throws(()=>service.call('runs_list',{binding,unreviewed:'yes'}),/布尔值/)
   assert.deepEqual(service.call('runs_list',{binding,unreviewed:true}).items,[])
   fs.writeFileSync(path.join(root,'ok.test.mjs'),"import test from 'node:test';test('ok',()=>{throw Error('fail')})")
-  const red = service.call('project_run',{binding,view:'panel',once:{profile:'strict'}})
+  const red = service.call('project_run',{binding,view:'panel'})
   assert.equal(red.page.quality.unreviewed,1)
   assert.deepEqual(service.call('runs_list',{binding,unreviewed:true}).items.map(r=>r.id),[red.runId])
   service.call('run_review',{binding,id:red.runId,verdict:'confirmed'})
   assert.deepEqual(service.call('runs_list',{binding,unreviewed:true}).items,[])
   assert.equal(result.page.project.binding,binding)
-  assert.equal(result.policy.budgetMs,900000)
-  assert.notEqual(result.page.values.foregroundBudgetMs,900000)
+  assert.equal(result.policy.budgetMs,1200000)
   assert.equal(service.call('project_overview',{view:'compact'}).page,undefined)
 })
 
@@ -97,7 +96,6 @@ test('首屏列出单根与直接子项目，浏览不切换默认项目，换�
   assert.throws(()=>list('folders',tools.binding),/变化/)
   service.bind([external])
   assert.throws(()=>list('full',app.binding),/绑定/)
-  assert.throws(()=>service.call('project_settings',{binding:candidates[0].binding,revision:0,autoRepair:true}),/绑定/)
 })
 
 test('客户端刷新目录时等候最新 roots，反重力识别扩展，拒绝绕过工作区', () => {
@@ -195,7 +193,7 @@ test('任务侧栏兼容计划方法尚无调用方的记录，切换项目后�
   assert.doesNotMatch(JSON.stringify(view), /price.mjs/)
 })
 
-test('项目预览：同名项目隔离，两条会话共享项目偏好，换根时旧绑定失效', () => {
+test('项目预览：同名项目隔离，两条会话共享项目设置，换根时旧绑定失效', () => {
   const dir = tmpProject({ 'a/project/.keep': '', 'b/project/.keep': '' })
   const a = path.join(dir, 'a', 'project')
   const b = path.join(dir, 'b', 'project')
@@ -208,20 +206,29 @@ test('项目预览：同名项目隔离，两条会话共享项目偏好，换�
     assert.equal(one.name, two.name)
     second.bind([a])
     const stale = second.call('project_overview')
-    const saved = first.call('project_settings', { binding: one.binding, revision: 0, autoRepair: true })
-    assert.equal(saved.autoRepair, true)
-    assert.equal(first.call('project_overview', { binding: two.binding }).autoRepair, false)
-    assert.equal(second.call('project_overview').autoRepair, true)
-    assert.throws(() => second.call('project_settings',
-      { binding: stale.project.binding, revision: stale.revision, autoRepair: false }), /已变化/)
+    const saved = first.call('settings_update', { binding: one.binding, scope: 'project', revision: first.call('project_overview', { binding: one.binding }).revision, operationId: 'op-1', patch: { gateMode: 'strict' } })
+    assert.equal(saved.values.gateMode, 'strict')
+    assert.equal(first.call('project_overview', { binding: two.binding }).values.gateMode, 'smart')
+    assert.equal(second.call('project_overview').values.gateMode, 'strict')
+    assert.throws(() => second.call('settings_update',
+      { binding: stale.project.binding, scope: 'project', revision: stale.revision, operationId: 'op-2', patch: { gateMode: 'standard' } }), /已变化/)
     first.bind([b])
-    assert.throws(() => first.call('project_settings', { binding: one.binding, revision: 1, autoRepair: false }), /已失效/)
+    assert.throws(() => first.call('settings_update', { binding: one.binding, scope: 'project', revision: saved.revision, operationId: 'op-3', patch: { gateMode: 'standard' } }), /已失效/)
     assert.throws(() => first.call('project_overview', { project_root: a }), /工作区绑定/)
     assert.equal(first.call('project_overview').project.binding === one.binding, false)
   } finally {
     cleanup(a)
     cleanup(b)
     cleanup(dir)
+  }
+})
+
+test('控制面板 UI 契约：包含三模式切换器且移除 L0-L5/scopeBar/toolPacks/designGoals/l5/driftDialog', () => {
+  const html = fs.readFileSync(path.resolve('e2e-suite/mcp/project.html'), 'utf8')
+  assert.ok(html.includes('id="modeBar"'), '应包含 #modeBar')
+  assert.ok(html.includes('智能模式') && html.includes('标准模式') && html.includes('严格模式'))
+  for (const gone of ['id="levelBar"', 'id="scopeBar"', 'id="toolPacksBox"', 'id="designGoalsBox"', 'id="l5PipelineBox"', 'id="driftDialog"']) {
+    assert.equal(html.includes(gone), false, `不应再包含 ${gone}`)
   }
 })
 
@@ -259,13 +266,8 @@ test('MCP：文本工具和 UI 资源可读取真实运行状态，根目录更�
     assert.equal(result(2).tools.find(t => t.name === 'project_overview')._meta.ui.resourceUri, resourceUri)
     const taskTools = result(2).tools.filter(t => t.name.startsWith('task_'))
     assert.deepEqual(taskTools.map(t => t.name).sort(),
-      ['task_assets', 'task_backfill', 'task_characterize', 'task_correct_test', 'task_get', 'task_probe', 'task_repair', 'task_start', 'task_verify'])
+      ['task_assets', 'task_get', 'task_start', 'task_verify'])
     assert.ok(taskTools.every(t => t.inputSchema.required.includes('binding') === !t.annotations.readOnlyHint))
-    assert.equal(taskTools.find(t => t.name === 'task_repair').annotations.readOnlyHint, false)
-    const probe = taskTools.find(t => t.name === 'task_probe')
-    assert.equal(probe.annotations.readOnlyHint, false)
-    assert.equal(probe.inputSchema.properties.limit.maximum, 8)
-    assert.ok(taskTools.find(t => t.name === 'task_backfill').inputSchema.properties.matrix.properties.exhaustive)
     assert.equal(result(3).structuredContent.lastRun?.reason, 'green', '工作区路径别名应共享最近运行记录')
     assert.deepEqual(JSON.parse(result(3).content[0].text), result(3).structuredContent)
     assert.ok(result(3).structuredContent.etag)

@@ -1,25 +1,18 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { isToolEnabled } from './modules-store.mjs'
 import { redactDiagnostic } from './diagnostics.mjs'
 import { randomUUID } from 'node:crypto'
 import { projectDir, runDetail, atomicWriteJson } from './project-store.mjs'
-import { l5Summary, recordExtraSummaryCall } from './l5-assets.mjs'
 import { readSecret, readSecretMeta, writeSecret, deleteSecret, secretBackendLabel } from './secret-store.mjs'
 
 const MAX_RESPONSE_BYTES = 1024 * 1024
 
 const PROVIDERS = ['openai-compatible', 'anthropic', 'gemini', 'custom-bearer']
 const AUTH_MODES = ['api-key', 'env', 'authorized-host']
-const DATA_SCOPES = ['summary-only', 'diff-and-errors']
-const DEFAULT_AUTO_TRIGGERS = Object.freeze({
-  failureDiagnosis: true,
-  blindSpotScan: true,
-  l5AutoDraft: false,
-  goalDrift: true,
-  autoReview: false,
-})
+export const DEFAULT_EXCLUDED_PATTERNS = Object.freeze([
+  '.env', '.env.*', '*.pem', '*.key', '*.p12', '*.pfx', '*secret*', '*credential*',
+])
 const DEFAULTS = {
   enabled: false,
   provider: 'openai-compatible',
@@ -27,18 +20,41 @@ const DEFAULTS = {
   baseUrl: '',
   model: '',
   apiKeyEnv: '',
-  dataScope: 'summary-only',
-  allowSkillContent: false,
-  allowReviewDiff: true,
-  allowReviewTests: true,
-  maxCallsPerDay: 20,
-  timeoutMs: 300000,
+  excludePaths: [],
+  maxCallsPerDay: 0,
+  timeoutMs: 900000,
   maxOutputTokens: 2048,
   maxInputChars: 24000,
   reasoningEffort: '',
-  autoTriggers: { ...DEFAULT_AUTO_TRIGGERS },
 }
 const REASONING_EFFORTS = ['', 'low', 'medium', 'high']
+
+function globToRegExp(pattern) {
+  let raw = String(pattern || '').trim().replace(/\\/g, '/').replace(/^\.\//, '')
+  if (!raw) return null
+  if (raw.endsWith('/')) raw = raw.replace(/\/+$/, '') + '/**'
+  const hasSlash = raw.includes('/')
+  const esc = raw
+    .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+    .replace(/\*\*\//g, '\u0001')
+    .replace(/\*\*/g, '\u0002')
+    .replace(/\*/g, '[^/]*')
+    .replace(/\?/g, '[^/]')
+    .replace(/\u0001/g, '(?:.*/)?')
+    .replace(/\u0002/g, '.*')
+  return esc ? new RegExp('(?:^|/)' + esc + (hasSlash ? '$' : '(?:/|$)'), 'i') : null
+}
+
+export function isExcludedModelPath(relPath, extraPatterns = []) {
+  if (!relPath || typeof relPath !== 'string') return false
+  const norm = relPath.replace(/\\/g, '/').replace(/^\.\//, '')
+  const all = [...DEFAULT_EXCLUDED_PATTERNS, ...(Array.isArray(extraPatterns) ? extraPatterns : [])]
+  for (const pat of all) {
+    const re = globToRegExp(pat)
+    if (re && re.test(norm)) return true
+  }
+  return false
+}
 
 function homeDir() {
   const dir = process.env.E2E_SUITE_HOME || path.join(os.homedir(), '.e2e-suite')
@@ -105,8 +121,8 @@ function validatePatch(patch) {
   const out = {}
   const allowed = new Set([
     'scope', 'inherit', 'enabled', 'provider', 'authMode', 'baseUrl', 'model',
-    'apiKey', 'apiKeyEnv', 'clearApiKey', 'copySecretFrom', 'dataScope', 'allowSkillContent', 'allowReviewDiff', 'allowReviewTests',
-    'maxCallsPerDay', 'timeoutMs', 'maxOutputTokens', 'maxInputChars', 'reasoningEffort', 'autoTriggers',
+    'apiKey', 'apiKeyEnv', 'clearApiKey', 'copySecretFrom', 'excludePaths',
+    'maxCallsPerDay', 'timeoutMs', 'maxOutputTokens', 'maxInputChars', 'reasoningEffort',
   ])
   for (const key of Object.keys(patch)) {
     if (!allowed.has(key)) throw Error('未知 gate_model 字段：' + key)
@@ -114,14 +130,11 @@ function validatePatch(patch) {
   if (patch.copySecretFrom !== undefined && !['project', 'global'].includes(patch.copySecretFrom)) {
     throw Error('copySecretFrom 可选 project 或 global')
   }
-  for (const key of ['allowReviewDiff','allowReviewTests']) {
-    if (patch[key] === undefined) continue
-    if (typeof patch[key] !== 'boolean') throw Error(key + ' 必须是布尔值')
-    out[key] = patch[key]
-  }
-  if (patch.allowSkillContent !== undefined) {
-    if (typeof patch.allowSkillContent !== 'boolean') throw Error('allowSkillContent 必须是布尔值')
-    out.allowSkillContent = patch.allowSkillContent
+  if (patch.excludePaths !== undefined) {
+    if (!Array.isArray(patch.excludePaths)) throw Error('excludePaths 必须是字符串数组')
+    const cleaned = [...new Set(patch.excludePaths.map(s => String(s || '').trim()).filter(Boolean))].slice(0, 50)
+    if (cleaned.some(s => s.length > 200)) throw Error('excludePaths 单条规则不能超过 200 字符')
+    out.excludePaths = cleaned
   }
   if (patch.enabled !== undefined) {
     if (typeof patch.enabled !== 'boolean') throw Error('enabled 必须是布尔值')
@@ -148,10 +161,6 @@ function validatePatch(patch) {
     }
     out.apiKeyEnv = v
   }
-  if (patch.dataScope !== undefined) {
-    if (!DATA_SCOPES.includes(patch.dataScope)) throw Error('dataScope 可选 ' + DATA_SCOPES.join('、'))
-    out.dataScope = patch.dataScope
-  }
   const intField = (name, min, max) => {
     if (patch[name] === undefined) return
     const v = patch[name]
@@ -165,18 +174,6 @@ function validatePatch(patch) {
   if (patch.reasoningEffort !== undefined) {
     if (!REASONING_EFFORTS.includes(patch.reasoningEffort)) throw Error('reasoningEffort 可选 low、medium、high，留空表示默认')
     out.reasoningEffort = patch.reasoningEffort
-  }
-  if (patch.autoTriggers !== undefined) {
-    if (!patch.autoTriggers || typeof patch.autoTriggers !== 'object' || Array.isArray(patch.autoTriggers)) {
-      throw Error('autoTriggers 必须是对象')
-    }
-    const cleanTriggers = {}
-    for (const [k, v] of Object.entries(patch.autoTriggers)) {
-      if (!Object.hasOwn(DEFAULT_AUTO_TRIGGERS, k)) throw Error('未知 autoTriggers 字段：' + k)
-      if (typeof v !== 'boolean') throw Error(`autoTriggers.${k} 必须是布尔值`)
-      cleanTriggers[k] = v
-    }
-    out.autoTriggers = cleanTriggers
   }
   return out
 }
@@ -214,7 +211,7 @@ function pruneOldCallDirs(modelCallsRoot, keepDays = 14) {
 }
 
 function reserveCall(root, cfg, purpose) {
-  if (!isToolEnabled(root,'gate_model') || (purpose !== 'connection' && !cfg.enabled)) {
+  if (purpose !== 'connection' && !cfg.enabled) {
     throw Error('disabled')
   }
   const day = todayKey()
@@ -231,13 +228,13 @@ function reserveCall(root, cfg, purpose) {
   }
   if (cfg.maxCallsPerDay === 0) {
     const file = path.join(dir, 'call-' + randomUUID() + '.json')
-    const record = {at:new Date().toISOString(),purpose,scope:cfg.dataScope,status:'pending'}
+    const record = {at:new Date().toISOString(),purpose,status:'pending'}
     fs.writeFileSync(file,JSON.stringify(record),{flag:'wx',mode:0o600})
     return status => writeJson(file,{...record,status})
   }
   for (let n = 0; n < cfg.maxCallsPerDay; n++) {
     const file = path.join(dir,n+'.json')
-    const record = {at:new Date().toISOString(),purpose,scope:cfg.dataScope,status:'pending'}
+    const record = {at:new Date().toISOString(),purpose,status:'pending'}
     try { fs.writeFileSync(file,JSON.stringify(record),{flag:'wx',mode:0o600}) }
     catch (e) { if (e.code === 'EEXIST') continue; throw e }
     return status => writeJson(file,{...record,status})
@@ -497,19 +494,17 @@ function readMergedConfig(root) {
     .filter(([key]) => Object.hasOwn(DEFAULTS, key)))
   const globalCfg = readLayer('global')
   const projectCfg = readLayer('project')
-  const merged = { ...DEFAULTS, autoTriggers: { ...DEFAULT_AUTO_TRIGGERS } }
+  const merged = { ...DEFAULTS, excludePaths: [] }
   const sources = {}
   for (const key of Object.keys(DEFAULTS)) sources[key] = 'defaults'
   for (const [k, v] of Object.entries(globalCfg)) {
     if (!Object.hasOwn(DEFAULTS, k)) continue
-    if (k === 'autoTriggers' && v && typeof v === 'object') merged.autoTriggers = { ...merged.autoTriggers, ...v }
-    else merged[k] = v
+    merged[k] = k === 'excludePaths' && Array.isArray(v) ? v : v
     sources[k] = 'global'
   }
   for (const [k, v] of Object.entries(projectCfg)) {
     if (!Object.hasOwn(DEFAULTS, k)) continue
-    if (k === 'autoTriggers' && v && typeof v === 'object') merged.autoTriggers = { ...merged.autoTriggers, ...v }
-    else merged[k] = v
+    merged[k] = k === 'excludePaths' && Array.isArray(v) ? v : v
     sources[k] = 'project'
   }
   return { merged, sources, globalCfg, projectCfg }
@@ -581,9 +576,6 @@ export function configureGateModel(root, patch = {}) {
   const { globalCfg, projectCfg } = resolveRaw(root)
   const nextBase = scope === 'global' ? globalCfg : projectCfg
   const next = { ...nextBase, ...cleaned }
-  if (cleaned.autoTriggers) {
-    next.autoTriggers = { ...(nextBase.autoTriggers && typeof nextBase.autoTriggers === 'object' ? nextBase.autoTriggers : {}), ...cleaned.autoTriggers }
-  }
   const inherit = patch.inherit ?? []
   if (!Array.isArray(inherit)) throw Error('inherit 应为字段列表')
   for (const key of inherit) {
@@ -696,25 +688,14 @@ function buildRequest(cfg, apiKey, prompt, systemText) {
 }
 
 async function sendModelRequest(root, cfg, apiKey, prompt, systemText, fetchImpl, purpose, inputs = {}) {
-  // All optional content is added here, never interpolated into an assistant template.
-  if (purpose === 'skill' && cfg.allowSkillContent !== true) throw Error('skill-content-disabled')
-  if (purpose === 'review-suggestion') {
-    const used = inputs.evidenceUsed || []
-    if (prompt.length > cfg.maxInputChars || (used.length && cfg.dataScope !== 'diff-and-errors') ||
-        (used.includes('git-diff') && !cfg.allowReviewDiff) ||
-        (used.includes('test-snippet') && !cfg.allowReviewTests)) throw Error('review-scope-changed')
-  }
-  const parts = [prompt]
-  if (purpose === 'skill') parts.push('技能内容：'+String(inputs.skill || '').slice(0,14000))
-  if (cfg.dataScope === 'diff-and-errors') {
-    if (inputs.stat) parts.push('变更统计：'+String(inputs.stat).slice(0,2000))
-    const rawTail = inputs.tail || inputs.attempts?.at(-1)?.tail
-    if (rawTail) parts.push('错误尾部：'+redactDiagnostic(String(rawTail)).slice(-3000))
-    if (inputs.goals) parts.push('目标关键词匹配：'+JSON.stringify(inputs.goals))
-  }
-  const finish = reserveCall(root,cfg,purpose)
+  const parts = [redactDiagnostic(String(prompt || ''))]
+  if (purpose === 'skill' && inputs.skill) parts.push('技能内容：' + redactDiagnostic(String(inputs.skill)).slice(0, 14000))
+  if (inputs.stat) parts.push('变更统计：' + redactDiagnostic(String(inputs.stat)).slice(0, 2000))
+  const rawTail = inputs.tail || inputs.attempts?.at(-1)?.tail
+  if (rawTail) parts.push('错误尾部：' + redactDiagnostic(String(rawTail)).slice(-3000))
+  const finish = reserveCall(root, cfg, purpose)
   try {
-    const result = await requestProvider(cfg,apiKey,parts.join('\n').slice(0,cfg.maxInputChars),systemText,fetchImpl)
+    const result = await requestProvider(cfg, apiKey, parts.join('\n').slice(0, cfg.maxInputChars), systemText, fetchImpl)
     finish('success')
     return result
   } catch (error) {
@@ -789,9 +770,9 @@ async function requestProvider(cfg, apiKey, prompt, systemText, fetchImpl = glob
   }
 }
 
-function buildPayload(root, cfg, { runId, defectId, prompt }) {
+function buildPayload(root, cfg, { runId, prompt }) {
   const parts = []
-  if (prompt) parts.push('问题说明：\n' + String(prompt).slice(0, 1500))
+  if (prompt) parts.push('问题说明：\n' + redactDiagnostic(String(prompt)).slice(0, 1500))
   if (runId) {
     try {
       const run = runDetail(root, runId)
@@ -807,26 +788,13 @@ function buildPayload(root, cfg, { runId, defectId, prompt }) {
       parts.push('运行摘要：\n' + JSON.stringify(summary, null, 2))
     } catch { /* runId 不可读时不阻断 */ }
   }
-  if (defectId) {
-    const defect = l5Summary(root).defects.find(d => d.id === defectId)
-    if (defect) {
-      parts.push('缺陷记录：\n' + JSON.stringify({
-        id: defect.id,
-        summary: defect.summary,
-        behavior: defect.behavior,
-        module: defect.module,
-        occurrences: defect.occurrences.length,
-        status: defect.status,
-      }, null, 2))
-    }
-  }
   if (!parts.length) parts.push('请输出简短连接与门禁分析建议。')
   return parts.join('\n\n').slice(0, cfg.maxInputChars)
 }
 
-export async function invokeStructuredModel(root, { prompt, systemText, schemaSpec = {}, fetchImpl, recordAsExtra = false, purpose = "structured", inputs } = {}) {
+export async function invokeStructuredModel(root, { prompt, systemText, schemaSpec = {}, fetchImpl, purpose = "structured", inputs } = {}) {
   const { merged, activeKey } = resolveRaw(root)
-  if (!merged.enabled || !isToolEnabled(root,'gate_model')) return { ok: false, usedModel: false, reason: 'disabled' }
+  if (!merged.enabled) return { ok: false, usedModel: false, reason: 'disabled' }
   if (!merged.baseUrl || !merged.model) return { ok: false, usedModel: false, reason: 'incomplete-config' }
   if (merged.authMode !== 'authorized-host' && !activeKey) {
     return { ok: false, usedModel: false, reason: 'missing-credentials' }
@@ -844,7 +812,6 @@ export async function invokeStructuredModel(root, { prompt, systemText, schemaSp
 
   try {
     const out = await sendModelRequest(root,effectiveCfg,activeKey,String(prompt || ''),systemText,fetchImpl,purpose,inputs)
-    if (recordAsExtra) recordExtraSummaryCall(root)
     if (out.reasoningExhausted) {
       recordHealthOutcome(root, { ok: true, schemaOk: false, latencyMs: out.latencyMs })
       return {
@@ -973,7 +940,7 @@ export async function testGateModelConnection(root, { fetchImpl, draft, forbidCr
   }
 }
 
-export async function analyzeWithGateModel(root, { runId, defectId, prompt, fetchImpl } = {}) {
+export async function analyzeWithGateModel(root, { runId, prompt, fetchImpl } = {}) {
   const { merged, activeKey } = resolveRaw(root)
   if (!merged.enabled) {
     return { ok: false, degraded: true, error: 'disabled', gateVerdictUnchanged: true }
@@ -988,23 +955,20 @@ export async function analyzeWithGateModel(root, { runId, defectId, prompt, fetc
   const health = readHealth(root)
   // 半开按需试探：熔断状态下使用短超时试探，恢复即解除。
   const effectiveCfg = health.circuitOpen ? { ...merged, timeoutMs: Math.min(merged.timeoutMs, 5000) } : merged
-  const payload = buildPayload(root, effectiveCfg, { runId, defectId, prompt })
+  const payload = buildPayload(root, effectiveCfg, { runId, prompt })
   const systemText = '你是测试门禁分析助手。仅给出有证据的根因分析与补测建议，不得要求跳过测试或放宽门禁判定。'
   try {
     let inputs
     if (runId) try { inputs = runDetail(root,runId) } catch {}
     const out = await sendModelRequest(root,effectiveCfg,activeKey,payload,systemText,fetchImpl,'analysis',inputs)
     recordHealthOutcome(root, { ok: true, schemaOk: true, latencyMs: out.latencyMs })
-    recordExtraSummaryCall(root)
     const nextUsage = readUsage(root)
     const record = {
       id: 'ana-' + randomUUID().slice(0, 12),
       at: new Date().toISOString(),
       runId: runId || null,
-      defectId: defectId || null,
       provider: merged.provider,
       model: merged.model,
-      dataScope: merged.dataScope,
       latencyMs: out.latencyMs,
       analysis: out.text,
     }
@@ -1019,7 +983,6 @@ export async function analyzeWithGateModel(root, { runId, defectId, prompt, fetc
       ok: true,
       provider: merged.provider,
       model: merged.model,
-      dataScope: merged.dataScope,
       latencyMs: out.latencyMs,
       callsToday: nextUsage.count,
       remainingCallsToday: merged.maxCallsPerDay > 0 ? Math.max(0, merged.maxCallsPerDay - nextUsage.count) : 999999,

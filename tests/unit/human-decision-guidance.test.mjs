@@ -109,7 +109,7 @@ test('clean pass, non-blocking unevaluated, and continuationActive/executionNum 
   assert.doesNotMatch(zcUneval.stderr, /ask_question|AskUserQuestion|弹窗/)
 
   // Anti-loop stop on continuationActive / executionNum > 0 even for clean frozen-test
-  setCfg(root, { deliveryMode: 'adaptive' }, 'adaptive-loop')
+  setCfg(root, { gateMode: 'smart' }, 'adaptive-loop')
   fs.writeFileSync(
     path.join(root, 'secret-check.test.mjs'),
     "import test from 'node:test'\nimport assert from 'node:assert/strict'\nimport { add } from './calc.mjs'\ntest('private-case-xyz', () => assert.equal(add(1, 2), 3))\ntest('extra-pass', () => assert.equal(1, 1))\n",
@@ -124,7 +124,7 @@ test('strict-mode fake-green no-tests-executed does NOT inject ask_question guid
   const root = baseFixture(t)
   commitFixture(root)
   assert.equal(runGate(root, { prepare: true }).reason, 'green')
-  setCfg(root, { profile: 'strict' }, 'strict-note')
+  setCfg(root, { gateMode: 'strict' }, 'strict-note')
   // Keep runner as node-test while executing zero tests
   fs.unlinkSync(path.join(root, 'secret-check.test.mjs'))
 
@@ -143,7 +143,7 @@ test('strict-mode runner-changed fakeGreenBlock DOES inject ask_question guidanc
   const root = baseFixture(t)
   commitFixture(root)
   assert.equal(runGate(root, { prepare: true }).reason, 'green')
-  setCfg(root, { profile: 'strict' }, 'strict-runner')
+  setCfg(root, { gateMode: 'strict' }, 'strict-runner')
   fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ scripts: { test: 'vitest run' } }))
 
   const ag = runAgStop(root, { conversationId: 'conv-runner' })
@@ -167,7 +167,7 @@ test('strict-mode runner-changed fakeGreenBlock DOES inject ask_question guidanc
 test('red frozen-test (with failing tests) suppresses popup guidance and sets needsFixFirst', t => {
   const root = baseFixture(t)
   commitFixture(root)
-  setCfg(root, { deliveryMode: 'adaptive' }, 'adaptive-red')
+  setCfg(root, { gateMode: 'smart' }, 'adaptive-red')
   assert.equal(runGate(root, { prepare: true }).reason, 'green')
   fs.writeFileSync(
     path.join(root, 'secret-check.test.mjs'),
@@ -196,7 +196,7 @@ test('red frozen-test (with failing tests) suppresses popup guidance and sets ne
 test('clean frozen-test repeat in gate-hook emits compact reminder without verbose repeat spam', t => {
   const root = baseFixture(t)
   commitFixture(root)
-  setCfg(root, { deliveryMode: 'adaptive' }, 'adaptive-repeat')
+  setCfg(root, { gateMode: 'smart' }, 'adaptive-repeat')
   assert.equal(runGate(root, { prepare: true }).reason, 'green')
   fs.writeFileSync(
     path.join(root, 'secret-check.test.mjs'),
@@ -228,7 +228,7 @@ test('multi-root mixed failure prioritizes code failure before human confirmatio
     'frozen-secret.test.mjs': "import test from 'node:test'\nimport assert from 'node:assert/strict'\ntest('hidden-frozen-case', () => assert.equal(1, 1))\n",
   })
   commitFixture(rootFrozen)
-  setCfg(rootFrozen, { deliveryMode: 'adaptive' }, 'adaptive-multi')
+  setCfg(rootFrozen, { gateMode: 'smart' }, 'adaptive-multi')
   assert.equal(runGate(rootFrozen, { prepare: true }).reason, 'green')
   fs.writeFileSync(
     path.join(rootFrozen, 'frozen-secret.test.mjs'),

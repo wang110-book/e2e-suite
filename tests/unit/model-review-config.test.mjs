@@ -148,7 +148,7 @@ test('分析模型复核建议预填 + 仅模型来源复核允许人工二次�
   configureGateModel(root, {
     scope: 'project', enabled: true, provider: 'openai-compatible', authMode: 'api-key',
     baseUrl: 'https://api.example.com/v1', model: 'm1', apiKey: 'sk-test-1234567890',
-    dataScope: 'diff-and-errors',
+    excludePaths: ['internal-secrets/**'],
   })
 
   // 1. 模型建议预填：返回结构化建议但不直接落库
@@ -181,13 +181,7 @@ test('分析模型复核建议预填 + 仅模型来源复核允许人工二次�
   // 人工结论不可再改
   assert.throws(() => reviewRun(autoRoot, autoRun.id, 'false-block', '再次修改'), /已有复核结论/)
 
-  // 4. 自动复核默认关闭；即使开启也绝不自动写入 missed / false-green（防污染缺陷库）
-  configureGateModel(root, { autoTriggers: { autoReview: false } })
-  assert.equal(gateModelConfig(root).autoTriggers.autoReview, false)
-  const modelAutoTrigger = configureGateModel(root, { autoTriggers: { autoReview: true } })
-  assert.equal(modelAutoTrigger.autoTriggers.autoReview, true)
-
-  configureGateModel(root,{dataScope:'diff-and-errors'})
+  // 4. 自动复核绝不自动写入 missed / false-green（防污染缺陷库）
   const autoRun2 = appendRun(root, 's1', { tail:'AssertionError: c', decision: 'block', reason: 'strict-failures', testResult: 'failed', scope: 'full', module: '.', failing: ['c'], runner: 'node-test' })
   const dangerousAuto = await QA.maybeAutoReviewRun(root, autoRun2.id, {
     force: true, // 在测试中直接调用执行函数
@@ -246,12 +240,13 @@ test('分析模型默认值、推理截断诊断与 Route A 真实证据分流',
 
   const defaults = gateModelConfig(root)
   assert.equal(defaults.maxOutputTokens, 2048)
-  assert.equal(defaults.timeoutMs, 300000)
+  assert.equal(defaults.timeoutMs, 900000)
+  assert.equal(defaults.maxCallsPerDay, 0)
 
   configureGateModel(root, {
     scope: 'project', enabled: true, provider: 'openai-compatible', authMode: 'api-key',
     baseUrl: 'https://api.example.com/v1', model: 'm-reason', apiKey: 'sk-test-1234567890',
-    dataScope: 'diff-and-errors', allowReviewDiff:true, allowReviewTests:true, reasoningEffort: 'medium',
+    reasoningEffort: 'medium',
   })
 
   // Route 1a: unevaluated + passed (large-change) 无 diff 时 0ms 本地返回，拒绝 false-green

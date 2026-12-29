@@ -18,7 +18,6 @@ import { observeNode, observeUnittest, observePytest } from './evidence.mjs'
 import { runGate, stateFor, detect } from './gate-core.mjs'
 import { getGitStatusSync } from './git-status-cache.mjs'
 import { protectionFor, publishProtection } from './project-store.mjs'
-import { resolveGoalDrift } from './qa-assistant.mjs'
 import { runtimeKey, isSafeNodeSubsetEntry } from './smart-schedule.mjs'
 import { git, hash, localFile, testNames } from './task-assets.mjs'
 import {
@@ -322,9 +321,6 @@ export function advanceBaseline(projectRoot, options = {}) {
         previousBaselineId: existing.id,
       }, { overwrite: true })
       clearStaleMarkers(st)
-      if (typeof options.reason === 'string' && options.reason.trim()) {
-        try { resolveGoalDrift(root, 'baseline-related', { action: 'resolve', note: '基线已全量推进归档。原因：' + options.reason.trim() }) } catch {}
-      }
       return {
         decision: 'pass',
         reason: 'baseline-advanced',
@@ -485,9 +481,6 @@ export function advanceBaseline(projectRoot, options = {}) {
     executedFilesCount: runFiles.length,
   }, { overwrite: true })
   clearStaleMarkers(st)
-  if (typeof options.reason === 'string' && options.reason.trim()) {
-    try { resolveGoalDrift(root, 'baseline-related', { action: 'resolve', note: '基线已增量推进归档。原因：' + options.reason.trim() }) } catch {}
-  }
 
   const reason = runFiles.length === 0 ? 'baseline-carried-forward' : 'baseline-advanced'
   const scope = runFiles.length === 0 ? 'none' : runFiles.length === allTestFiles.length ? 'full' : 'subset'
@@ -720,13 +713,6 @@ export function approveBaselineFiles(projectRoot, options = {}) {
       at: new Date().toISOString(),
     },
   }, { overwrite: true })
-
-  try {
-    resolveGoalDrift(root, 'baseline-related', {
-      action: 'resolve',
-      note: `已定向批准测试文件（${targetFiles.join(', ')}）。原因：${reasonText}`,
-    })
-  } catch {}
 
   return {
     decision: 'pass',

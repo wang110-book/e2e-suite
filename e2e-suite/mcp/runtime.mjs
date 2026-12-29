@@ -15,13 +15,11 @@ import { batchFeedback } from '../lib/feedback.mjs'
 import { findRoot, status, reset, stateFor } from '../lib/gate-core.mjs'
 import { getGitStatusAsync, invalidateGitStatusCache } from '../lib/git-status-cache.mjs'
 import { discoverFamily, buildPlan, readSkillContent } from '../lib/family.mjs'
-import { resolveGoalDrift } from '../lib/qa-assistant.mjs'
-import { isToolEnabled, packForTool, TOOL_PACK_LABELS } from '../lib/modules-store.mjs'
 import { detectHost } from '../lib/host-compat.mjs'
 import { pickFolder } from './folder-picker.mjs'
 import { recentChoices } from './antigravity-projects.mjs'
 
-export const SERVER = { name: 'e2e-suite', version: '1.4.9' }
+export const SERVER = { name: 'e2e-suite', version: '1.5.0' }
 export const CHATGPT_MIME_TYPE = 'text/html+skybridge'
 
 const EXTRA_TOOLS = [
@@ -60,8 +58,7 @@ const TOOLS = [...projectTools, ...EXTRA_TOOLS]
 const DAILY_TOOLS = new Set(['project_overview', 'baseline_prepare', 'project_run', 'task_start', 'task_get', 'task_verify', 'run_detail'])
 const WORKER_TOOLS = new Set([
   'project_run', 'baseline_prepare', 'test_gate_run',
-  'task_start', 'task_verify', 'task_characterize', 'task_repair',
-  'task_backfill', 'task_correct_test', 'task_probe',
+  'task_start', 'task_verify',
 ])
 const PICKER_TOOL = {
   name: 'project_pick_folder', description: '打开本机文件夹选择器，需用户亲自选择。',
@@ -93,8 +90,7 @@ function isInsideRoot(allowed, target) {
 
 function shouldUseWorker(name, args) {
   return WORKER_TOOLS.has(name) ||
-    (name === 'l5_assets' && ['verify', 'propose_and_verify'].includes(args?.action)) ||
-    (name === 'qa_assist' && ['diagnose', 'auto_draft_l5'].includes(args?.action)) ||
+    (name === 'qa_assist' && args?.action === 'diagnose') ||
     (name === 'modules_manage' && args?.action === 'skill_review')
 }
 
@@ -371,13 +367,6 @@ export function createMcpRuntime(options = {}) {
     if (name === 'project_reset' && !canUseAppUi()) {
       throw Error('仅在支持控制面板的本地桌面端可用；命令行请使用 test_gate_reset')
     }
-    const pack = packForTool(name)
-    if (pack) {
-      const checkRoot = projects.resolveProject(args)?.root || activeRootForPacks()
-      if (!isToolEnabled(checkRoot, name)) {
-        throw Error(`「${TOOL_PACK_LABELS[pack] || pack}」能力包已在当前项目关闭，请在测试门禁面板的「设置 → 功能模块」开启。`)
-      }
-    }
     if (name === 'project_recent' && canListRecent() && !Object.keys(args || {}).length) {
       return { recent: recent.list(roots) }
     }
@@ -405,8 +394,7 @@ export function createMcpRuntime(options = {}) {
       return {ok:true,cancelled:true,message:'已发送停止指令，正在终止测试进程'}
     }
     const isReadOverview = name === 'project_overview' && !['projects', 'folders', 'tasks'].includes(args?.view)
-    const isMutatingTool = ['project_run', 'test_gate_run', 'test_gate_reset', 'project_reset', 'baseline_prepare', 'task_backfill', 'task_repair', 'task_correct_test'].includes(name)
-      || (name === 'l5_assets' && ['apply', 'revert'].includes(args?.action))
+    const isMutatingTool = ['project_run', 'test_gate_run', 'test_gate_reset', 'project_reset', 'baseline_prepare'].includes(name)
     if ([...projectTools, ...projectAppTools].some(tool => tool.name === name)) {
       const project = projects.resolveProject(args)
       if (isReadOverview && project?.root && fs.existsSync(stateFor(project.root).markerPath)) {
@@ -445,15 +433,8 @@ export function createMcpRuntime(options = {}) {
     }
     if (name === 'test_gate_reset') {
       invalidateGitStatusCache(root)
-    const out = { projectRoot: root, ...reset(root), resolvedDriftCount: 0 }
-    if (args.reason && typeof args.reason === 'string' && args.reason.trim()) {
-      try {
-        const dr = resolveGoalDrift(root, 'baseline-related', { action: 'resolve', note: '基线已按核实结论重置归档。原因：' + args.reason.trim() })
-        out.resolvedDriftCount = dr.resolvedCount || 0
-      } catch {}
+      return { projectRoot: root, ...reset(root) }
     }
-    return out
-  }
     if (name === 'family_skills') {
       if (args?.skill !== undefined) return readSkillContent(root, args.skill)
       const all = discoverFamily(root, { includeDisabled: args?.include_disabled === true })
@@ -572,7 +553,7 @@ export function createMcpRuntime(options = {}) {
         const checkRoot = activeRootForPacks()
         const chatgpt = isChatGptClient()
         const visibleCatalog = catalog
-          .filter(t => isToolVisibleInCatalog(t.name, checkRoot) && isToolEnabled(checkRoot, t.name))
+          .filter(t => isToolVisibleInCatalog(t.name, checkRoot))
           .map(t => chatgpt ? decorateToolForChatGpt(t, false) : t)
         const appTools = canUseAppUi() && env.E2E_SUITE_TOOLSET !== 'daily'
           ? projectAppTools.map(t => chatgpt ? decorateToolForChatGpt(t, true) : t)

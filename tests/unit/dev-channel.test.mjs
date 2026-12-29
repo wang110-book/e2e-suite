@@ -84,36 +84,33 @@ test('跨平台共享契约：模拟 ZCode 进程写入项目设置与保护基�
     return JSON.parse(r.stdout.trim())
   }
   const base = 'file:///' + process.cwd().replaceAll('\\', '/') + '/e2e-suite'
-  // ZCode 进程：设置项目级 profile=strict，发布保护基线（含用例）
+  // ZCode 进程：设置项目级 gateMode=strict，发布保护基线（含用例）
   const zcRes = runAsHost('zcode-desktop', `
-    import { updateModulesConfig } from '${base}/lib/modules-store.mjs';
     import { publishProtection, settingsFor, protectionFor, changeSettings } from '${base}/lib/project-store.mjs';
-    import { modulesConfig } from '${base}/lib/modules-store.mjs';
     const root = ${JSON.stringify(proj)};
-    updateModulesConfig(root, { scope: 'project', toolPacks: { l5Assets: true, gateModel: true } });
-    changeSettings(root, null, { revision: settingsFor(root).revision, operationId: 'op-shared-1', scope: 'project', patch: { profile: 'strict', level: 4 } });
+    changeSettings(root, null, { revision: settingsFor(root).revision, operationId: 'op-shared-1', scope: 'project', patch: { gateMode: 'strict' } });
     publishProtection(root, { commit: 'a'.repeat(40), runner: 'node-test', cases: ['case-from-zcode'], failing: [], total: 1, skipped: 0 });
-    console.log(JSON.stringify({ profile: settingsFor(root).values.profile, level: settingsFor(root).values.level, cases: protectionFor(root).cases, l5Pack: modulesConfig(root).toolPacks.l5Assets }));
+    console.log(JSON.stringify({ gateMode: settingsFor(root).values.gateMode, cases: protectionFor(root).cases }));
   `)
-  assert.equal(zcRes.profile, 'strict')
+  assert.equal(zcRes.gateMode, 'strict')
   assert.deepEqual(zcRes.cases, ['case-from-zcode'])
 
-  // Antigravity 进程：读回完全相同的设置与基线，并追加用例到项目设置
+  // Antigravity 进程：读回完全相同的设置与基线
   const agRes = runAsHost('antigravity', `
     import { settingsFor, protectionFor } from '${base}/lib/project-store.mjs';
     const root = ${JSON.stringify(proj)};
-    console.log(JSON.stringify({ profile: settingsFor(root).values.profile, level: settingsFor(root).values.level, cases: protectionFor(root).cases }));
+    console.log(JSON.stringify({ gateMode: settingsFor(root).values.gateMode, cases: protectionFor(root).cases }));
   `)
-  assert.equal(agRes.profile, 'strict', 'Antigravity 必须读到 ZCode 设置的项目配置')
+  assert.equal(agRes.gateMode, 'strict', 'Antigravity 必须读到 ZCode 设置的项目配置')
   assert.deepEqual(agRes.cases, ['case-from-zcode'], 'Antigravity 必须读到 ZCode 建立的保护基线用例')
 
   // ChatGPT（HTTP 服务）进程：同样读到同一份数据
   const gptRes = runAsHost('chatgpt-apps', `
     import { settingsFor, protectionFor } from '${base}/lib/project-store.mjs';
     const root = ${JSON.stringify(proj)};
-    console.log(JSON.stringify({ profile: settingsFor(root).values.profile, cases: protectionFor(root).cases }));
+    console.log(JSON.stringify({ gateMode: settingsFor(root).values.gateMode, cases: protectionFor(root).cases }));
   `)
-  assert.equal(gptRes.profile, 'strict')
+  assert.equal(gptRes.gateMode, 'strict')
   assert.deepEqual(gptRes.cases, ['case-from-zcode'])
 })
 

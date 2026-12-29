@@ -13,7 +13,6 @@ import { createProjectService, projectTools } from '../../e2e-suite/mcp/project.
 import { createMcpRuntime } from '../../e2e-suite/mcp/runtime.mjs'
 import { runGate } from '../../e2e-suite/lib/gate-core.mjs'
 import { observedFailureNames } from '../../e2e-suite/lib/evidence.mjs'
-import { staticGateCheck, reportDefect, proposeCandidate, verifyCandidate } from '../../e2e-suite/lib/l5-assets.mjs'
 import { detectPluginLayout, checkChannelUpdate, applyChannelUpdate, applyPluginUpdate } from '../../e2e-suite/lib/plugin-update.mjs'
 import { preparePluginUpdate, applyPreparedUpdate, resolveDevSourceFromRegistry } from '../../e2e-suite/lib/plugin-update-service.mjs'
 import { renderContractBlock, disableSkill, enableSkill, applySkillPreset, discoverFamily } from '../../e2e-suite/lib/family.mjs'
@@ -135,7 +134,7 @@ test('P0-02: applyChannelUpdate(dev) refuses unknown/source layouts without dele
 })
 
 test('P1-01: modules_manage baseline_detail accepts id, gate_model accepts maxInputChars, projectTools stays under 13500 bytes', t => {
-  assert.equal(projectTools.length, 22)
+  assert.equal(projectTools.length, 15)
   assert.ok(Buffer.byteLength(JSON.stringify(projectTools), 'utf8') < 13500, 'projectTools 字节预算超限')
 
   const root = tmpProject({ 'package.json': '{"scripts":{"test":"node --test"}}' })
@@ -206,32 +205,10 @@ test('P1-04: test_case_detail rejects .env and symlinks outside root and redacts
     { action: 'check_update', channel: 'stable' },
     { action: 'apply_update', planToken: 'x.y' },
     { action: 'channel_info' },
-    { action: 'set_packs', scope: 'global', toolPacks: { gateModel: false } },
     { action: 'skill_import', scope: 'global', name: 'evil', content: '# hi' },
   ]) {
     assert.throws(() => httpSvc.call('modules_manage', { binding: hb, ...args }), /HTTP/)
   }
-})
-
-test('P1-05: L5 static gate blocks fs/net/urllib and assisted mode rejects verify/propose_and_verify', t => {
-  for (const content of [
-    "import fs from 'node:fs'; fs.readFileSync('/etc/passwd')",
-    "import http from 'node:http'; test('x', () => {})",
-    "import urllib.request\ndef test_x(): assert True",
-  ]) {
-    assert.equal(staticGateCheck('regression-test', { file: 'tests/a.test.mjs', content }).ok, false, content)
-  }
-  const root = tmpProject({ 'package.json': '{"scripts":{"test":"node --test"}}' })
-  t.after(() => cleanup(root))
-  const svc = createProjectService('s-p1-05', { defaultView: 'full' })
-  svc.bind([root])
-  const ov = svc.call('project_overview')
-  const binding = ov.project.binding
-  svc.call('settings_update', { binding, revision: ov.revision, operationId: 'op-assist', patch: { mode: 'assisted' } })
-  const { defect } = reportDefect(root, { summary: 'd', module: '.' })
-  const { candidate } = proposeCandidate(root, { kind: 'selection-rule', defectId: defect.id, module: '.', targets: ['a.test.mjs'] })
-  assert.throws(() => svc.call('l5_assets', { binding, action: 'verify', candidateId: candidate.id }), /辅助或关闭模式/)
-  assert.throws(() => svc.call('l5_assets', { binding, action: 'propose_and_verify', kind: 'selection-rule', module: '.', targets: ['a.test.mjs'] }), /辅助或关闭模式/)
 })
 
 test('P1-06/07/08: track affinity, stable name preservation, marker resolution, case rename safety, codex layout stability', async t => {
@@ -404,7 +381,9 @@ test('P2-03 & P3: diagnostics redacts common raw tokens and project.html fixes s
   assert.doesNotMatch(html, /function\s+buildDefectForm\b/)
 })
 
-test('MCP runtime: tools/list and callTool stay consistent for Antigravity, daily toolset, and restricted hosts', async () => {
+test('MCP runtime: tools/list and callTool stay consistent for Antigravity, daily toolset, and restricted hosts', async t => {
+  const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-mcp-smoke-'))
+  t.after(() => fs.rmSync(emptyDir, { recursive: true, force: true }))
   const NOT_ENABLED = /未在当前目录或宿主中启用/
   const initMsg = (id, params) => ({ jsonrpc: '2.0', id, method: 'initialize', params })
   const listMsg = id => ({ jsonrpc: '2.0', id, method: 'tools/list' })
@@ -438,7 +417,8 @@ test('MCP runtime: tools/list and callTool stay consistent for Antigravity, dail
       let seq = 10
       for (const name of listed) {
         if (name === 'project_pick_folder') continue // empty args would open a native OS folder dialog
-        const res = await rt.handleMessage(callMsg(seq++, name, {}))
+        const toolArgs = ['test_gate_run', 'test_gate_status', 'test_gate_reset'].includes(name) ? { project_root: emptyDir } : {}
+        const res = await rt.handleMessage(callMsg(seq++, name, toolArgs))
         assert.doesNotMatch(textOf(res), NOT_ENABLED, `Listed tool ${name} must not be rejected as disabled`)
       }
     } finally {
@@ -557,7 +537,7 @@ test('dev-channel reports source version, __global__ update works without projec
 
   // Single proposal form & collapsible grouped failure inspector in project.html
   const html = fs.readFileSync(path.join(REPO, 'e2e-suite/mcp/project.html'), 'utf8')
-  assert.equal((html.match(/<form\s+id="proposal"/g) || []).length, 1, 'project.html 只能有一个 <form id="proposal">')
+  assert.equal(html.includes('id="proposal"'), false, 'L5 提案弹窗已移除')
   assert.match(html, /fBox\.className = 'failure-box'/, 'failure-box 应保持存在')
   assert.match(html, /el\('details'\);\s*fBox\.className = 'failure-box'/, 'failure-box 应为可折叠 <details>')
   assert.match(html, /failure-group/, '应有分类折叠 failure-group')
@@ -577,13 +557,13 @@ test('live progress, one-click cancel_run, dynamic testCaseDetail, and green-run
   const { testCaseDetail, listTestCases } = await import('../../e2e-suite/mcp/project.mjs')
 
   // 1. Dynamic testCaseDetail resolves template-literal & string-concatenated case names (no 文件路径无效)
-  const detail = testCaseDetail(REPO, '', '补丁写入中断保留意图，重发只给恢复指引；历史失败来自无关方法，明确交接')
-  assert.equal(detail.file, 'tests/integration/repair-handoff.test.mjs')
-  assert.ok(detail.startLine >= 200)
-  assert.ok(detail.snippet.includes('补丁写入中断保留意图'))
+  const detail = testCaseDetail(REPO, '', 'Node planned method rejects comment-only after a full successful task run')
+  assert.equal(detail.file, 'tests/integration/method-evidence.test.mjs')
+  assert.ok(detail.startLine >= 1)
+  assert.ok(detail.snippet.includes('Node planned method rejects'))
   const all = listTestCases(REPO)
-  // Acorn AST eliminates false-positive test(...) matches inside fixture strings; ~499 real static cases remain.
-  assert.ok(all.filter(x => x.file).length >= 450, `expected >= 450 resolved cases, got ${all.filter(x => x.file).length}`)
+  // Acorn AST eliminates false-positive test(...) matches inside fixture strings.
+  assert.ok(all.filter(x => x.file).length >= 200, `expected >= 200 resolved cases, got ${all.filter(x => x.file).length}`)
 
   // 2. Green run review allows 'confirmed' & suggestRunReview defaults to 'confirmed' (never 'missed')
   const root = tmpProject({
@@ -625,7 +605,7 @@ test('live progress, one-click cancel_run, dynamic testCaseDetail, and green-run
     await rt.handleMessage({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { clientInfo: { name: 'Antigravity' }, capabilities: { extensions: { 'com.google.antigravity/ui': {}, 'io.modelcontextprotocol/ui': {} } } } })
     const ov = await rt.handleMessage({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'project_overview', arguments: { view: 'projects' } } })
     const binding = ov.result.structuredContent.projects[0].binding
-    const runPromise = rt.handleMessage({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'project_run', arguments: { binding, once: {} } } })
+    const runPromise = rt.handleMessage({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'project_run', arguments: { binding } } })
     await new Promise(r => setTimeout(r, 600))
     const control = (action,id)=>rt.handleMessage({jsonrpc:'2.0',id:4,method:'tools/call',params:{name:'modules_manage',arguments:{binding,action,id}}})
     const { progress } = (await control('run_progress')).result.structuredContent

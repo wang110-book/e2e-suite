@@ -60,20 +60,15 @@ export function repairBrief(task, binding, config, assets, guidance) {
     return result
   }
   if (task.reason==='characterization-required' || task.bootstrap?.status==='unprotected') {
-    return {...result,next:'task_characterize'}
+    return {...result,next:'review-baseline',hint:'当前项目缺少修改前测试基线，请先在原实现上补充独立测试并准备基线。'}
   }
   if (!last || task.reason==='awaiting-verification' || task.reason==='correction-not-applied') {
     take(result,'files',task.files)
     take(result,'checks',task.checks)
-    if (task.testPlan && task.autoBackfill!==false && Math.min(config.level,task.level)>=3) {
-      take(result,'testPlan',task.testPlan)
-      result.autoBackfill=task.testPlan[0].strategy!=='supply-matrix'
-    }
     if (task.committedRegressions?.length) {
       take(result,'committedRegressions',task.committedRegressions)
       result.hint = `当前提交已有 ${task.committedRegressions.length} 项提交前历史失败（已隔离且保留原基线），其余 ${task.protectedCases.length} 项绿灯用例继续受保护；请专注完成本任务，勿盲目修改无关代码。`
     }
-    if (task.autoBackfill===false) result.autoBackfill=false
     if (result.checks?.some(c=>c.behavior===result.title)) delete result.title
     return {...result,next:'task_verify'}
   }
@@ -101,34 +96,25 @@ export function repairBrief(task, binding, config, assets, guidance) {
     take(result,'conflicts',last.conflicts)
     take(result,'changedAssertions',last.changedAssertions)
     take(result,'outside',last.changes?.outside)
-    const blocked=task.stalled>=2 || !budget.remaining || Math.min(task.level,config.level)<4
-    const allowed=task.state==='repairable' && !blocked && last.related.length && task.files.length
-    if (task.state==='repairable' && blocked) {
-      result.recordedState=task.state
-      result.state='pending'
-      result.reason=!budget.remaining?'budget-exhausted':'manual-repair'
-    }
-    result.next=allowed?'task_repair':last.missing.length?'check-evidence':blocked?'stop-writing':'review'
+    const blocked=task.stalled>=2
+    const canFix=last.related.length && task.files.length && !blocked
+    result.next=canFix?'fix-in-workspace':last.missing.length?'check-evidence':blocked?'review':'review'
     if (task.reason==='historical-dependency') {
       result.next='review-dependency'
-      result.hint='当前方法可能依赖仍失败的历史用例。请核对调用关系和失败输入，补充边界用例并完整复验。不要修改未授权文件。'
+      result.hint='当前方法可能依赖仍失败的历史用例。请核对调用关系和失败输入，在工作区补充独立边界用例后调用 task_verify 复验。'
     } else if (task.reason==='boundary-review') {
       result.next='review-boundary'
-      result.hint='已有方法改动涉及未覆盖边界，暂未签发 verified。请确认是否为误改，或按独立业务预期调用 task_backfill / 新增独立测试覆盖后完整复验，不要根据当前实现猜测预期值。'
+      result.hint='已有方法改动涉及未覆盖边界，暂未签发 verified。请确认是否为误改，或按独立业务预期在工作区新增独立测试后调用 task_verify 复验。'
     } else if (a?.issues?.length) {
       result.next='check-evidence'
       result.hint='核对指定用例的实际调用与有效断言，按需求独立验证后复验。'
     } else if (last.conflicts?.length) {
       result.next='review-expectation'
       result.hint='开工预期与实现或测试冲突。请核对输入单位和原始样例，未采纳为已验证历史。'
-    } else if (task.expectationReview && Math.min(config.level,task.level)>=3) {
-      result.expectationReview=task.expectationReview
-      result.next='task_correct_test'
-    } else if (allowed) {
-      result.strategy=task.stalled || last.regressions.length || last.related.length>1 ||
-        task.files.length>1 || last.changes?.outside?.length || a?.unexpected?.length ? 'review-scope':'single-patch'
-      result.requireFailure=last.related.length!==1
-      result.requireFile=task.files.length!==1
+    } else if (canFix) {
+      result.hint='测试插件对项目仓库只读，请在当前工作区修复实现文件后调用 task_verify 复验。'
+    } else if (blocked) {
+      result.hint='同一失败已连续两次无改善，请先重新分析根因再继续修改。'
     }
     const focus=[...new Set([...last.regressions,...last.related,...last.missing,...(last.conflicts||[]),...(a?.issues||[]).map(i=>i.test)])]
     // Limit diagnostic values to scalar numbers/booleans. Do not send arbitrary business strings.
@@ -147,7 +133,7 @@ export function repairBrief(task, binding, config, assets, guidance) {
     })
     if (focus.length>5) (result.truncated ??= {}).focus=focus.length
     if (result.focus.some(f=>f.behavior===result.title)) delete result.title
-    if (allowed && task.methods.length > 1 && !task.testPlan?.some(p => p.sameAs)) {
+    if (canFix && task.methods.length > 1 && !task.testPlan?.some(p => p.sameAs)) {
       result.testHint = '多方法协同修复须用独立预期逐入口校验零值、边界与关键临界点，避免仅比较两端返回值相等。'
     }
     if (last.related.length && last.failureExcerpt?.length) result.failureExcerpt = last.failureExcerpt.slice(0, 4)
@@ -169,51 +155,7 @@ export function repairBrief(task, binding, config, assets, guidance) {
   return result
 }
 
-export function selectTarget(args,last,task) {
-  const choose=(key,list)=>{
-    if (args[key]!==undefined) return args[key]
-    if (list.length===1) return list[0]
-    refuse('ambiguous-target','请明确指定 '+key+'，不会从多个目标中推测。','select-target','task_repair',
-      {field:key,choices:list.slice(0,8),total:list.length})
-  }
-  return {...args,failure:choose('failure',last.related),file:args.edits===undefined ? choose('file',task.files) : undefined}
-}
-
-export function patchInputs(args) {
-  if (args.edits===undefined) return
-  const list=args.edits
-  if (['file','before','after'].some(k=>args[k]!==undefined) || !Array.isArray(list) ||
-    list.length<1 || list.length>8 || list.some(p=>!p || typeof p.file!=='string' ||
-      typeof p.before!=='string' || typeof p.after!=='string' ||
-      Object.keys(p).some(k=>!['file','before','after'].includes(k))) ||
-    new Set(list.map(p=>p.file)).size!==list.length) {
-    refuse('invalid-batch','请单独使用 edits，提供 1 至 8 个不同文件的 file、before 和 after。',
-      'review-patch','task_repair')
-  }
-}
-
 export function patchResults(edit, hashes) {
   return edit.edits.map(({file,before,after})=>({file,
     status:hashes[file]===after?'applied':hashes[file]===before?'unchanged':'modified'}))
-}
-
-export function repairRequest(task,args) {
-  patchInputs(args)
-  if (args.requestId===undefined) return
-  const id=args.requestId
-  if (typeof id!=='string' || !id.trim() || id.length>100 || /[\r\n\0]/.test(id)) throw Error('无效修复请求标识')
-  const key=hash(id.trim())
-  const fields=[args.revision,args.failure??null,args.file??null,args.before,args.after,args.reason]
-  if (args.edits!==undefined) fields.push(args.edits.map(({file,before,after})=>[file,before,after]))
-  const signature=hash(JSON.stringify(fields))
-  const pending=task.pendingEdit?.request
-  const done=task.history.findLast(h=>h.edit?.request?.key===key)
-  if (pending?.key===key || done) {
-    const request=done?.edit.request ?? pending
-    if (signature!==request.signature) refuse('request-reused','同一标识不能用于其他补丁。','refresh-task','task_get',{id:task.id})
-    return {receipt:{duplicate:true,executed:false,id:task.id,revision:task.revision,
-      runId:done?.runId,next:done?'task_get':'task_verify',
-      message:done?'历史操作收据，不代表当前验收通过。':'修复中断，请先完整验证，不得重放写入。'}}
-  }
-  return {key,signature}
 }

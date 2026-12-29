@@ -30,8 +30,8 @@ import { count, measure } from './task-cost.mjs'
 import {baselineAssertions,changedAssertions} from './assertion-history.mjs'
 import {redactDiagnostic} from './diagnostics.mjs'
 import { inheritedCoverage, stageSubsetCoverage } from './continuity.mjs'
-import { activeSelectionRules } from './l5-assets.mjs'
 import { testNames } from './task-assets.mjs'
+import { parseJsAst } from './code-ast.mjs'
 import { getGitStatusSync, invalidateGitStatusCache, readGitHeadFast } from './git-status-cache.mjs'
 import {
   computeTrackedConfigHash,
@@ -44,6 +44,8 @@ import {
 } from './test-cache.mjs'
 import {
   inspectTestHygiene,
+  checkTestCoupling,
+  checkTestSmells,
   checkTestRedundancy,
   computeCouplingMetrics,
 } from './test-hygiene.mjs'
@@ -187,8 +189,152 @@ export const FAKE_GREEN_REASONS = new Set(['no-tests-executed', 'missing-test-su
 export function shouldBlockFakeGreen(reason, values = {}) {
   if (!FAKE_GREEN_REASONS.has(reason)) return false
   if (process.env.E2E_SUITE_BLOCK_FAKE_GREEN === '1') return true
-  if (values?.profile === 'strict') return true
-  return values?.level === 5 && values?.mode === 'autonomous'
+  return values?.gateMode === 'strict'
+}
+
+function collectPatternNames(pattern, out) {
+  if (!pattern) return
+  if (pattern.type === 'Identifier' && pattern.name) out.add(pattern.name)
+  else if (pattern.type === 'AssignmentPattern') collectPatternNames(pattern.left, out)
+  else if (pattern.type === 'RestElement') collectPatternNames(pattern.argument, out)
+  else if (pattern.type === 'ObjectPattern') {
+    for (const prop of pattern.properties || []) collectPatternNames(prop.type === 'RestElement' ? prop.argument : prop.value, out)
+  } else if (pattern.type === 'ArrayPattern') {
+    for (const el of pattern.elements || []) collectPatternNames(el, out)
+  }
+}
+
+function extractPublicExports(file, source) {
+  const out = new Set()
+  if (!source) return out
+  if (/\.py$/i.test(file)) {
+    for (const line of source.split(/\r?\n/)) {
+      const m = /^(?:async\s+)?(?:def|class)\s+([A-Za-z]\w*)/.exec(line)
+      if (m && !m[1].startsWith('_')) out.add(m[1])
+    }
+    return out
+  }
+  const isTs = /\.[cm]?tsx?$/i.test(file)
+  if (isTs) {
+    for (const line of source.split(/\r?\n/)) {
+      const m = /^\s*export\s+(?:declare\s+)?(?:interface|type|enum|abstract\s+class)\s+([A-Za-z_$][\w$]*)/.exec(line)
+      if (m) out.add(m[1])
+    }
+  }
+  let ast = null
+  try { ast = parseJsAst(source, { filename: file }) } catch { ast = null }
+  if (ast && Array.isArray(ast.body)) {
+    for (const node of ast.body) {
+      if (node.type === 'ExportNamedDeclaration') {
+        const decl = node.declaration
+        if (decl) {
+          if (decl.id?.name) out.add(decl.id.name)
+          else if (decl.type === 'VariableDeclaration') {
+            for (const d of decl.declarations || []) collectPatternNames(d.id, out)
+          }
+        }
+        for (const s of node.specifiers || []) {
+          const name = s.exported?.name || s.exported?.value
+          if (name) out.add(String(name))
+        }
+      } else if (node.type === 'ExportDefaultDeclaration') {
+        out.add(node.declaration?.id?.name || 'default')
+      }
+    }
+    return out
+  }
+  for (const line of source.split(/\r?\n/)) {
+    const m = /^\s*export\s+(?:default\s+)?(?:declare\s+)?(?:async\s+)?(?:function\*?|const|let|var|class|abstract\s+class|interface|type|enum)\s+([A-Za-z_$][\w$]*)/.exec(line)
+    if (m) out.add(m[1])
+    const named = /^\s*export\s*\{([^}]+)\}/.exec(line)
+    if (named) {
+      for (const part of named[1].split(',')) {
+        const name = part.trim().split(/\s+as\s+/i).pop()?.trim()
+        if (name && /^[A-Za-z_$][\w$]*$/.test(name)) out.add(name)
+      }
+    }
+  }
+  return out
+}
+
+export function detectDroppedPublicExports(projectRoot, dirtyFiles = [], baseRef = 'HEAD') {
+  if (!projectRoot || !Array.isArray(dirtyFiles) || !dirtyFiles.length) return []
+  const ref = (typeof baseRef === 'string' && /^[A-Za-z0-9_./~^-]+$/.test(baseRef)) ? baseRef : 'HEAD'
+  const codeFiles = dirtyFiles.filter(f =>
+    /\.(?:[cm]?js|[cm]?ts|tsx|jsx|py)$/i.test(f) &&
+    !NS_TEST_JS.test(f.split('/').pop() || '') &&
+    !NS_TEST_PY.test(f.split('/').pop() || '') &&
+    !/(^|\/)(?:tests?|spec|__tests__|fixtures|mocks)\//i.test(f)
+  )
+  if (!codeFiles.length) return []
+  const dropped = new Set()
+  for (const file of codeFiles) {
+    const posix = file.replaceAll('\\', '/')
+    let before = ''
+    try {
+      const res = spawnSync('git', ['--no-optional-locks', 'show', `${ref}:./${posix}`], {
+        cwd: projectRoot, encoding: 'utf8', timeout: 8000, maxBuffer: 2 * 1024 * 1024, windowsHide: true,
+      })
+      if (res.status !== 0) continue
+      before = res.stdout || ''
+    } catch { continue }
+    const beforeExports = extractPublicExports(posix, before)
+    if (!beforeExports.size) continue
+    let after = ''
+    try {
+      after = fs.readFileSync(path.join(projectRoot, file), 'utf8')
+    } catch (e) {
+      if (e?.code !== 'ENOENT') continue
+    }
+    const afterExports = extractPublicExports(posix, after)
+    for (const sym of beforeExports) {
+      if (!afterExports.has(sym)) dropped.add(sym)
+    }
+  }
+  return [...dropped].sort()
+}
+
+export function planSmartMilestone({
+  protection,
+  cachePlan,
+  runner,
+  safeSubsetEntry = false,
+  entryChanged = false,
+  effectiveRisk = null,
+  droppedExports = [],
+  hasUntrackedNonCodeAsset = false,
+  frozenTest = false,
+  checkIssue = null,
+  dirtyFiles = [],
+  isNonTriggerDoc = () => false,
+  isTestFile = () => false,
+} = {}) {
+  if (!protection) return { action: 'full', escalationReason: 'no-protection-baseline' }
+  if (!['node-test', 'pytest', 'unittest'].includes(runner) || (runner === 'node-test' && !safeSubsetEntry)) {
+    return { action: 'full', escalationReason: 'runner-subset-unsafe' }
+  }
+  if (!cachePlan?.ready) return { action: 'full', escalationReason: 'file-cache-unavailable' }
+  if (cachePlan.configChanged || entryChanged) return { action: 'full', escalationReason: 'config-or-entry-changed' }
+  if (effectiveRisk || (Array.isArray(droppedExports) && droppedExports.length > 0) || hasUntrackedNonCodeAsset) {
+    return { action: 'full', escalationReason: 'high-risk-or-untracked-asset' }
+  }
+  if (frozenTest || checkIssue === 'frozen-test') return { action: 'full', escalationReason: 'frozen-test-changed' }
+  if (checkIssue && !['no-current-delta', 'docs-only', 'new-test-required'].includes(checkIssue)) {
+    return { action: 'full', escalationReason: 'delivery-check-issue' }
+  }
+  const allTests = new Set(cachePlan.allTestFiles || [])
+  const knownDeps = cachePlan.knownDeps instanceof Set ? cachePlan.knownDeps : new Set(cachePlan.knownDeps || [])
+  const hasUntrackedCode = (dirtyFiles || []).some(f =>
+    !isNonTriggerDoc(f) && !allTests.has(f) && !isTestFile(f) && !knownDeps.has(f)
+  )
+  if (hasUntrackedCode) return { action: 'full', escalationReason: 'untracked-code-file' }
+  const stale = Array.isArray(cachePlan.staleFiles) ? cachePlan.staleFiles : []
+  if (stale.length === 0) return { action: 'reuse', escalationReason: null, targets: [] }
+  const total = Array.isArray(cachePlan.allTestFiles) ? cachePlan.allTestFiles.length : 0
+  if (total > 0 && stale.length / total >= 0.7) {
+    return { action: 'full', escalationReason: 'blast-radius-exceeded' }
+  }
+  return { action: 'closure', escalationReason: null, targets: stale }
 }
 
 export function checkNamespace(rel, opts = {}) {
@@ -920,31 +1066,6 @@ function isSafeTargetRel(projectRoot, f) {
   return abs.startsWith(root + path.sep) && fs.existsSync(abs)
 }
 
-function applyL5SelectionRules(projectRoot, dirtyFiles, plan, selected) {
-  // A missing map means full coverage. Learned targets can only extend a known subset.
-  if (!selected) return null
-  const rules = activeSelectionRules(projectRoot)
-  if (!rules.length || !dirtyFiles.length) return selected
-  const matched = rules.filter(r => r.module === '.' || dirtyFiles.some(f => f === r.module || f.startsWith(r.module + '/')))
-  if (!matched.length) return selected
-  const extraTargets = [...new Set(matched.flatMap(r => Array.isArray(r.targets) ? r.targets : []))]
-  if (!extraTargets.length || extraTargets.some(f => !isSafeTargetRel(projectRoot, f))) return null
-  if (plan.runner === 'pytest') {
-    const baseTargets = selected ? (selected.targets || selected.args.slice(plan.test.args.length).filter(a => a !== '--')) : null
-    if (!baseTargets?.length) return null
-    const allTargets = [...new Set([...(baseTargets || []), ...dirtyFiles.filter(f => NS_TEST_PY.test(f.split('/').pop() || '') && isSafeTargetRel(projectRoot, f)), ...extraTargets])].sort()
-    return { args: ['-m', 'pytest', '-vv', '--no-header', '-rf', '--', ...allTargets], targets: allTargets, note: `${allTargets.length} 个目标（含 L5 规则）` }
-  }
-  if (plan.runner === 'node-test') {
-    if (!isSafeNodeSubsetEntry(projectRoot)) return null
-    const baseTargets = selected?.targets || null
-    if (!baseTargets?.length) return null
-    const allTargets = [...new Set([...(baseTargets || []), ...dirtyFiles.filter(f => NS_TEST_JS.test(f.split('/').pop() || '') && isSafeTargetRel(projectRoot, f)), ...extraTargets])].sort()
-    return { cmd: process.execPath, args: ['--test', ...allTargets.map(f => './' + f)], targets: allTargets, note: `${allTargets.length} 个目标（含 L5 规则）` }
-  }
-  return selected
-}
-
 const sig = (s) => crypto.createHash('sha1').update(s).digest('hex')
 
 // ── 基线 ────────────────────────────────────────────────────────────────
@@ -1153,23 +1274,21 @@ export function runGate(projectRoot, options = {}) {
       messages: [error.message] }
   }
   const { values, sources, revision, capabilities } = config
+  const gateMode = values.gateMode || 'smart'
   const delivery = !options.taskId && !options.prepare && !options.ci && !options.feedbackOnly &&
-    (options.delivery === true || ((!options.force || options.trigger === 'background-card') && values.deliveryMode === 'adaptive'))
+    (options.delivery === true || ((!options.force || options.trigger === 'background-card') && gateMode === 'smart'))
   let hasProtectionBaseline = false
   if (delivery && options.delivery !== true) {
     try { hasProtectionBaseline = Boolean(protectionFor(projectRoot)) } catch { hasProtectionBaseline = false }
   }
   const escalateAdaptiveStrict = delivery && (options.delivery === true || hasProtectionBaseline)
-  const strict = options.entryChanged || escalateAdaptiveStrict || options.ci || !!options.taskId || values.profile === 'strict'
+  const strict = options.entryChanged || escalateAdaptiveStrict || options.ci || !!options.taskId || gateMode === 'strict'
   // 不限时（UNLIMITED_BUDGET_MS）仅在手动运行 / 建基线 / 后台任务下生效；自动收工回落安全上限防卡死
   const UNL = 2147483647
   const canUnlimited = Boolean(options.force || options.prepare || options.ci || options.parentRunId || options.taskId)
   const effBudgetMs = values.foregroundBudgetMs === UNL ? (canUnlimited ? null : Math.max(600000, 1200000)) : values.foregroundBudgetMs
   const policy = { values, sources, revision, capabilities, strict: !!strict,
     budgetMs: options.ci ? null : effBudgetMs }
-  if (!options.prepare && !options.force && !options.ci && !capabilities.automatic) {
-    return { decision: 'pass', reason: 'automation-disabled', testResult: 'not-run', scope: 'none', policy }
-  }
   const started = Date.now()
   const attempts = []
   const deadline = started + (policy.budgetMs == null ? (options.ci ? Infinity : 86400000) : policy.budgetMs)
@@ -1210,6 +1329,7 @@ export function runGate(projectRoot, options = {}) {
         ...(result.duplicate ? { duplicate: true } : {}),
         ...(result.skippedRepeat ? { skippedRepeat: true } : {}),
         ...(result.redundancyWarnings?.length ? { redundancyWarnings: result.redundancyWarnings } : {}),
+        ...(result.hygieneWarnings?.length ? { hygieneWarnings: result.hygieneWarnings } : {}),
         ...(result.couplingMetrics ? { couplingMetrics: result.couplingMetrics } : {}),
         issue: result.issue, repeatOf: result.repeatOf, missingCases: result.missingCases, changedAssertions:result.changedAssertions, assetChanges:result.assetChanges, parentRunId: options.parentRunId,
         referenceOnly: Boolean(context.runnerChangedBypass), messages: context.runnerChangedBypass ? [context.runnerChangedMessage, ...(result.messages || [])] : result.messages, protectedFile: result.protectedFile, reviewFiles:result.reviewFiles, nextAction:result.nextAction, hazards:result.hazards, nsWarnings:result.nsWarnings, taskId: options.taskId, passed: result.passed, methodEvidence: result.methodEvidence,
@@ -1276,7 +1396,7 @@ export function runGate(projectRoot, options = {}) {
         context.clearMarker()
         invalidateGitStatusCache(projectRoot)
       }
-      const fullPassed = scope === 'full' && testResult === 'passed' &&
+      const fullPassed = (scope === 'full' || context.schedule?.reason === 'smart-milestone-closure') && testResult === 'passed' &&
         (decision === 'pass' || (decision === 'unevaluated' && FULL_PASSED_DELIVERY_ESCALATIONS.has(reason)))
       if (fullPassed && !context.feedbackOnly && !context.gitError &&
           !context.runnerChangedBypass && !options.plan) context.finishEdit?.()
@@ -1391,8 +1511,10 @@ function evaluateGate(projectRoot, context) {
       : reason === 'flaky-rerun-clear' ? 'flaky' : 'failed'
     const scope = !evidence ? 'none' : selection ? 'subset' : 'full'
     const result = { decision, reason, testResult, scope, ...extra,
+      ...(context.droppedExports?.length && !extra.droppedExports ? { droppedExports: context.droppedExports } : {}),
       ...(context.diffCoverage && !extra.diffCoverage ? { diffCoverage: context.diffCoverage } : {}),
       ...(context.redundancyWarnings?.length && !extra.redundancyWarnings ? { redundancyWarnings: context.redundancyWarnings } : {}),
+      ...(context.hygieneWarnings?.length && !extra.hygieneWarnings ? { hygieneWarnings: context.hygieneWarnings } : {}),
       ...(context.couplingMetrics && !extra.couplingMetrics ? { couplingMetrics: context.couplingMetrics } : {}),
       ...(evidence ? { evidence } : {}), ...(nsWarnings.length ? { nsWarnings } : {}) }
     if (extra.runner && !ci) {
@@ -1437,6 +1559,7 @@ function evaluateGate(projectRoot, context) {
         if (committed.length) {
           for (const file of committed) if (!dirtyFiles.includes(file)) dirtyFiles.push(file)
           context.committedEdit = true
+          context.obligationSince = since
         }
       }
     }
@@ -1453,16 +1576,19 @@ function evaluateGate(projectRoot, context) {
   context.commit ??= headRevision(projectRoot)
   const plan = injectedPlan || detect(projectRoot, { allowEmpty: !!context.bootstrap })
   const risk = riskReason(dirtyFiles)
-  context.schedule = { risk: risk ? 'high' : 'normal', reason: context.prepare ? 'prepare' : strict ? 'strict'
-    : full || context.committedEdit || policy.values.testScope === 'full' ? 'full-requested' : risk || 'unmapped' }
+  const gateMode = policy.values.gateMode || 'smart'
+  context.schedule = { risk: risk ? 'high' : 'normal', reason: 'unmapped' }
   try { context.protection = protectionFor(projectRoot) }
   catch (error) { return R('unevaluated', 'invalid-protection', { messages: [error.message] }) }
   const protection = context.protection
+  const isDeliveryFull = Boolean(context.delivery && (context.explicitDelivery || protection))
+  context.schedule.reason = context.prepare ? 'prepare' : gateMode === 'strict' ? 'strict'
+    : full || isDeliveryFull || context.committedEdit ? 'full-requested' : risk || 'unmapped'
   if (context.delivery) {
     const check = inspectDelivery(projectRoot, protection, context.commit, risk, context.gitSnap)
-    if (!force && !dirtyFiles.length && ['no-current-delta','docs-only'].includes(check.issue)) return R('pass','clean-turn')
+    if (!force && !dirtyFiles.length && !context.explicitDelivery && ['no-current-delta','docs-only','missing-revision'].includes(check.issue)) return R('pass','clean-turn')
     context.check = check
-    if (!context.explicitDelivery && check.issue === 'baseline-required') {
+    if (!context.explicitDelivery && (check.issue === 'baseline-required' || check.issue === 'missing-revision')) {
       context.adaptiveFallback = true
     }
     context.schedule.delivery = check.issue
@@ -1572,16 +1698,34 @@ function evaluateGate(projectRoot, context) {
     try { fs.unlinkSync(st.baselinePath) } catch {}
   }
 
+  const exportBaseRef = context.committedEdit && context.obligationSince ? context.obligationSince : 'HEAD'
+  const droppedExports = (!ci && !context.prepare && !context.feedbackOnly && dirtyFiles.length > 0 && context.commit)
+    ? detectDroppedPublicExports(projectRoot, dirtyFiles, exportBaseRef)
+    : []
+  if (droppedExports.length > 0) {
+    context.droppedExports = droppedExports
+    if (gateMode === 'strict' && !context.taskId && !context.prepare) {
+      return R('block', 'public-api-removed', {
+        runner: plan.runner,
+        droppedExports,
+        messages: [`严格模式拦截：检测到公开导出接口被移除且未重新导出：${droppedExports.slice(0, 6).join('、')}`],
+      })
+    }
+  }
   const expected = expectedTests(projectRoot, dirtyFiles, plan.runner)
   if (ci && context.replayFile && !expected.includes(context.replayFile)) expected.push(context.replayFile)
 
-  // TIA：pytest/go/node-test 能把脏文件映射到测试目标；叠加已验证的 L5 选测规则；映射不全 → 安全侧全量（只多跑不漏跑）
+  // TIA：pytest/go/node-test 能把脏文件映射到测试目标；映射不全 → 安全侧全量（只多跑不漏跑）
   let testStep = plan.test
   const moduleRel = path.relative(context.workspace || projectRoot, projectRoot) || '.'
+  const isMilestone = Boolean(context.explicitDelivery || context.committedEdit)
+  const isSmartMode = gateMode === 'smart'
+  const isStandardMode = gateMode === 'standard'
+  const isStrictMode = gateMode === 'strict'
   // Explicit verification scope takes precedence over all speculative shortcuts.
-  const requireFull = full || context.taskId || context.explicitDelivery || context.entryChanged ||
-    policy.values.profile === 'strict' || policy.values.testScope === 'full'
-  const isAutoStop = !requireFull && !force && !ci && !context.prepare && !context.taskId && !context.explicitDelivery && !context.committedEdit && !injectedPlan && !context.feedbackOnly
+  const requireFull = Boolean(full || context.taskId || context.entryChanged || isStrictMode || (isStandardMode && isMilestone))
+  const isAutoStop = Boolean(!requireFull && !force && !ci && !context.prepare && !context.taskId && !isMilestone && !injectedPlan && !context.feedbackOnly)
+  const isSmartMilestone = Boolean(isSmartMode && isMilestone && !full && !context.taskId && !ci && !context.prepare && !injectedPlan && !context.feedbackOnly)
   const lastRunForSelect = plan.runner === 'node-test' ? listRuns(context.workspace || projectRoot, { limit: 1 }).items[0] : null
   const allowBaseSelect = plan.runner !== 'node-test' ||
     Boolean(protection || fs.existsSync(st.everGreenPath) || lastRunForSelect?.reason === 'test-timeout')
@@ -1602,13 +1746,11 @@ function evaluateGate(projectRoot, context) {
   // Prioritize warm runtime dependency graph (file-cache) over naive filename-stem plan.select
   // for Python runners so transitive imports are never missed.
   const preferWarmFileCache = Boolean(
-    isAutoStop &&
+    (isAutoStop || isSmartMilestone) &&
     !requireFull &&
     (plan.runner === 'pytest' || plan.runner === 'unittest') &&
     context.runtime &&
-    context.trackedConfigHash &&
-    policy.values.profile !== 'strict' &&
-    policy.values.testScope !== 'full'
+    context.trackedConfigHash
   )
   let precomputedCachePlan = null
   if (preferWarmFileCache) {
@@ -1632,10 +1774,9 @@ function evaluateGate(projectRoot, context) {
     } catch {}
   }
 
-  const baseSelected = !context.feedbackOnly && !precomputedCachePlan && context.schedule.reason === 'unmapped' && allowBaseSelect && plan.select
+  const baseSelected = !isSmartMilestone && !isStrictMode && !context.feedbackOnly && !precomputedCachePlan && context.schedule.reason === 'unmapped' && allowBaseSelect && plan.select
     ? plan.select(projectRoot, dirtyFiles, context.gitSnap) : null
-  const selected = !context.feedbackOnly && !precomputedCachePlan && context.schedule.reason === 'unmapped'
-    ? applyL5SelectionRules(projectRoot, dirtyFiles, plan, baseSelected) : baseSelected
+  const selected = baseSelected
   if (selected && selected.args) {
     context.schedule.reason = 'affected'
     testStep = { ...plan.test, ...(selected.cmd ? { cmd: selected.cmd } : {}), args: selected.args }
@@ -1721,8 +1862,7 @@ function evaluateGate(projectRoot, context) {
           prev?.verifiedFiles && fileHashes)) return false
         if ((prev.protection?.id || null) !== (protection?.id || null)) return false
         if (context.verifiedEnvKey && prev.verifiedEnvKey && prev.verifiedEnvKey !== context.verifiedEnvKey) return false
-        if (prev.policy?.values?.profile !== policy.values.profile) return false
-        if (prev.policy?.values?.deliveryMode !== policy.values.deliveryMode) return false
+        if ((prev.policy?.values?.gateMode || 'smart') !== gateMode) return false
         const prevFiles = prev.verifiedFiles
         if (typeof prevFiles !== 'object' || Array.isArray(prevFiles)) return false
         for (const rel of dirtyFiles) {
@@ -1805,15 +1945,13 @@ function evaluateGate(projectRoot, context) {
   const canUseFileCache = Boolean(
     !cachePlan &&
     !selection &&
-    isAutoStop &&
+    (isAutoStop || isSmartMilestone) &&
     !requireFull &&
     ['node-test', 'unittest', 'pytest'].includes(plan.runner) &&
     (plan.runner !== 'node-test' || isSafeNodeSubsetEntry(projectRoot)) &&
     context.runtime &&
     context.trackedConfigHash &&
-    policy.values.profile !== 'strict' &&
-    policy.values.testScope !== 'full' &&
-    (!context.delivery || (context.check?.issue && context.check.issue !== 'frozen-test' && context.check.issue !== 'new-test-required'))
+    (!context.delivery || (isSmartMilestone && context.check?.issue !== 'frozen-test') || (context.check?.issue !== 'frozen-test' && (!context.explicitDelivery || context.check?.issue !== 'new-test-required')))
   )
   if (canUseFileCache) {
     try {
@@ -1830,7 +1968,59 @@ function evaluateGate(projectRoot, context) {
     } catch { cachePlan = null }
   }
 
-  if (!selection && cachePlan?.ready) {
+  // 智能模式里程碑：6 条硬安全红线校验；全部通过则跑 100% staleFiles 闭环（绝不截断），否则安全升档全量
+  if (!selection && isSmartMilestone) {
+    const knownDeps = cachePlan?.knownDeps || new Set()
+    const allTestSet = new Set(cachePlan?.allTestFiles || [])
+    const hasUntrackedNonCodeAsset = dirtyFiles.some(f =>
+      !isNonTriggerDoc(f) && !knownDeps.has(f) && !allTestSet.has(f) &&
+      !/\.(?:[cm]?js|jsx|[cm]?ts|tsx|py)$/i.test(f)
+    )
+    const milestoneDecision = planSmartMilestone({
+      protection,
+      cachePlan,
+      runner: plan.runner,
+      safeSubsetEntry: plan.runner !== 'node-test' || isSafeNodeSubsetEntry(projectRoot),
+      entryChanged: Boolean(context.entryChanged),
+      effectiveRisk: risk,
+      droppedExports,
+      hasUntrackedNonCodeAsset,
+      frozenTest: context.check?.issue === 'frozen-test',
+      checkIssue: context.check?.issue || null,
+      dirtyFiles,
+      isNonTriggerDoc,
+      isTestFile: f => NS_TEST_JS.test(f.split('/').pop() || '') || NS_TEST_PY.test(f.split('/').pop() || ''),
+    })
+    const buildMilestoneSel = (targets, note) => plan.runner === 'node-test'
+      ? { cmd: process.execPath, args: ['--test', ...targets.map(f => './' + f)], targets, note }
+      : plan.runner === 'pytest'
+        ? { args: ['-m', 'pytest', '-vv', '--no-header', '-rf', '--', ...targets], targets, note }
+        : { args: [...plan.test.args, '--', ...targets], targets, note }
+    if (milestoneDecision.action === 'reuse') {
+      clearMarker()
+      context.finishEdit?.()
+      return R('pass', 'verified-unchanged', {
+        duplicate: true,
+        runner: plan.runner,
+        messages: [`智能里程碑校验通过：所有 ${(cachePlan?.freshFiles || []).length} 个测试文件的依赖内容、环境与配置均未变化（file-cache 闭环命中），已跳过重复跑测。`],
+      })
+    }
+    if (milestoneDecision.action === 'closure' && milestoneDecision.targets?.length) {
+      const note = `智能里程碑闭环：${milestoneDecision.targets.length}/${cachePlan.allTestFiles.length} 个受影响测试（100% 闭环执行，无预算截断）`
+      const sel = buildMilestoneSel(milestoneDecision.targets, note)
+      selection = sel
+      testStep = { ...plan.test, ...(sel.cmd ? { cmd: sel.cmd } : {}), args: sel.args }
+      context.schedule.reason = 'smart-milestone-closure'
+      context.adaptiveFallback = true
+      context.smartSubset = true
+      log(st, `智能调度（smart-milestone-closure）：${note}`)
+    } else {
+      context.schedule.escalationReason = milestoneDecision.escalationReason
+      log(st, `智能里程碑升档全量（${milestoneDecision.escalationReason}）`)
+    }
+  }
+
+  if (!selection && !isSmartMilestone && cachePlan?.ready) {
     const { staleFiles, freshFiles, allTestFiles, budgetedFiles, estimatedMs, configChanged } = cachePlan
     const knownDeps = cachePlan.knownDeps || new Set()
     const hasUntrackedNonCodeAsset = dirtyFiles.some(f =>
@@ -1845,7 +2035,7 @@ function evaluateGate(projectRoot, context) {
         ? { args: ['-m', 'pytest', '-vv', '--no-header', '-rf', '--', ...targets], targets, note }
         : { args: [...plan.test.args, '--', ...targets], targets, note }
     if (staleFiles.length === 0 && !hasUntrackedNonCodeAsset) {
-      if (context.delivery && context.check?.issue && context.check.issue !== 'frozen-test' && context.check.issue !== 'new-test-required') {
+      if (context.delivery && context.check?.issue && context.check.issue !== 'frozen-test' && (context.explicitDelivery || !['new-test-required', 'baseline-required', 'missing-revision'].includes(context.check.issue))) {
         return R('unevaluated', 'verified-unchanged', {
           duplicate: true,
           testResult: 'passed',
@@ -1884,7 +2074,7 @@ function evaluateGate(projectRoot, context) {
         context.adaptiveFallback = true
         context.smartSubset = true
         log(st, `智能调度（${context.schedule.reason}）：${note}`)
-      } else if (isSlowSuite && effectiveStaleMs > bgThreshold && !configChanged &&
+      } else if (isSmartMode && isSlowSuite && effectiveStaleMs > bgThreshold && !configChanged &&
                  effectiveBudgeted.length > 0 && effectiveBudgeted.length < staleFiles.length && effectiveBudgeted.length <= 8) {
         const note = `预算优先快验：${effectiveBudgeted.length}/${staleFiles.length} 个高优受影响测试`
         const sel = buildFileSel(effectiveBudgeted, note)
@@ -1898,15 +2088,14 @@ function evaluateGate(projectRoot, context) {
     }
   }
 
-  // 冷缓存回退（!cachePlan?.ready）：仅在尚无按文件依赖缓存时启用静态直接关联/核心单测快验
-  if (!selection && !cachePlan?.ready && isAutoStop && isSlowSuite &&
-      policy.values.profile !== 'strict' && policy.values.testScope !== 'full' && !effectiveRisk &&
+  // 冷缓存回退（!cachePlan?.ready）：仅在智能模式尚无按文件依赖缓存时启用静态直接关联/核心单测快验
+  if (!selection && !cachePlan?.ready && isAutoStop && isSmartMode && isSlowSuite && !effectiveRisk &&
       Boolean(protection || fs.existsSync(st.everGreenPath)) &&
-      (!context.delivery || (context.check?.issue && context.check.issue !== 'frozen-test' && context.check.issue !== 'new-test-required'))) {
+      (!context.delivery || (isSmartMilestone && context.check?.issue !== 'frozen-test') || (context.check?.issue !== 'frozen-test' && (!context.explicitDelivery || context.check?.issue !== 'new-test-required')))) {
     const baseDirect = plan.runner === 'node-test'
       ? collectSmartNodeTargets(projectRoot, activeSeedFiles, { mode: 'direct', maxRatio: 0.45, requireAllCovered: true, gitSnap: context.gitSnap })
       : (plan.runner === 'pytest' || plan.runner === 'unittest') ? plan.select?.(projectRoot, activeSeedFiles) : null
-    const smartDirect = applyL5SelectionRules(projectRoot, activeSeedFiles, plan, baseDirect)
+    const smartDirect = baseDirect
     if (smartDirect?.args) {
       selection = smartDirect
       testStep = { ...plan.test, ...(smartDirect.cmd ? { cmd: smartDirect.cmd } : {}), args: smartDirect.args }
@@ -1917,11 +2106,10 @@ function evaluateGate(projectRoot, context) {
     }
   }
 
-  // 冷缓存回退（!cachePlan?.ready）：慢套件核心模块日常编辑 → 优先跑匹配的核心单测快验
-  if (!selection && !cachePlan?.ready && isAutoStop && fullMs !== null && fullMs >= rerunThreshold &&
-      policy.values.profile !== 'strict' && policy.values.testScope !== 'full' &&
+  // 冷缓存回退（!cachePlan?.ready）：智能模式慢套件核心模块日常编辑 → 优先跑匹配的核心单测快验
+  if (!selection && !cachePlan?.ready && isAutoStop && isSmartMode && fullMs !== null && fullMs >= rerunThreshold &&
       Boolean(protection || fs.existsSync(st.everGreenPath)) &&
-      (!context.delivery || (context.check?.issue && context.check.issue !== 'frozen-test' && context.check.issue !== 'new-test-required'))) {
+      (!context.delivery || (isSmartMilestone && context.check?.issue !== 'frozen-test') || (context.check?.issue !== 'frozen-test' && (!context.explicitDelivery || context.check?.issue !== 'new-test-required')))) {
     const markedList = marker ? marker.split('\n').filter(Boolean) : []
     const smokeSeed = deltaFiles?.length
       ? deltaFiles
@@ -1992,9 +2180,32 @@ function estimateExpectedTotal(projectRoot, workspace, protection, selection, ex
   return null
 }
 
-  // 建议性重复测试重叠检查（仅对本轮新增测试文件运行，绝不改变门禁 verdict）
+  // 建议性测试卫生与重复重叠检查（绝不改变门禁 verdict）
   if (!ci && !context.prepare && !context.feedbackOnly && process.env.TEST_GATE_HYGIENE !== '0' && dirtyFiles.length) {
     try {
+      const dirtyTestFiles = dirtyFiles
+        .filter(f => NS_TEST_JS.test(path.posix.basename(f)) || NS_TEST_PY.test(path.posix.basename(f)))
+        .slice(0, 20)
+      const hygieneList = []
+      for (const rel of dirtyTestFiles) {
+        if (hygieneList.length >= 10) break
+        try {
+          const abs = path.join(projectRoot, rel)
+          const stFile = fs.statSync(abs)
+          if (!stFile.isFile() || stFile.size > 256 * 1024) continue
+          const content = fs.readFileSync(abs, 'utf8')
+          for (const w of checkTestCoupling(projectRoot, rel, content)) {
+            if (hygieneList.length >= 10) break
+            hygieneList.push(w)
+          }
+          for (const w of checkTestSmells(projectRoot, rel, content)) {
+            if (hygieneList.length >= 10) break
+            hygieneList.push(w)
+          }
+        } catch {}
+      }
+      if (hygieneList.length) context.hygieneWarnings = hygieneList
+
       const untrackedSet = new Set(
         (context.gitSnap?.entries || [])
           .filter(e => typeof e.v1Row === 'string' && /^(?:\?\?|A |AM)/.test(e.v1Row))
@@ -2075,9 +2286,9 @@ function estimateExpectedTotal(projectRoot, workspace, protection, selection, ex
   )
   if (shouldHandoff) {
     const isMilestoneFull = Boolean(
-      context.committedEdit ||
-      policy.values.profile === 'strict' ||
-      policy.values.testScope === 'full' ||
+      isMilestone ||
+      isStandardMode ||
+      isStrictMode ||
       process.env.E2E_SUITE_AUTO_BG_FULL === '1'
     )
     if (!isMilestoneFull) {
@@ -2315,7 +2526,7 @@ function estimateExpectedTotal(projectRoot, workspace, protection, selection, ex
   }
   // Pillar 4B：慢套件需要跑全量时，先跑直接关联测试快筛；若命中真实失败立即拦截，避免白等全量
   let run = null
-  if (!requireFull && !selection && !context.prepare && !ci && !context.feedbackOnly && !injectedPlan && isSlowSuite && plan.runner === 'node-test') {
+  if (!isStrictMode && !force && !context.taskId && !selection && !context.prepare && !ci && !context.feedbackOnly && !injectedPlan && isSlowSuite && plan.runner === 'node-test') {
     const ff = collectSmartNodeTargets(projectRoot, activeSeedFiles, { mode: 'direct', maxRatio: 0.35, maxTargets: 12, requireAllCovered: false, gitSnap: context.gitSnap })
     if (ff?.targets?.length) {
       const ffStep = { ...plan.test, ...(ff.cmd ? { cmd: ff.cmd } : {}), args: ff.args }
@@ -2369,7 +2580,7 @@ function estimateExpectedTotal(projectRoot, workspace, protection, selection, ex
       messages:[file ? `受保护测试发生变化（${file}），请恢复该原测试并在独立文件补测。` : '受保护测试发生变化，请保留原测试并在独立文件补测。']})
   }
   if (run.problem) return unknown(run)
-  if (selection && run.result.status !== 0 && incomplete && !context.schedule.fastFail && context.schedule.reason !== 'new-tests-only') {
+  if (selection && run.result.status !== 0 && incomplete && !context.schedule.fastFail && context.schedule.reason !== 'new-tests-only' && !(context.schedule.reason === 'smart-milestone-closure' && run.names.length > 0 && !run.parseIncomplete)) {
     log(st, '子集红且基线不完整，回退全量')
     context.schedule.reason = 'subset-fallback'
     selection = null
@@ -2501,7 +2712,7 @@ function estimateExpectedTotal(projectRoot, workspace, protection, selection, ex
     const check = context.check
     const issue = deliveryResult(projectRoot, check, new Set(run.passed || [...passedNames(plan.runner,out)]), evidence,t.methodEvidence)
     const info = context.schedule.delivery
-    if (issue) {
+    if (issue && (context.explicitDelivery || issue !== 'new-test-required')) {
       Object.assign(info,{status:'escalated',reason:issue})
       const hard = issue === 'new-test-required'
       const message = hard ? '请新增独立测试文件并直接引用本轮实现，再完整验证。'
@@ -2512,8 +2723,12 @@ function estimateExpectedTotal(projectRoot, workspace, protection, selection, ex
       }
       return R(hard?'block':'unevaluated',issue,{runner:plan.runner,testResult:'passed',messages:[message],methodEvidence:t.methodEvidence})
     }
-    info.status = 'checked'
-    info.called = t.methodEvidence.methods.filter(m=>m.calls>0).map(m=>m.id)
+    if (issue === 'new-test-required' && !context.explicitDelivery) {
+      info.status = 'skipped-daily'
+    } else {
+      info.status = 'checked'
+      info.called = t.methodEvidence.methods.filter(m=>m.calls>0).map(m=>m.id)
+    }
   }
   if (protection && !selection && !ci && !context.taskId && !parseIncomplete && (t.status === 0 || names.length)) {
     recordRecoveries(projectRoot, protection, new Set(run.passed || [...passedNames(plan.runner, out)]))
@@ -2550,7 +2765,9 @@ function estimateExpectedTotal(projectRoot, workspace, protection, selection, ex
           ...taskEvidence,
           verifiedTargets: selection.targets ? [...selection.targets].sort() : undefined,
           messages: [
-            context.schedule.reason === 'new-tests-only'
+            context.schedule.reason === 'smart-milestone-closure'
+              ? `智能里程碑闭环通过（${selection.note}）；6 条安全红线全部满足，未截断任何受影响测试。`
+              : context.schedule.reason === 'new-tests-only'
               ? `新增独立测试全部通过（${selection.note}）；未改动既有代码，已跳过无关全量回归。`
               : context.schedule.reason === 'file-cache-affected'
                 ? `受影响测试全部通过（${selection.note}）；其余测试文件的运行时依赖内容未变化，已跳过重复执行。`
@@ -2662,11 +2879,6 @@ function estimateExpectedTotal(projectRoot, workspace, protection, selection, ex
 
   // 基线外新增失败 → 先重跑一次甄别抖动（QAPractices 三信号里 hook 场景能做的：确定性复现）
   if (fresh.length) {
-    if (policy.values.profile === 'light') {
-      return R('unevaluated', 'retry-pending', { runner: plan.runner, fresh,
-        ...(out ? { tail: extractFailureTail(out, fresh) } : {}),
-        messages: ['轻量检查发现新增失败，待复验：' + fresh.join(', ')] })
-    }
     log(st, `新增失败 ${fresh.length} 个 — 重跑一次甄别抖动`)
     const second = attempt(testStep)
     if (second.problem) return unknown(second, 'rerun-' + second.problem)

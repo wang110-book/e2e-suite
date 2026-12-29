@@ -11,8 +11,7 @@ import * as CORE from '../../e2e-suite/lib/gate-core.mjs'
 import { checkEvidence, passedNames } from '../../e2e-suite/lib/evidence.mjs'
 import { detectHost } from '../../e2e-suite/lib/host-compat.mjs'
 import { discoverFamily, buildPlan } from '../../e2e-suite/lib/family.mjs'
-import { projectDir, publishProtection, atomicWriteJson, changeSettings, listRuns, runDetail } from '../../e2e-suite/lib/project-store.mjs'
-import { reportDefect, proposeCandidate, verifyCandidate, applyCandidate, revertAsset } from '../../e2e-suite/lib/l5-assets.mjs'
+import { projectDir, publishProtection, atomicWriteJson, changeSettings, settingsFor, listRuns, runDetail } from '../../e2e-suite/lib/project-store.mjs'
 import { configureGateModel, analyzeWithGateModel } from '../../e2e-suite/lib/gate-model.mjs'
 import { localFile, readExample } from '../../e2e-suite/lib/task-assets.mjs'
 import { trackTask, taskFlow } from '../../e2e-suite/lib/task-flow.mjs'
@@ -104,31 +103,6 @@ test('多运行器解析：gotest -v 与编译失败、dotnet 多项目汇总与
   const pyEv = checkEvidence(pyRoot, 'pytest', { status: 0 }, pyLogPass, [])
   assert.equal(pyEv.issue, undefined)
   assert.equal(pyEv.evidence.total, 1)
-})
-
-test('l5 revertAsset 拒绝覆盖应用后被用户修改的文件', t => {
-  const root = tmpProject({
-    'package.json': JSON.stringify({ scripts: { test: 'node --test' } }),
-    'src/util.mjs': 'export function helper() { return 0 }\n',
-    'tests/old.test.mjs': "import test from 'node:test'\nimport {helper} from '../src/util.mjs'\ntest('old', () => helper())\n",
-  })
-  t.after(() => cleanup(root))
-  commitFixture(root)
-  const { defect } = reportDefect(root, { summary: 'test defect', module: '.' })
-  const { candidate } = proposeCandidate(root, {
-    kind: 'shared-method',
-    defectId: defect.id,
-    file: 'src/util.mjs',
-    symbol: 'helper',
-    content: 'export function helper() { return 1 }\n',
-  })
-  const ver = verifyCandidate(root, candidate.id)
-  assert.equal(ver.verification.ok, true,JSON.stringify(ver.verification))
-  applyCandidate(root, 's1', candidate.id, { capLevel: 5 })
-  // User edits file after L5 apply
-  fs.writeFileSync(path.join(root, 'src/util.mjs'), 'export function helper() { return 2 }\n')
-  assert.throws(() => revertAsset(root, candidate.id), /已被修改/)
-  assert.match(fs.readFileSync(path.join(root, 'src/util.mjs'), 'utf8'), /return 2/)
 })
 
 test('gate-model 拒绝 URL 内嵌凭据、强制 redirect:error 并限制响应体大小', async t => {
@@ -243,7 +217,6 @@ test('project_overview full 在损坏 L5/protection/model 文件时仍可返回�
   const ov = svc.call('project_overview', { view: 'full' })
   assert.ok(ov.project)
   assert.equal(ov.protection, null)
-  assert.equal(ov.l5, null)
   assert.equal(ov.gateModel, null)
   assert.match(ov.message, /保护基线读取失败/)
 })
@@ -339,7 +312,7 @@ test('adaptive 模式无基线时自动收工不强升 strict，显式 delivery 
   const ov = svc.call('project_overview', { binding })
   svc.call('settings_update', {
     binding, revision: ov.revision, operationId: 'adaptive-no-base',
-    patch: { deliveryMode: 'adaptive', profile: 'balanced' },
+    patch: { gateMode: 'smart' },
   })
 
   // 仅改文档仍跳过测试
@@ -370,11 +343,17 @@ test('自动收工遇到相同 commit/改动/预算的 test-timeout 时跳过重
   commitFixture(root)
   fs.writeFileSync(path.join(root, 'slow.test.mjs'), "import test from 'node:test'; test('slow', async () => { await new Promise(r => setTimeout(r, 1500)) }) // dirty\n")
 
-  const first = CORE.runGate(root, { once: { foregroundBudgetMs: 120 } })
+  const setBudget = (ms, op) => changeSettings(root, null, {
+    revision: settingsFor(root, null).revision,
+    operationId: op,
+    patch: { foregroundBudgetMs: ms },
+  })
+  setBudget(120, 'op-to-120')
+  const first = CORE.runGate(root)
   assert.equal(first.reason, 'test-timeout')
   assert.equal(first.scope, 'full')
 
-  const second = CORE.runGate(root, { once: { foregroundBudgetMs: 120 } })
+  const second = CORE.runGate(root)
   const detail = runDetail(root, second.runId)
   assert.equal(second.reason, 'test-timeout')
   assert.equal(second.repeatOf, first.runId)
@@ -383,10 +362,11 @@ test('自动收工遇到相同 commit/改动/预算的 test-timeout 时跳过重
 
   // A same-path edit invalidates the timeout receipt, even before a budget change.
   fs.appendFileSync(path.join(root,'slow.test.mjs'),'// new content\n')
-  const edited = CORE.runGate(root, { once: { foregroundBudgetMs:120 } })
+  const edited = CORE.runGate(root)
   assert.equal(runDetail(root,edited.runId).attempts.length,1)
   // 提高预算后必须重新执行
-  const third = CORE.runGate(root, { once: { foregroundBudgetMs: 30000 } })
+  setBudget(30000, 'op-to-30000')
+  const third = CORE.runGate(root)
   assert.equal(runDetail(root,third.runId).attempts.length,1)
   assert.equal(third.decision, 'pass')
   assert.equal(third.reason, 'green')

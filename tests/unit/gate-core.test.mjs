@@ -478,13 +478,12 @@ test('gate-hook 收到坏输入时不抛异常、不阻塞会话', () => {
   }
 })
 
-test('gate-hook 边界分支：超大输入跳过、PostToolUse 空路径与 level=0 不记脏、记脏及 TEST_GATE_SKIP=1 放行', () => {
+test('gate-hook 边界分支：超大输入跳过、PostToolUse 空路径不记脏、收工常开记脏及 TEST_GATE_SKIP=1 放行', () => {
   const hook = path.join(PKG, 'hooks', 'gate-hook.mjs')
   const dir = tmpProject({
     'package.json': JSON.stringify({ name: 't', version: '1.0.0', scripts: { test: 'node test.js' } }),
     'src/a.js': 'export const a = 1\n',
     'src/demo.ipynb': '{}',
-    '.e2e-suite/config.json': JSON.stringify({ schemaVersion: 1, autonomy: { level: 0 } }),
   })
   const st = CORE.stateFor(dir)
   const runHook = (payload, extraEnv = {}) => spawnSync(process.execPath, [hook], {
@@ -503,11 +502,6 @@ test('gate-hook 边界分支：超大输入跳过、PostToolUse 空路径与 lev
     assert.equal(emptyPath.status, 0, emptyPath.stderr)
     assert.equal(fs.existsSync(st.markerPath), false)
 
-    const disabled = runHook({ hook_event_name: 'PostToolUse', cwd: dir, tool_input: { file_path: 'src/a.js' } })
-    assert.equal(disabled.status, 0, disabled.stderr)
-    assert.equal(fs.existsSync(st.markerPath), false)
-
-    fs.rmSync(path.join(dir, '.e2e-suite', 'config.json'))
     const fileRes = runHook({ hook_event_name: 'PostToolUse', cwd: dir, tool_input: { file_path: 'src/a.js' } })
     assert.equal(fileRes.status, 0, fileRes.stderr)
     const nbRes = runHook({ hook_event_name: 'PostToolUse', cwd: dir, tool_input: { notebook_path: 'src/demo.ipynb' } })

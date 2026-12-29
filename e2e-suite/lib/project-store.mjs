@@ -7,25 +7,38 @@ import { spawnSync } from 'node:child_process'
 import {redactDiagnostic} from './diagnostics.mjs'
 
 export const defaults = {
-  level: 3, mode: 'automatic', profile: 'balanced', foregroundBudgetMs: 30000,
-  namespaceWarnings: true, autoRepair: false, testScope: 'affected',
-  taskRepair: false, repairLimit: 3, deliveryMode:'standard', autoBaseline: true,
+  gateMode: 'smart', foregroundBudgetMs: 1200000,
+  autoBaseline: true, namespaceWarnings: true,
 }
 
 export const UNLIMITED_BUDGET_MS = 2147483647
 
+const LEGACY_KEYS = new Set(['level', 'mode', 'profile', 'deliveryMode', 'testScope', 'taskRepair', 'repairLimit', 'autoRepair'])
+
 export const fields = {
-  deliveryMode: { enum:['standard','adaptive'] },
-  level: { type: 'integer', minimum: 0, maximum: 5 },
-  mode: { enum: ['assisted', 'automatic', 'autonomous'] },
-  profile: { enum: ['light', 'balanced', 'strict'] },
-  testScope: { enum: ['affected', 'full'] },
+  gateMode: { enum: ['smart', 'standard', 'strict'] },
   foregroundBudgetMs: { type: 'integer', minimum: 1, maximum: 3600000 },
-  namespaceWarnings: { type: 'boolean' },
   autoBaseline: { type: 'boolean' },
-  autoRepair: { type: 'boolean' },
-  taskRepair: { type: 'boolean' },
-  repairLimit: { type: 'integer', minimum: 0, maximum: 10 },
+  namespaceWarnings: { type: 'boolean' },
+}
+
+export function migrateLegacySettings(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const out = {}
+  for (const key of Object.keys(fields)) {
+    if (Object.hasOwn(raw, key) && raw[key] !== undefined) out[key] = raw[key]
+  }
+  const hasLegacy = Object.keys(raw).some(k => LEGACY_KEYS.has(k))
+  if (!Object.hasOwn(out, 'gateMode') && hasLegacy) {
+    if (raw.profile === 'strict' || raw.testScope === 'full') {
+      out.gateMode = 'strict'
+    } else if (raw.profile === 'balanced' && (raw.deliveryMode === 'adaptive' || (typeof raw.level === 'number' && raw.level >= 4))) {
+      out.gateMode = 'smart'
+    } else if (Object.hasOwn(raw, 'level') || Object.hasOwn(raw, 'profile') || Object.hasOwn(raw, 'mode') || Object.hasOwn(raw, 'deliveryMode')) {
+      out.gateMode = 'standard'
+    }
+  }
+  return out
 }
 
 export function validateSettings(values, allowReset = false) {
@@ -66,11 +79,19 @@ export const projectDir = root => path.join(home(), 'projects', digest(projectId
 export const sessionKey = id => id ? digest(id) : null
 export const hostSession = () => process.env.E2E_SUITE_SESSION_ID || undefined
 
+const MISSING = Symbol('missing')
+
 function read(file, fallback) {
-  try { return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) }
-  catch (e) {
-    if (e.code === 'ENOENT') return fallback
-    throw Error('无法读取 ' + path.basename(file) + '，请检查格式或文件权限')
+  for (let attempt = 1; ; attempt++) {
+    try { return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) }
+    catch (e) {
+      if (e.code === 'ENOENT') return fallback
+      if (attempt < 3 && ['EPERM', 'EBUSY', 'EACCES'].includes(e.code)) {
+        sleepSync(15 * attempt)
+        continue
+      }
+      throw Error('无法读取 ' + path.basename(file) + '，请检查格式或文件权限')
+    }
   }
 }
 
@@ -140,7 +161,10 @@ function sharedSettings(root) {
   const doc = read(file, undefined)
   if (doc === undefined) return {}
   if (doc?.schemaVersion !== 1) throw Error('项目共享配置 schemaVersion 必须为 1')
-  const groups = { autonomy: ['level', 'mode'], gate: ['profile', 'foregroundBudgetMs', 'namespaceWarnings', 'testScope'] }
+  const groups = {
+    autonomy: ['level', 'mode'],
+    gate: ['gateMode', 'profile', 'foregroundBudgetMs', 'namespaceWarnings', 'testScope', 'autoBaseline', 'deliveryMode'],
+  }
   const values = {}
   for (const [group, section] of Object.entries(doc)) {
     if (group === 'schemaVersion') continue
@@ -148,19 +172,18 @@ function sharedSettings(root) {
       throw Error('项目共享配置包含无效分组 ' + group)
     }
     for (const [key, value] of Object.entries(section)) {
-      if (!groups[group].includes(key)) throw Error('未知设置 ' + group + '.' + key)
+      if (!groups[group].includes(key)) continue
       values[key] = value
     }
   }
-  return validateSettings(values)
+  return validateSettings(migrateLegacySettings(values))
 }
 
-function locations(root, session) {
+function locations(root) {
   const project = projectDir(root)
   return {
     global: path.join(home(), 'global'),
     project: path.join(project, 'settings'),
-    ...(session ? { session: path.join(project, 'sessions', sessionKey(session)) } : {}),
   }
 }
 
@@ -178,55 +201,38 @@ function readLayer(dir, history) {
       } catch { /* 旧历史损坏不影响当前有效配置读取 */ }
     }
   }
-  return { revision: latest.revision, values: validateSettings(latest.after), changes }
+  return { revision: latest.revision, values: validateSettings(migrateLegacySettings(latest.after)), changes }
 }
 
-export function capabilities(settings, hasRunner = true, protectedProject = false, layers) {
-  const canRepair = settings.taskRepair && settings.mode === 'autonomous' && settings.repairLimit > 0
-  const ceiling = protectedProject ? (canRepair ? 5 : 3) : 2
-  const requested = Math.min(settings.level, settings.mode === 'assisted' || !hasRunner ? 1 : ceiling)
-  // 共享配置可以收紧策略，不能自行授予补测、修复或 L5 资产应用写权限。
-  const personal = layers && { ...layers.defaults, ...layers.global, ...layers.project, ...layers.session }
-  const level = !personal || requested < 3 ? requested :
-    Math.min(requested, Math.max(2, capabilities(personal, hasRunner, protectedProject).level))
-  const automatic = level >= 2 && settings.mode !== 'assisted'
+export function capabilities(settings, hasRunner = true, protectedProject = false) {
+  const mode = settings?.gateMode || 'smart'
   const reasons = []
-  if (level < requested) reasons.push('任务写入受个人和本机授权限制')
-  if (settings.level > 2 && !protectedProject) reasons.push('任务补测需要 Node 原生测试或 Python (pytest / unittest) 保护基线')
-  if (settings.level >= 4 && !canRepair) reasons.push('任务内修复需开启自主模式、任务修复和正数修复预算')
-  if (settings.level === 5 && (!protectedProject || !canRepair)) reasons.push('L5 资产维护需开启自主模式、任务修复、正数修复预算与保护基线')
-  if (settings.level >= 2 && !hasRunner) reasons.push('未识别到项目根目录的测试入口')
-  if (settings.mode === 'assisted') reasons.push('辅助模式仅按要求执行测试')
-  return { level, automatic, reasons, autoRepair: level >= 4, l5Assets: level >= 5 }
+  if (!hasRunner) reasons.push('未识别到项目根目录的测试入口')
+  return { mode, automatic: Boolean(hasRunner), protectedProject: Boolean(protectedProject), reasons }
 }
 
-export function settingsFor(root, session = hostSession(), once = {}, history = false) {
-  const dirs = locations(root, session)
+export function settingsFor(root, _session = hostSession(), _once = {}, history = false) {
+  const dirs = locations(root)
   const global = readLayer(dirs.global, history)
   const project = readLayer(dirs.project, history)
   const shared = sharedSettings(root)
-  const temporary = session ? readLayer(dirs.session, history) : null
   const layers = { defaults, global: global.values, shared, project: project.values }
-  if (temporary) layers.session = temporary.values
-  if (Object.keys(validateSettings(once)).length) layers.once = once
   const values = {}, sources = {}
   for (const [scope, layer] of Object.entries(layers)) {
     Object.assign(values, layer)
     for (const field of Object.keys(layer)) sources[field] = scope
   }
-  const revision = digest(JSON.stringify([projectIdentity(root), sessionKey(session), global.revision, shared,
-    project.revision, temporary?.revision]))
+  const revision = digest(JSON.stringify([projectIdentity(root), global.revision, shared, project.revision]))
   const changes = { global: global.changes, project: project.changes }
-  if (temporary) changes.session = temporary.changes
   return { values, sources, revision, layers, changes, capabilities: capabilities(values) }
 }
 
-export function changeSettings(root, session, request) {
+export function changeSettings(root, _session, request) {
   const { scope = 'project', revision, operationId, changeId, patch } = request
-  const dirs = locations(root, session)
-  if (typeof scope !== 'string' || !Object.hasOwn(dirs, scope)) throw Error('当前宿主无法使用该作用域')
+  const dirs = locations(root)
+  if (typeof scope !== 'string' || !Object.hasOwn(dirs, scope)) throw Error('仅支持 project 或 global 作用域')
   if (typeof operationId !== 'string' || !operationId.trim() || operationId.length > 100) throw Error('需要有效操作 ID')
-  const current = settingsFor(root, session, {}, true)
+  const current = settingsFor(root, undefined, {}, true)
   const changes = current.changes[scope]
   const ordered = patch && Object.keys(patch).sort().map(k => [k, patch[k]])
   const signature = digest(JSON.stringify({ revision, scope, ordered, changeId, project: projectIdentity(root) }))
@@ -240,7 +246,7 @@ export function changeSettings(root, session, request) {
   let after = { ...before }
   if (changeId !== undefined) {
     if (!changes.length || changes[0].id !== changeId) throw Error('只能撤销当前作用域最近的一次变更')
-    after = validateSettings(changes[0].before)
+    after = validateSettings(migrateLegacySettings(changes[0].before))
   } else {
     for (const [field, value] of Object.entries(validateSettings(patch, true))) {
       if (value === null) delete after[field]
@@ -295,9 +301,9 @@ export function appendRun(root, session, run) {
 // 预先采集的证据独立于临时门禁状态。重复准备必须显式重置，不能用新红覆盖旧基线。
 const protectionPath = root => path.join(projectDir(root), 'protection.json')
 export function protectionFor(root) {
-  const data = read(protectionPath(root), null)
-  if (data === null && !fs.existsSync(protectionPath(root))) return null
-  if (!data) throw Error('保护基线格式异常')
+  const data = read(protectionPath(root), MISSING)
+  if (data === MISSING) return null
+  if (!data || typeof data !== 'object') throw Error('保护基线格式异常')
   if (data.schemaVersion !== 1 || !/^[a-f0-9-]{36}$/.test(data.id) || !Array.isArray(data.cases) || !Array.isArray(data.failing) ||
       !data.commit || !data.runner || !(data.total > 0)) throw Error('保护基线格式异常')
   const recovered = new Set(list(path.join(projectDir(root), 'recovered', data.id), /^[a-f0-9]{64}$/))

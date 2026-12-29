@@ -96,7 +96,7 @@ export function observeNode(execute, replay = false, hooks = {}) {
     try { hooks.onTrace(casesFile) } catch {}
   }
   try {
-    // L5 needs runner events with source locations. A loaded file and a bare name are insufficient.
+    // Case-level evidence needs runner events with source locations. A loaded file and a bare name are insufficient.
     const stdoutReporter = replay ? 'spec' : 'tap'
     const reporter = ` --test-reporter=${stdoutReporter} --test-reporter-destination=stdout` +
       ' --test-reporter=' +

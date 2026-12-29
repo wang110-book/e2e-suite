@@ -8,6 +8,9 @@
         ]
       }
     ],
+    "PreInvocation": [
+      { "type": "command", "command": "node ./hooks/antigravity.mjs", "timeout": 5 }
+    ],
     "Stop": [
       { "type": "command", "command": "node ./hooks/antigravity.mjs", "timeout": 1320 }
     ]

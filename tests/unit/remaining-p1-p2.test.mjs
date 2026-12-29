@@ -7,6 +7,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
 import { tmpProject, cleanup, commitFixture } from '../harness/project.mjs'
 import { runGate, status, reset, markEdit, shouldBlockFakeGreen } from '../../e2e-suite/lib/gate-core.mjs'
+import { changeSettings, settingsFor } from '../../e2e-suite/lib/project-store.mjs'
 import { inspectTests, guardEnvironment } from '../../e2e-suite/lib/test-safety.mjs'
 import { detectHost } from '../../e2e-suite/lib/host-compat.mjs'
 import { createMcpRuntime } from '../../e2e-suite/mcp/runtime.mjs'
@@ -49,7 +50,12 @@ test('F-03: 根级非代码后缀配置改动（如 tsconfig.json）不得走 cl
   commitFixture(root)
   fs.writeFileSync(path.join(root, 'tsconfig.json'), '{"flag":"broken"}\n')
   const bal = runGate(root, {})
-  const strict = runGate(root, { once: { profile: 'strict' } })
+  changeSettings(root, null, {
+    revision: settingsFor(root, null).revision,
+    operationId: 'op-f03-strict',
+    patch: { gateMode: 'strict' },
+  })
+  const strict = runGate(root, { force: true, full: true })
   assert.notEqual(bal.reason, 'clean-turn', JSON.stringify(bal))
   assert.notEqual(strict.reason, 'clean-turn', JSON.stringify(strict))
   assert.equal(strict.decision, 'block', JSON.stringify(strict))

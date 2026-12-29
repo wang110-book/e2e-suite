@@ -160,7 +160,7 @@ export function handoffInventory(root, initial, paths) {
 
 export const taskEntries=['package.json','pytest.ini','pyproject.toml','setup.cfg','tox.ini']
 
-export function inventory(root, graph, gitSnap = null) {
+export function inventory(root, graph, gitSnap = null, { skipMissing = false } = {}) {
   let files
   const canReuseSnap = Boolean(
     gitSnap?.ok && gitSnap.isRepo && !gitSnap.unparsed && gitSnap.hasPrefix &&
@@ -175,7 +175,7 @@ export function inventory(root, graph, gitSnap = null) {
     files = [...new Set(git(root, '--no-optional-locks', 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '.')
       .split('\0').filter(Boolean))]
   }
-  const sources = files.filter(indexed)
+  const sources = files.filter(f => indexed(f) && (!skipMissing || fs.existsSync(path.join(root, f))))
   const assets = indexFiles(root, sources, graph)
   // 复用旧证据前，旧运行与本次核对均不得存在未纳入快照的 Git 输入。
   assets.inputsCovered = files.length === sources.length + files.filter(f => taskEntries.includes(f)).length

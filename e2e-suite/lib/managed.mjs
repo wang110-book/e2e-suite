@@ -10,7 +10,8 @@ export function finishManaged(root, workspace, session, eventId) {
   const config = settingsFor(root,session)
   if (!config.capabilities.automatic) return
   const {matches,head}=resumable(root,session,true)
-  if (matches.length && (config.values.deliveryMode !== 'adaptive' || !matches.some(t=>t.managed))) {
+  const isSmart = config.values.gateMode === 'smart'
+  if (matches.length && (!isSmart || !matches.some(t=>t.managed))) {
     // Keep the ordinary run and its failures. Standard Stop never writes task assets.
     const check=runGate(root,{workspace,session})
     const ambiguous=matches.length>1
@@ -23,7 +24,7 @@ export function finishManaged(root, workspace, session, eventId) {
       nextAction:{action,ids:matches.map(t=>t.id)},messages:check.reason==='green'?
         ['常规测试通过。'+hint]:[...(check.messages||[]),hint]}
   }
-  if (config.values.deliveryMode !== 'adaptive') return
+  if (!isSmart) return
   if (matches.length>1) {
     // 不能替用户选择任务，也不能因歧义漏掉现有项目的回归。
     const check=runGate(root,{workspace,session,force:true,full:true})
@@ -51,7 +52,7 @@ export function finishManaged(root, workspace, session, eventId) {
     const ok = result.state === 'verified'
     const decision = ok ? 'pass' : (entry?.decision === 'block' && result.state !== 'completed-with-history') || result.reason === 'boundary-review'
       ? 'block' : 'unevaluated'
-    const handoff = result.state==='repairable' ? 'task_repair' : result.reason==='missing-evidence' ? '补齐未覆盖用例' :
+    const handoff = result.state==='repairable' ? '请在工作区修复后调用 task_verify 复验' : result.reason==='missing-evidence' ? '补齐未覆盖用例' :
       result.reason==='historical-dependency' ? '请核对历史失败与本次调用关系：'+result.assessment.dependencies.slice(0,3).join('、') :
       result.reason==='boundary-review' ? '已有方法改动涉及未覆盖边界，请核对是否为误改或补充独立边界测试' :
       result.reason==='expectation-conflict' ? '核对业务预期，保留历史证据' : null

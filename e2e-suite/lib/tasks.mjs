@@ -8,19 +8,16 @@ import { guidance, missingCheck, projectHints, refuse } from './task-guidance.mj
 import { bindExamples, crossCheck, dispute, checkEvidence } from './expectations.mjs'
 import { describeTestChange } from './frozen-delta.mjs'
 import { assetPage, compactTask, conditional, relatedAssets } from './compact.mjs'
-import { probeBehavior } from './behavior-probe.mjs'
-import { bindPlans, correctedSamples, expected, verifyRules } from './behavior-plan.mjs'
-import { confirmDynamic } from './candidate.mjs'
+import { bindPlans, expected, verifyRules } from './behavior-plan.mjs'
 import { behaviorSummary } from './behavior.mjs'
 import { methodTargets, methodWasCalled } from './method-evidence.mjs'
 import { measure } from './task-cost.mjs'
-import { progress, repairBrief, repairRequest, selectTarget, patchResults } from './repair.mjs'
+import { progress, repairBrief } from './repair.mjs'
 import { handoffStatus, handoffInventory, taskEntries } from './task-assets.mjs'
 import {baselineAssertions} from './assertion-history.mjs'
 import { rememberCoverage, matchingRun, stageCoverage } from './continuity.mjs'
 import { extractFaultEvidence, recordFaultInputs, inheritedFaults } from './fault-history.mjs'
-import { changedFiles, changeBatch, inspectIndependentTests } from './repair-scope.mjs'
-import { createBackfillOps } from './task-backfill.mjs'
+import { changedFiles, changeBatch } from './repair-scope.mjs'
 import {redactDiagnostic} from './diagnostics.mjs'
 import {historicalImpact} from './history-impact.mjs'
 import {prepareBaselineFromHead} from './auto-baseline.mjs'
@@ -58,23 +55,7 @@ function report(task) {
     const { source, ...summary } = task.bootstrap
     view.bootstrap = { ...summary, initialDigest: source.files }
   }
-  if (!task.testPlan && task.autoBackfill!==false && !task.history.length && !task.added.length &&
-      task.level>=3 && task.checks.length===1 && task.methods.length===1 &&
-      task.methods[0].sideEffects===false && task.files.includes(task.methods[0].file) &&
-      !task.protectedCases.includes(task.checks[0].test) && !task.existing.includes(task.checks[0].test)) {
-    view.testPlan=[{test:task.checks[0].test,method:task.methods[0].id,strategy:'supply-matrix',tool:'task_verify'}]
-  }
   const behavior=behaviorSummary(task)
-  const last=task.history.at(-1)
-  if (last?.related.length && !last.missing.length && !last.regressions.length && !last.unrelated.length) {
-    const review=task.added.find(a=>!a.passedRun && originals?.[a.file] && last.related.includes(a.test))
-    if (review && task.reason!=='awaiting-verification' && !last.conflicts?.length) {
-      try {
-        const {changed}=correctedSamples(rules[review.test],originals[review.file])
-        view.expectationReview={file:review.file,changed:changed.length,fromPlan:true,tool:'task_correct_test'}
-      } catch { /* 无可证明的预期差异，沿用正常诊断 */ }
-    }
-  }
   return { ...view, ...(behavior?{behavior}:{}), protectedFiles: Object.keys(frozen), used: used(task), externalAttempts: task.externalAttempts || 0,
     ...(pendingCorrection ? { pendingCorrection: pendingCorrection.change } : {}) }
 }
@@ -124,7 +105,7 @@ export function resumable(root,session,headOnly=false) {
   return {matches,head,status}
 }
 
-function save(root, task, assets, level = task.level) {
+function save(root, task, assets) {
   task.revision++
   task.updated = new Date().toISOString()
   const taskDir = path.join(dir(root), task.id)
@@ -139,15 +120,14 @@ function save(root, task, assets, level = task.level) {
     }
   } catch {}
   const result = report(task)
-  if (assets) result.guidance = suggest(root, task, assets, level)
+  if (assets) result.guidance = suggest(root, task, assets)
   return result
 }
 
-// 只返回当前快照的建议，不存入任务。提示计算失败不能导致已完成的写入被重试。
-function suggest(root, task, assets, level) {
+// 只返回当前快照的只读建议，不存入任务。
+function suggest(root, task, assets) {
   const reason = task.bootstrap?.status === 'unprotected' ? 'characterization-required'
-    : task.pendingEdit || task.pendingCorrection || task.pendingTest ? 'verification-required'
-    : Math.min(level, task.level) < 3 ? 'level-required' : null
+    : 'read-only-plugin'
   try { return guidance(root, task, assets, reason) }
   catch { return guidance(root, task, null, 'guidance-unavailable') }
 }
@@ -160,7 +140,7 @@ function currentGuidance(root, session, task, assets, token) {
     const current = inspect(root, task, assets)
     const config = policy(root, session, baseline)
     if (token) Object.assign(token,{files:current.files,policy:config.revision})
-    return { ...suggest(root, task, assets, config.level),
+    return { ...suggest(root, task, assets),
       changedFiles: changedFiles(task, current) }
   } catch (e) {
     const result = guidance(root, task, null, e.details?.code || 'guidance-unavailable')
@@ -199,11 +179,11 @@ function snapshot(root, assets, readHead) {
 }
 
 function policy(root, session, baseline, allowEmpty = false) {
-  const { values, layers, revision } = settingsFor(root, session)
+  const { values, revision } = settingsFor(root, session)
   const runner = detect(root, { allowEmpty })?.runner
-  const allowed = capabilities(values, !!runner, !!baseline && baseline.runner === runner, layers)
-  return { level: allowed.level, limit: values.repairLimit, revision, budgetMs:values.foregroundBudgetMs,
-    managed:!!session && allowed.automatic && values.deliveryMode === 'adaptive' }
+  const allowed = capabilities(values, !!runner, !!baseline && baseline.runner === runner)
+  return { mode: allowed.mode, automatic: allowed.automatic, limit: 0, revision, budgetMs: values.foregroundBudgetMs,
+    managed: !!session && allowed.automatic && values.gateMode === 'smart' }
 }
 
 function start(root, session, args) {
@@ -319,26 +299,25 @@ function start(root, session, args) {
   const existing = initialRun.failing || []
   const protectedCases = [...new Set([...(baseline?.cases || []), ...(initialRun.passed || [])])].filter(n => !existing.includes(n))
   const runner = baseline?.runner || initialRun.runner
-  const { level, limit, managed } = policy(root, session, baseline || { runner }, !baseline)
+  const { mode, limit, managed } = policy(root, session, baseline || { runner }, !baseline)
   const methodIds=new Set(methods.map(m=>m.id))
   const faults=baseline && methodIds.size ? inheritedFaults(root,baseline,before.head,{methodIds}) : []
   const task = { id, title, owner: sessionKey(session), baselineId: baseline?.id ?? null, beforeRun: initialRun.runId,
     ...(managed ? {managed:true} : {}),
     ...(readOnly ? {readOnly:true,openingDigest:before.files} : {}),
-    ...(baseline ? {} : { bootstrap: { status: 'unprotected', levelCeiling: level, source: before } }),
+    ...(baseline ? {} : { bootstrap: { status: 'unprotected', mode, source: before } }),
     ...(committedRegressions.length ? { committedRegressions } : {}),
     commit: before.head,
     checks, methods, files, protectedCases, existing, runner, revision: 0,
     ...(recovered.files.size?{recoveredFiles:[...recovered.files]}:{}),
     ...(faults.length?{inheritedFaults:faults}:{}),
-    initial: { head: before.head, entry: before.entry }, snapshot: before, level: baseline ? level : Math.min(2,level), limit, attempts: 0,
+    initial: { head: before.head, entry: before.entry }, snapshot: before, mode, limit, attempts: 0,
     externalAttempts: 0, externalBatches: 0, stalled: 0, history: [], added: [],
     frozen: Object.fromEntries(assets.tests.map(t => [t.file, assets.hashes[t.file]])),
     state: 'planned', reason: baseline ? 'awaiting-verification' : 'characterization-required' }
-  if (args.autoBackfill!==undefined && typeof args.autoBackfill!=='boolean') throw Error('autoBackfill 应为布尔值')
   bindPlans(root,task)
   bindExamples(task,args.checks)
-  if (readOnly || args.autoBackfill===false) task.autoBackfill=false
+  task.autoBackfill=false
   const related = relatedAssets(task, assets)
   // Prior run references are lookup hints only. Reuse only the exact method contents.
   const previous=methods.slice(0,4).filter(m=>m.digest).map(m=>lookupMethod(root,m))
@@ -394,68 +373,6 @@ function inspect(root, task, assets, readHead) {
     if (assets.hashes[file] !== digest) blockFrozen(file, describeTestChange(root, task, file, assets.hashes[file]))
   }
   return current
-}
-
-// 特征测试仅允许新增文件。保留零用例运行和源码摘要，独立记录何时取得了保护证据。
-function characterize(root, session, task) {
-  if (task.bootstrap?.status !== 'unprotected' || task.baselineId !== null) throw Error('仅零测试受限任务可以建立特征保护')
-  const checkSource = assets => {
-    const current = inspect(root, task, assets)
-    const original = task.bootstrap.source.hashes
-    const paths = git(root, 'status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all', '--', '.')
-      .split('\0').filter(Boolean)
-    const tests = new Set(assets.tests.map(t => t.file))
-    const prefix = git(root, 'rev-parse', '--show-prefix').replace(/\r?\n$/, '')
-    const prefMatch = (rel, pref) => process.platform === 'win32'
-      ? rel.toLowerCase().startsWith(pref.toLowerCase())
-      : rel.startsWith(pref)
-    if (Object.keys(original).some(f => original[f] !== current.hashes[f]) ||
-        paths.some(p => !['??','A ','AM'].includes(p.slice(0,2)) || !prefMatch(p.slice(3), prefix) || !tests.has(p.slice(3+prefix.length)))) {
-      throw Error('特征保护只能在原实现上添加测试，检测到其他改动')
-    }
-    if (!tests.size) throw Error('请先给原实现新增独立的特征测试文件')
-    return current
-  }
-  const assets = inventory(root)
-  const before = checkSource(assets)
-  const result = runGate(root, { session, taskId:task.id, baselineId:null, bootstrap:true, force:true, full:true })
-  if (!result.runId) throw Error('未取得特征测试运行证据')
-  const after = checkSource(inventory(root))
-  const ids = result.passed || []
-  const names = new Set(assets.tests.flatMap(t => t.names))
-  const covered = ids.length && ids.every(n => names.has(n)) && [...names].every(n => ids.includes(n))
-  const overlaps = ids.some(n => task.checks.some(c => c.test === n))
-  const ok = before.files === after.files && result.runner === task.runner && result.decision === 'pass' &&
-    result.scope === 'full' && result.evidence?.skipped === 0 && result.evidence.total === ids.length && covered && !overlaps
-  task.bootstrap.runs = [...(task.bootstrap.runs || []), { runId:result.runId, accepted:!!ok, reason:result.reason }]
-  if (!ok) {
-    task.state = 'pending'
-    task.reason = overlaps ? 'characterization-overlap' : 'characterization-incomplete'
-    return save(root,task)
-  }
-  publishProtection(root, { commit:task.commit, runner:task.runner, requirement:task.title, cases:ids,
-    assertions:baselineAssertions(root,ids,assets.tests.map(t=>t.file)), failing:[], total:ids.length, skipped:0, origin:'characterization', runId:result.runId, initialRun:task.beforeRun })
-  const baseline = protectionFor(root)
-  if (!baseline) {
-    try { resetProtection(root) } catch {}
-    throw Error('保护基线发布后未能读取，请重试')
-  }
-  task.bootstrap.status = 'characterized'
-  task.bootstrap.runId = result.runId
-  task.protectedCases = ids
-  task.baselineId = baseline.id
-  task.level = Math.min(task.bootstrap.levelCeiling, policy(root,session,baseline).level)
-  task.snapshot = after
-  for (const t of assets.tests) task.frozen[t.file] = after.hashes[t.file]
-  task.state = 'planned'
-  task.reason = 'awaiting-verification'
-  delete task.assessment
-  try {
-    return save(root,task,assets)
-  } catch (err) {
-    try { resetProtection(root) } catch {}
-    throw err
-  }
 }
 
 function verifiedReceipt(root,session,task,args,baseline) {
@@ -516,7 +433,6 @@ function verify(root, session, task, {edit, correction, requestHash, stopKey, br
   const current = policy(root, session, protectionFor(root))
   const limit = Math.min(task.limit, current.limit)
   const changes = changeBatch(task, before, edit, correction, limit, used)
-  if (edit?.edits) changes.patches=patchResults(edit,before.hashes)
   const restricted = task.bootstrap?.status === 'unprotected'
   const started=performance.now()
   const result = runGate(root, { taskId: task.id, baselineId: task.baselineId, bootstrap: restricted, session, force: true, full: true,
@@ -533,10 +449,7 @@ function verify(root, session, task, {edit, correction, requestHash, stopKey, br
   for (const t of task.boundaryChecks || []) requirements.add(t)
   const requiredCases = new Set([...requirements, ...task.protectedCases])
   if (!task.history.length) {
-    task.coverageSource=task.added.length ? [...new Set(task.added.map(a=>a.origin||'explicit'))].join('+')
-      : task.autoBackfill===false?'disabled':Math.min(current.level,task.level)<3?'level'
-      : task.checks.every(c=>passed.has(c.test)||failing.includes(c.test))?'existing'
-      : task.testPlan?'not-applicable':'missing-rule'
+    task.coverageSource = task.checks.every(c => passed.has(c.test) || failing.includes(c.test)) ? 'existing' : 'manual'
   }
   // 新增测试须执行并通过，但其失败不会扩大自动修复的授权范围。
   const missing = [...requiredCases,...(task.supplemental||[])].filter(n => !passed.has(n) && !failing.includes(n))
@@ -669,11 +582,7 @@ function verify(root, session, task, {edit, correction, requestHash, stopKey, br
   } else if (restricted) task.reason = 'characterization-required'
   else if (!valid || missing.length) task.reason = !valid ? (before.files !== after.files ? 'changed-during-run' : result.reason) : 'missing-evidence'
   else if (related.length) {
-    if (task.readOnly) task.reason='manual-repair'
-    else if (task.stalled >= 2) task.reason = 'no-improvement'
-    else if (used(task) >= limit) task.reason = 'budget-exhausted'
-    else if (!task.files.length || Math.min(task.level, current.level) < 4) task.reason = 'manual-repair'
-    else { task.state = 'repairable'; task.reason = 'task-failures' }
+    task.reason = task.stalled >= 2 ? 'no-improvement' : 'manual-repair'
   } else if (issues.length) task.reason='check-evidence'
   else if (unexpected.length) task.reason = 'unexpected-failures'
   else if (dependencies.length) task.reason = 'historical-dependency'
@@ -723,7 +632,7 @@ function verify(root, session, task, {edit, correction, requestHash, stopKey, br
       JSON.stringify(prevHistory.missing) === JSON.stringify(missing)) {
     entry.repeatFailure = { ofRun: prevHistory.runId, count: (prevHistory.repeatFailure?.count || 1) + 1 }
   }
-  const saved=save(root, task, brief ? undefined : afterAssets, current.level)
+  const saved=save(root, task, brief ? undefined : afterAssets)
   // 仅在任务状态 CAS 落盘成功后才发布外部方法证据与故障输入，避免失败修订留下孤立副作用
   if (!task.readOnly) for (const pm of pendingMethods) {
     try { publish(pm.dir, pm.file, pm.record) } catch {}
@@ -735,152 +644,7 @@ function verify(root, session, task, {edit, correction, requestHash, stopKey, br
   return repairBrief(saved,brief.binding,current,afterAssets,{changedFiles:changedFiles(task,after)})
 }
 
-const { applyPlans, backfill, recheck, correct, finishCorrection, replaceFile } = createBackfillOps({
-  readTask, report, save, suggest, taskInventory, inspect, policy, required, used, verify, writerPath
-})
-
-function repair(root, session, task, args, assets, current, request, config) {
-  const last = task.history.at(-1)
-  if (task.state==='repairable' && last?.related.length) args=selectTarget(args,last,task)
-  if (task.state !== 'repairable' || !last?.related.includes(args.failure)) refuse('unrelated-failure',
-    '没有可自动修复的关联失败。请核对任务状态，勿改动无关模块。', 'review-failures', 'task_get', {}, false)
-  const patches=args.edits ?? [args]
-  if (patches.some(p=>!task.files.includes(p.file) || task.frozen[p.file])) refuse('out-of-scope',
-    '超出任务修复范围。请保留原文件并核对允许修复的实现文件。', 'review-scope', 'task_get', {}, false)
-  const checked=task.snapshot.files===current.files ? { extra: [] } : inspectIndependentTests(root,task,current,assets)
-  if (!checked.extra) {
-    const diag=checked.diagnostic
-    const message=diag?.issue==='unregistered-test-file'
-      ? '运行后源码已变化：' + diag.detail + '请补全用例注册后再调用 task_repair 或 task_verify。'
-      : diag?.detail ? '运行后源码已变化：' + diag.detail
-      : '运行后源码已变化，请先重新验证。调用 task_verify 后重新检查关联失败和剩余预算。'
-    const action=diag?.issue==='unregistered-test-file' ? 'fix-test-file' : 'verify-first'
-    const tool=diag?.issue==='unregistered-test-file' ? 'task_get' : 'task_verify'
-    refuse('snapshot-changed', message, action, tool,
-      { changedFiles: changedFiles(task, current), ...(diag ? { diagnostic: diag } : {}) })
-  }
-  const extra=checked.extra
-  // 整批预检后才登记预算；原文和替换后的源码不写入历史。
-  const targetHashes={...current.hashes}
-  const writes=patches.map(({file,before,after})=>{
-    const source=fs.readFileSync(localFile(root,file),'utf8')
-    if (typeof before !== 'string' || !before.trim() || typeof after !== 'string' || before === after ||
-        before.length > 8192 || after.length > 8192) {
-      refuse('invalid-patch','补丁需要唯一匹配的原文和不同的替换内容，最多各 8192 字',
-        'review-patch','task_repair',{file})
-    }
-    let matchBefore = before, matchAfter = after
-    if (source.indexOf(matchBefore) < 0 && source.includes('\r\n') && !before.includes('\r\n')) {
-      const crlfBefore = before.replace(/\n/g, '\r\n')
-      if (source.indexOf(crlfBefore) >= 0) {
-        matchBefore = crlfBefore
-        matchAfter = after.replace(/\r?\n/g, '\r\n')
-      }
-    }
-    if (source.indexOf(matchBefore)<0 || source.indexOf(matchBefore)!==source.lastIndexOf(matchBefore)) {
-      refuse('invalid-patch','补丁需要唯一匹配的原文和不同的替换内容，最多各 8192 字',
-        'review-patch','task_repair',{file})
-    }
-    const digest=hash(source)
-    if (digest!==assets.hashes[file]) throw Error('仅支持未发生变化的 UTF-8 源文件')
-    const next=source.replace(matchBefore,()=>matchAfter)
-    targetHashes[file]=hash(next)
-    return {original:source,next,change:{file,before:digest,after:targetHashes[file]}}
-  })
-  if (extra.some(e=>e.dynamic)) {
-    let ok=false
-    try {ok=confirmDynamic(root,assets,task,extra,writes,config.budgetMs)}
-    catch { /* 副本不支持的项目仍可在原完整入口复验 */ }
-    if (!ok) refuse('dynamic-unverified','无法确认新增测试名或候选补丁，请先完整复验。','verify-first','task_verify')
-    recheck(root,session,task,current,4)
-  }
-  const edit={failure:args.failure,reason:required(args.reason),
-    ...(args.edits ? {edits:writes.map(w=>w.change)} : writes[0].change)}
-  if (extra.length) {
-    edit.includedTests=extra
-    task.supplemental=[...new Set([...(task.supplemental || []),...extra.flatMap(t=>t.names)])]
-    for (const {file} of extra) task.frozen[file]=assets.hashes[file]
-  }
-  if (request) edit.request=request
-  const targetDigest=hash(JSON.stringify(targetHashes))
-  // 仅识别同一轮连续失败。已经通过或证据中断后，不沿用旧结论拒绝新的补丁。
-  let prior
-  for (let i=task.history.length-1; i>=0; i--) {
-    const h=task.history[i]
-    if (h.missing.length || !h.related.includes(edit.failure)) break
-    if (h.sourceDigest===targetDigest) { prior=h; break }
-  }
-  if (prior) refuse('repeat-failed-snapshot','该补丁会回到同一用例已失败的源码版本，请调整方案。',
-    'review-patch','task_get',{id:task.id,runId:prior.runId,file:edit.file})
-  // 写入前先消耗一次预算并留下意图。进程中断后必须重新验证，不能重复应用同一补丁。
-  task.attempts++
-  task.state = 'pending'
-  task.reason = 'repair-in-progress'
-  task.pendingEdit = edit
-  const writer=task.writer={id:randomUUID(),pid:process.pid,startedAt:Date.now()}
-  const marker=writerPath(root,task)
-  fs.mkdirSync(path.dirname(marker),{recursive:true,mode:0o700})
-  fs.writeFileSync(marker,'',{flag:'wx',mode:0o600})
-  try {
-    save(root, task)
-    const applied = []
-    try {
-      for (const item of writes) {
-        replaceFile(root,item.change.file,item.change.before,item.next)
-        applied.push(item)
-      }
-    } catch (err) {
-      // 多文件补丁中途失败时逆序回滚已写入文件，避免工作区停留在半修补状态
-      const conflicts = []
-      for (const prev of applied.reverse()) {
-        try { replaceFile(root, prev.change.file, prev.change.after, prev.original) }
-        catch (cause) { conflicts.push({file:prev.change.file, reason:cause.message}) }
-      }
-      if (conflicts.length) {
-        err.details = { ...err.details, code:'rollback-conflict', conflicts, next:'task_get' }
-        err.message += '；部分文件已变化或回滚失败，请核对现场：' + conflicts.map(c=>c.file).join(', ')
-      }
-      throw err
-    }
-    delete task.pendingEdit
-    delete task.writer
-    return verify(root, session, task, {edit,brief:args.view==='repair'?args:null})
-  } finally {
-    try { fs.unlinkSync(marker) } catch { /* 已完成版本不再引用标记 */ }
-  }
-}
-
-function writerPath(root,task) {
-  const {id,pid}=task.writer
-  if (!/^[0-9a-f-]{36}$/.test(id) || !Number.isSafeInteger(pid) || pid<=0) throw Error('无效修复进程记录')
-  return path.join(dir(root),task.id,id+'.writing')
-}
-
-function writing(root,task) {
-  if (!(task.pendingEdit || task.pendingTest || task.pendingCorrection) || !task.writer) return false
-  const marker = writerPath(root, task)
-  if (!fs.existsSync(marker)) return false
-  if (task.writer.startedAt && Date.now() - task.writer.startedAt > 25 * 60 * 1000) {
-    try { fs.unlinkSync(marker) } catch {}
-    return false
-  }
-  try { process.kill(task.writer.pid,0); return true }
-  catch(e) {
-    if (e.code === 'ESRCH') {
-      try { fs.unlinkSync(marker) } catch {}
-      return false
-    }
-    return true
-  }
-}
-
-export function implicitWrite(name,args) {
-  return (name==='task_backfill'||name==='task_repair') && args.id===undefined &&
-    args.revision===undefined && args.requestId===undefined
-}
-
 export function implicitTask(name,args) {
-  if (implicitWrite(name,args)) return true
   if (name==='task_get') return args.id===undefined
   if (name==='task_verify') return args.id===undefined && args.requestId===undefined && args.reuseRunId===undefined
   return false
@@ -891,16 +655,13 @@ export function callTask(root, session, name, args, stopKey) {
   const brief=args.view==='repair'?args:null
   let task, readHead, readStatus
   const autoVerify=name==='task_verify' && implicitTask(name,args)
-  const autoWrite=implicitWrite(name,args)
   if (implicitTask(name,args)) {
-    // 只在本次只读续接内复用刚解析的提交，写入和验收仍独立检查。
+    // 只在本次只读续接内复用刚解析的提交，验收仍独立检查。
     const {matches,head,status}=resumable(root,session)
     readStatus=status
     readHead=head
     if (matches.length!==1) {
       const next = matches.length ? 'select-task' : 'no-open-task'
-      if (autoWrite) refuse(next, matches.length?'有多个任务，请明确任务编号与版本。':'没有活动任务。未写入；未改动时先建立任务，否则完整检查。',
-        next,matches.length?'task_get':status?.paths?.length?'project_run':'task_start',{canWrite:false},false)
       return {
         binding:args.binding, next, executed:false, canWrite:false,
         recovery:{tool:matches.length?"task_get":status?.paths?.length?"project_run":"task_start"},
@@ -912,7 +673,7 @@ export function callTask(root, session, name, args, stopKey) {
       }
     }
     task=matches[0]
-    if (autoVerify || autoWrite) args={revision:task.revision,...args,id:task.id}
+    if (autoVerify) args={revision:task.revision,...args,id:task.id}
   } else task = name === 'task_assets' && args.id === undefined ? null : readTask(root, args.id)
   if (task && task.owner !== sessionKey(session)) throw Error('当前会话无法操作该任务')
   if (name === 'task_assets') {
@@ -933,13 +694,10 @@ export function callTask(root, session, name, args, stopKey) {
     const scope = {binding:args.binding,owner:task.owner}
     if (brief) {
       try {
-        if (writing(root,task)) return {binding:args.binding,id:task.id,revision:task.revision,
-          state:'pending',reason:'repair-in-progress',next:'wait'}
         const baseline=protectionFor(root)
         if ((baseline?.id ?? null)!==task.baselineId) {
           return repairBrief(report(task),args.binding,null,null,{reason:'baseline-changed'})
         }
-        if (args.id!==undefined && task.state==='repairable') readStatus=handoffStatus(root)
         const assets=taskInventory(root,task,readStatus)
         const current=inspect(root,task,assets,readHead ?? readStatus?.head)
         const config=policy(root,session,baseline)
@@ -947,12 +705,7 @@ export function callTask(root, session, name, args, stopKey) {
           return repairBrief(report(task),args.binding,null,null,{reason:'snapshot-changed'})
         }
         const changes=changedFiles(task,current)
-        const checked=changes?.length && task.state==='repairable' ? inspectIndependentTests(root,task,current,assets) : null
-        const extra=checked?.extra || null
-        const out=repairBrief(report(task),args.binding,config,assets,
-          {changedFiles:extra ? [] : changes, ...(checked?.diagnostic ? {diagnostic:checked.diagnostic} : {})})
-        if (extra) { out.pendingTests=extra.map(t=>t.file); delete out.behavior }
-        return out
+        return repairBrief(report(task),args.binding,config,assets,{changedFiles:changes})
       } catch(e) {
         return repairBrief(report(task),args.binding,null,null,{reason:e.details?.code,recovery:e.details?.recovery})
       }
@@ -972,12 +725,12 @@ export function callTask(root, session, name, args, stopKey) {
     if (!scope.files) return compact
     return conditional(compact, args, scope)
   }
-  // 只确认同一次已完成请求。回执不含通过状态，不能当作当前工作区的验证。
-  if (name==='task_verify' && args.reuseRunId!==undefined && args.requestId!==undefined) throw Error('reuseRunId 不与 requestId 混用')
-  if (name==='task_verify' && args.matrix!==undefined && (args.reuseRunId!==undefined || args.requestId!==undefined)) {
-    throw Error('合并补测不与历史收据或请求标识混用')
+  if (name !== 'task_verify') {
+    refuse('read-only-plugin', '测试插件对项目仓库 100% 只读，不支持 ' + name + '。', 'verify-first', 'task_verify', { canWrite: false }, false)
   }
-  const requestHash = name === 'task_verify' && args.requestId !== undefined ? hash(required(args.requestId,100)) : null
+  // 只确认同一次已完成请求。回执不含通过状态，不能当作当前工作区的验证。
+  if (args.reuseRunId!==undefined && args.requestId!==undefined) throw Error('reuseRunId 不与 requestId 混用')
+  const requestHash = args.requestId !== undefined ? hash(required(args.requestId,100)) : null
   if (requestHash) {
     const last = task.history.at(-1)
     if (last?.requestHash === requestHash && last.inputRevision === args.revision && (last.outputRevision??args.revision+1)===task.revision) {
@@ -988,119 +741,26 @@ export function callTask(root, session, name, args, stopKey) {
       refuse('request-reused','请求标识已使用，请核对最新任务后为新复验提供新标识。','refresh-task','task_get')
     }
   }
-  const request=name==='task_repair'?repairRequest(task,args):null
-  if (writing(root,task)) {
-    if (request?.receipt) return {...request.receipt,next:'wait',message:'修复尚在执行，请等待后读取最新任务。'}
-    refuse('repair-in-progress','修复仍在执行，暂勿重复写入或复验。','wait','task_get',{id:task.id})
-  }
-  if (request?.receipt) return request.receipt
-  if (task.revision !== args.revision) refuse('stale-revision', '任务已变化，请重新读取 task_get 并核对最新结果，勿直接重放写入。',
+  if (task.revision !== args.revision) refuse('stale-revision', '任务已变化，请重新读取 task_get 并核对最新结果。',
     'refresh-task', 'task_get', { id: task.id, currentRevision: task.revision, state: task.state, next: task.state==='verified'?'done':'task_get' })
   const baseline = protectionFor(root)
   const restricted = task.bootstrap?.status === 'unprotected' && task.baselineId === null && !baseline
   if (!restricted && (!baseline || baseline.id !== task.baselineId)) throw Error('保护基线已变动')
-  if (task.readOnly && (name!=='task_verify' || args.matrix!==undefined)) refuse('read-only-task',
-    '仅验证任务不能补写或修复文件。请使用 task_verify。','verify-first','task_verify',{},false)
-  if (name === 'task_characterize') return characterize(root, session, task)
-  if (restricted && name !== 'task_verify') refuse('characterization-required',
-    '无修改前保护，先在原实现上新增测试并调用 task_characterize', 'characterize-first', 'task_characterize')
-  if (name==='task_verify' && args.reuseRunId!==undefined) {
+  if (args.reuseRunId!==undefined) {
     const receipt=verifiedReceipt(root,session,task,args,baseline)
     if (receipt) return receipt
   }
-  if (task.pendingCorrection) {
-    if (name !== 'task_verify') throw Error('纠错尚未完成，先调用 task_verify 核对')
-    return finishCorrection(root, session, task, requestHash, brief)
-  }
-  if (task.pendingTest) {
-    if (name!=='task_verify' || args.matrix!==undefined) refuse('resume-verification','补测写入尚未确认，请不带矩阵调用 task_verify 继续。','verify-first','task_verify')
-    const { file, digest } = task.pendingTest
-    if (fs.existsSync(localFile(root, file, true))) {
-      if (hash(fs.readFileSync(localFile(root, file))) !== digest) {
-        delete task.pendingTest
-        delete task.writer
-        if (task.originals) delete task.originals[file]
-        task.reason = 'backfill-not-applied'
-        task.state = 'pending'
-        save(root, task)
-        throw Error('补测文件与记录不一致，已解除锁定，请核对：' + file)
-      }
-      task.added.push(task.pendingTest)
-      if (task.pendingTest.boundarySupplement || task.pendingTest.exampleSupplement) {
-        task.boundaryChecks = [...new Set([...(task.boundaryChecks || []), task.pendingTest.test])]
-      }
-      task.frozen[file] = digest
-      task.resumedTest={file,revision:task.revision}
-    } else {
-      // 上次未落盘的手动矩阵不能由另一份规则自动替换。
-      if (task.pendingTest.origin!=='plan') {
-        delete task.pendingTest
-        if (task.originals) delete task.originals[file]
-        task.reason='backfill-not-applied'
-        task.state='pending'
-        return save(root,task,taskInventory(root,task))
-      }
+  const last = task.history.at(-1)
+  if (autoVerify && brief && !stopKey &&
+      last?.repeatFailure?.count>=2 && task.state!=='verified' && last.inputsCovered) {
+    const assets=taskInventory(root,task)
+    const now=inspect(root,task,assets)
+    if (assets.inputsCovered && now.files===last.sourceDigest && last.runtime && last.runtime===runtimeKey(root)) {
+      const out=repairBrief(report(task),args.binding,policy(root,session,baseline),assets,{changedFiles:[]})
+      return {...out,executed:false,duplicate:true,repeatFailure:last.repeatFailure,
+        hint:'同一快照已连续失败，本次未执行。请按 next 处理；需要重新实跑时显式传 id 和 revision。'}
     }
-    delete task.pendingTest
   }
-  if (task.pendingEdit && name !== 'task_verify') throw Error('上次修复尚未完成，请先重新验证')
-  if (name === 'task_verify') {
-    // Explicit versions and Stop checks always run. An implicit polling loop must not spend another run.
-    const last=task.history.at(-1)
-    if (autoVerify && brief && !stopKey && !task.pendingEdit && !args.matrix &&
-        last?.repeatFailure?.count>=2 && task.state!=='verified' && last.inputsCovered) {
-      const assets=taskInventory(root,task)
-      const now=inspect(root,task,assets)
-      if (assets.inputsCovered && now.files===last.sourceDigest && last.runtime && last.runtime===runtimeKey(root)) {
-        const out=repairBrief(report(task),args.binding,policy(root,session,baseline),assets,{changedFiles:[]})
-        return {...out,executed:false,duplicate:true,repeatFailure:last.repeatFailure,
-          hint:'同一快照已连续失败，本次未执行。请按 next 处理；需要重新实跑时显式传 id 和 revision。'}
-      }
-    }
-    const edit = task.pendingEdit
-    delete task.writer
-    delete task.pendingEdit
-    const inputRevision=task.revision
-    if (args.matrix!==undefined) {
-      const config=policy(root,session,baseline)
-      if (edit || restricted || stopKey || task.history.length || Math.min(task.level,config.level)<3 ||
-          task.autoBackfill===false || task.checks.length!==1 || task.methods.length!==1) {
-        refuse('plan-unavailable','合并补测仅支持首次验收且有唯一纯函数的 L3 任务。','review-checks','task_get')
-      }
-      const assets=taskInventory(root,task)
-      inspect(root,task,assets)
-      const hints=suggest(root,task,assets,config.level)
-      if (hints.recommendations.length!==1 || hints.methodIds.length!==1 ||
-          assets.methods.filter(m=>m.id===hints.methodIds[0]).length!==1) {
-        refuse('plan-unavailable','已有用例或方法不明确，先核对验收计划。','review-checks','task_get')
-      }
-      backfill(root,task,{...hints.recommendations[0],method:hints.methodIds[0],matrix:args.matrix,manualMatrix:true},assets,config,undefined,true)
-    } else if (!edit && !stopKey && !args.reuseRunId && task.testPlan && task.autoBackfill !== false &&
-        (!task.history.length || (task.reason === 'missing-evidence' && !task.added.length))) {
-      applyPlans(root,task,policy(root,session,baseline))
-    }
-    return verify(root, session, task, {edit, requestHash, stopKey, brief,inputRevision})
-  }
-  const config = policy(root, session, baseline)
-  const assets = taskInventory(root, task)
-  const current = inspect(root, task, assets)
-  if (name==='task_probe') {
-    if (Math.min(task.level,config.level)<3) throw Error('验证补测有效性需要 L3 及以上')
-    if (task.snapshot.files!==current.files) throw Error('源码已变化，请先执行完整验证')
-    const result=probeBehavior(root,task,args,assets,config)
-    if (readTask(root,task.id).revision!==task.revision ||
-        inspect(root,task,taskInventory(root,task)).files!==current.files) throw Error('复核期间任务或工作区有变动')
-    return result
-  }
-  if (name === 'task_backfill' || name === 'task_correct_test') {
-    if (Math.min(task.level, config.level) < 3) refuse('level-required',
-      '补测需要 L3 及以上。停止自动写入，保留当前设置。', 'stop-writing', 'task_get', {}, false)
-    if (name === 'task_correct_test') return correct(root, session, task, args, assets)
-    return backfill(root, task, args, assets, config)
-  }
-  if (name !== 'task_repair' || Math.min(task.level, config.level) < 4 || used(task) >= Math.min(config.limit, task.limit) || task.stalled >= 2) {
-    refuse('repair-stopped', '任务修复未授权或预算已用尽。停止自动修复，保留当前任务和预算。',
-      'stop-writing', 'task_get', { used: used(task), limit: Math.min(config.limit, task.limit) }, false)
-  }
-  return repair(root, session, task, args, assets, current, request, config)
+  const inputRevision=task.revision
+  return verify(root, session, task, { requestHash, stopKey, brief, inputRevision })
 }

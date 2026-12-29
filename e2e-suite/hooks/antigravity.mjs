@@ -5,7 +5,7 @@ import path from 'node:path'
 
 const writes = new Set(['write_file','edit_file','write_to_file','replace_file_content','multi_replace_file_content'])
 const completed = new Set(['NO_TOOL_CALL','TERMINAL_STEP_TYPE'])
-const HUMAN_DECISION_REASONS = new Set(['frozen-test', 'assertion-review', 'runner-changed', 'expectation-conflict'])
+const HUMAN_DECISION_REASONS = new Set(['frozen-test', 'assertion-review', 'coverage-reduced', 'runner-changed', 'expectation-conflict'])
 const isCleanHumanDecision = f =>
   Boolean(f && HUMAN_DECISION_REASONS.has(f.reason) && f.testResult !== 'failed' && !(Array.isArray(f.failing) && f.failing.length > 0))
 const warn = message => process.stderr.write('[test-gate] '+message+'\n')
@@ -24,7 +24,100 @@ function inside(root, target) {
   return !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..'+path.sep)
 }
 
-async function onEdit(input, roots, session) {
+const NOTICE_TTL_MS = 15 * 60 * 1000
+const MAX_NOTICES_PER_CONV = 6
+
+async function queueNotices(root, conversationId, items) {
+  if (!conversationId || !Array.isArray(items) || !items.length) return
+  try {
+    const { stateFor } = await import('../lib/gate-core.mjs')
+    const st = stateFor(root)
+    const file = path.join(st.stateDir, 'pending-notices.json')
+    const now = Date.now()
+    let data = {}
+    try {
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) data = parsed
+    } catch {}
+    for (const key of Object.keys(data)) {
+      const list = Array.isArray(data[key]) ? data[key].filter(x => x && typeof x === 'object' && now - (Number(x.at) || 0) <= NOTICE_TTL_MS) : []
+      if (list.length) data[key] = list
+      else delete data[key]
+    }
+    const existing = Array.isArray(data[conversationId]) ? data[conversationId] : []
+    const seen = new Set(existing.map(x => `${x.code || ''}|${x.file || ''}`))
+    for (const item of items) {
+      if (!item || typeof item !== 'object') continue
+      const code = String(item.code || 'hygiene')
+      const rel = String(item.file || '')
+      const sig = `${code}|${rel}`
+      if (seen.has(sig)) continue
+      seen.add(sig)
+      existing.push({
+        code,
+        file: rel,
+        msg: String(item.msg || '').slice(0, 240),
+        fix: String(item.fix || '').slice(0, 240),
+        at: now,
+      })
+    }
+    data[conversationId] = existing.slice(-MAX_NOTICES_PER_CONV)
+    const { atomicWriteJson } = await import('../lib/project-store.mjs')
+    atomicWriteJson(file, data, { mode: 0o600 })
+  } catch {}
+}
+
+async function drainNotices(roots, conversationId) {
+  if (!conversationId || !roots.length) return []
+  const out = []
+  try {
+    const [{ stateFor }, { atomicWriteJson }] = await Promise.all([
+      import('../lib/gate-core.mjs'),
+      import('../lib/project-store.mjs'),
+    ])
+    const now = Date.now()
+    for (const root of roots) {
+      try {
+        const st = stateFor(root)
+        const file = path.join(st.stateDir, 'pending-notices.json')
+        if (!fs.existsSync(file)) continue
+        let data = {}
+        try {
+          const parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) data = parsed
+        } catch { continue }
+        let changed = false
+        for (const key of Object.keys(data)) {
+          const orig = Array.isArray(data[key]) ? data[key] : []
+          const fresh = orig.filter(x => x && typeof x === 'object' && now - (Number(x.at) || 0) <= NOTICE_TTL_MS)
+          if (fresh.length !== orig.length) changed = true
+          if (key === conversationId) {
+            for (const x of fresh) {
+              if (x.msg) out.push(`- [${x.code || 'hygiene'}] ${x.msg}${x.fix ? ' ' + x.fix : ''}`)
+            }
+            delete data[key]
+            changed = true
+          } else if (fresh.length) {
+            data[key] = fresh
+          } else {
+            delete data[key]
+            changed = true
+          }
+        }
+        if (changed) {
+          if (Object.keys(data).length === 0) {
+            try { fs.unlinkSync(file) } catch {}
+          } else {
+            atomicWriteJson(file, data, { mode: 0o600 })
+          }
+        }
+      } catch {}
+    }
+  } catch {}
+  return out.slice(0, MAX_NOTICES_PER_CONV)
+}
+
+async function onEdit(input, roots, session, conversation) {
   const call = input.toolCall
   if (!writes.has(call?.name)) return
   const file = call.args?.Path ?? call.args?.TargetFile
@@ -41,12 +134,19 @@ async function onEdit(input, roots, session) {
     import('../lib/auto-baseline.mjs'),
   ])
   const {values} = settingsFor(root,session)
-  if (!values.level) return
   const {nsWarning, hygieneWarnings} = markEdit(root,target)
-  if (nsWarning && values.namespaceWarnings) warn(nsWarning.msg+' '+nsWarning.fix)
-  if (values.namespaceWarnings && Array.isArray(hygieneWarnings)) {
-    for (const w of hygieneWarnings) warn('[hygiene] '+w.msg+' '+w.fix)
+  const collected = []
+  if (nsWarning && values.namespaceWarnings) {
+    warn(nsWarning.msg+' '+nsWarning.fix)
+    collected.push({ code: nsWarning.code || 'namespace', file: nsWarning.file || '', msg: nsWarning.msg, fix: nsWarning.fix })
   }
+  if (values.namespaceWarnings !== false && Array.isArray(hygieneWarnings)) {
+    for (const w of hygieneWarnings) {
+      warn('[hygiene] '+w.msg+' '+w.fix)
+      collected.push({ code: w.code || 'hygiene', file: w.file || '', msg: w.msg, fix: w.fix })
+    }
+  }
+  if (collected.length) await queueNotices(root, conversation, collected)
   if (values.autoBaseline !== false) {
     try { ensureAutoBaseline(root, { session }) } catch {}
   }
@@ -68,11 +168,14 @@ async function check(root, session) {
   const hadMarker = fs.existsSync(st.markerPath)
   const result = finishManaged(root,root,session) || runGate(root,{workspace:root,session,allowBackgroundHandoff:true})
   const {values} = settingsFor(root,session)
-  if (values.level > 0 && values.autoBaseline !== false) {
+  if (values.autoBaseline !== false) {
     try { ensureAutoBaseline(root, { session }) } catch {}
   }
   for (const w of result.nsWarnings || []) {
     warn(`[namespace] ${w.msg} ${w.fix}`)
+  }
+  for (const w of result.hygieneWarnings || []) {
+    warn(`[hygiene] ${w.msg} ${w.fix}`)
   }
   for (const w of result.redundancyWarnings || []) {
     warn(`[hygiene] ${w.msg} ${w.fix}`)
@@ -99,6 +202,14 @@ async function check(root, session) {
     log(st,'Antigravity 收工检查拦截假绿 '+result.reason)
     return result
   }
+  if (result.decision === 'unevaluated' && isCleanHumanDecision(result)) {
+    if (result.duplicate && !hadMarker) {
+      warn('上次检查仍存在待确认项（'+result.reason+'），本轮无新改动，已跳过重复阻塞。')
+      return
+    }
+    log(st,'Antigravity 收工检查需用户确认 '+result.reason)
+    return result
+  }
   if (result.decision === 'unevaluated' && !result.duplicate) {
     warn(result.pending && result.nextAction?.ids ? result.messages.at(-1) :
       '本次收工检查未完成（'+result.reason+'），请在测试门禁面板核对。')
@@ -114,21 +225,35 @@ async function check(root, session) {
 }
 
 async function handle(input) {
-  const stop = input.hookEventName === 'Stop'
+  const event = input.hookEventName
+  const stop = event === 'Stop'
+  const pre = event === 'PreInvocation'
   const reply = stop ? {decision:'stop'} : {}
-  if ((!stop && input.hookEventName !== 'PostToolUse') || input.error) return reply
-  if (!stop && !writes.has(input.toolCall?.name)) return reply
+  if ((!stop && !pre && event !== 'PostToolUse') || input.error) return reply
+  if (!stop && !pre && !writes.has(input.toolCall?.name)) return reply
   if (stop && (input.fullyIdle !== true || !completed.has(input.terminationReason) ||
       (input.rootConversationId && input.rootConversationId !== input.conversationId))) return reply
   if (!Array.isArray(input.workspacePaths)) return reply
   const roots = [...new Set(input.workspacePaths.map(localPath).filter(root=>
     root && root !== path.parse(root).root && statSafe(root)?.isDirectory()))].sort((a,b)=>b.length-a.length)
   if (!roots.length) return reply
-  const { hostSession } = await import('../lib/project-store.mjs')
   const conversation = input.rootConversationId || input.conversationId
+  if (pre) {
+    const convKey = typeof conversation === 'string' && conversation ? conversation : ''
+    const lines = await drainNotices(roots, convKey)
+    if (!lines.length) return {}
+    return {
+      injectSteps: [{
+        systemMessage: {
+          systemMessage: '[e2e-suite 测试卫生建议（仅提示不拦截）]\n' + lines.join('\n'),
+        },
+      }],
+    }
+  }
+  const { hostSession } = await import('../lib/project-store.mjs')
   const session = hostSession() || (typeof conversation === 'string' && conversation ? conversation : undefined)
   if (!stop) {
-    await onEdit(input,roots,session)
+    await onEdit(input,roots,session,typeof conversation === 'string' && conversation ? conversation : '')
     return reply
   }
   // Each mounted root keeps its own settings, baseline and history. The gate

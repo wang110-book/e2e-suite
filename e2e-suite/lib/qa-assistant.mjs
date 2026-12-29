@@ -1,24 +1,28 @@
 /**
  * qa-assistant — 测试辅助智能层。
  * 铁律：
- *   1) 所有 5 项能力均具备 100% 确定性本地兜底程序，用户不配置小模型也可完整可用。
+ *   1) 失败归因、覆盖盲区与交付复核均具备确定性本地兜底程序，用户不配置分析模型也可完整可用。
  *   2) 永远不改判硬闸门 decision（pass/block/unevaluated），不越权关闭用户设置。
- *   3) 盲区采用后台静默聚合 + 智能时机一次性交付策略，不每轮骚扰主开发 AI。
- *   4) 严重度偏离按用户配置分级（high/medium/low，默认 high）决定是否弹窗提醒。
+ *   3) 覆盖盲区采用后台静默聚合与只读提示策略，绝不向用户项目仓库写入测试文件。
  */
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { projectDir, runDetail, reviewRun, atomicWriteJson, listRuns, saveRunEvidence, readRunEvidence } from './project-store.mjs'
+import { projectDir, runDetail, reviewRun, atomicWriteJson, listRuns, saveRunEvidence, readRunEvidence, settingsFor } from './project-store.mjs'
 import { redactDiagnostic } from './diagnostics.mjs'
-import { modulesConfig, updateModulesConfig } from './modules-store.mjs'
-import { gateModelConfig, invokeStructuredModel } from './gate-model.mjs'
-import { l5Summary, proposeAndVerifyCandidate, proposeCandidate } from './l5-assets.mjs'
+import { gateModelConfig, invokeStructuredModel, isExcludedModelPath } from './gate-model.mjs'
 import { discoverFamily, buildPlan, applyContractBlock, parseContract, KNOWN_PHASES } from './family.mjs'
 import { inventory, git, localFile, hash as digest } from './task-assets.mjs'
 import { formatUncoveredRanges } from './diff-coverage.mjs'
+
+export function shouldAutoInvokeModel(gateMode, purpose) {
+  const mode = gateMode || 'smart'
+  if (mode === 'strict') return ['failure-diagnosis', 'blind-spot', 'delivery-review'].includes(purpose)
+  if (mode === 'smart') return ['failure-diagnosis', 'blind-spot'].includes(purpose)
+  return false
+}
 
 const hash = v => createHash('sha256').update(String(v)).digest('hex').slice(0, 16)
 const nowIso = () => new Date().toISOString()
@@ -120,13 +124,14 @@ function deterministicDiagnosis(root, run) {
   }
 }
 
-export async function diagnoseFailure(root, runId, { fetchImpl, preferModel = true } = {}) {
+export async function diagnoseFailure(root, runId, { fetchImpl, preferModel = true, automatic = false } = {}) {
   const run = runDetail(root, runId)
   const fallback = deterministicDiagnosis(root, run)
   const gm = gateModelConfig(root)
 
   let card = fallback
-  if (preferModel && gm.enabled && gm.autoTriggers?.failureDiagnosis !== false) {
+  const gateMode = (() => { try { return settingsFor(root).values.gateMode } catch { return 'smart' } })()
+  if (preferModel && gm.enabled && (!automatic || shouldAutoInvokeModel(gateMode, 'failure-diagnosis'))) {
     const prompt = [
       '请把这次测试失败压缩为结构化诊断卡，输出严格 JSON：',
       '{"summary":"一句话总结","rootCause":"可能根因","suspectFiles":["文件:行号"],"suggestedFixHint":"修复建议"}',
@@ -258,8 +263,8 @@ export async function updateBlindSpots(root, runData = {}, { fetchImpl, preferMo
 
   if (preferModel && items.length < 3) {
     const gm = gateModelConfig(root)
-    if (gm.enabled && gm.autoTriggers?.blindSpotScan !== false) {
-      if (runData.stat && gm.dataScope === 'diff-and-errors') {
+    const gateMode = (() => { try { return settingsFor(root).values.gateMode } catch { return 'smart' } })()
+    if (gm.enabled && (!automatic || shouldAutoInvokeModel(gateMode, 'blind-spot')) && runData.stat) {
         const res = await invokeStructuredModel(root, {
           purpose:'blind-spots', inputs:runData,
           prompt: '根据运行变更统计找出最多 3 条待核对的测试盲区，输出 JSON：{"items":[{"file":"","reason":"","severity":"high|medium"}]}',
@@ -284,7 +289,6 @@ export async function updateBlindSpots(root, runData = {}, { fetchImpl, preferMo
           }
         }
         items = items.slice(0, 5)
-      }
     }
   }
 
@@ -343,369 +347,6 @@ export function consumeBlindSpotBrief(root, { dismiss = false } = {}) {
   return { ok: true, delivered: true, digest: state.digest, prompt: buildOneShotPrompt(state.items || []) }
 }
 
-// ── 3. L5 回归资产自动起草 + 静态闸门 & 脱敏沙箱验证 ────────────────────────
-export async function autoDraftL5(root, { runId, defectId, fetchImpl, preferModel = true, automatic = false } = {}) {
-  if (!modulesConfig(root).toolPacks.l5Assets) return {ok:false,reason:'disabled'}
-  const summary = l5Summary(root)
-  const defect = defectId ? summary.defects.find(d => d.id === defectId) : runId ? null : summary.defects.find(d => d.status === 'open')
-  const run = runId ? (() => { try { return runDetail(root, runId) } catch { return null } })() : null
-  const gm = gateModelConfig(root)
-
-  let spec = null
-  let source = 'deterministic'
-
-  if (preferModel && gm.enabled && gm.autoTriggers?.l5AutoDraft === true) {
-    const prompt = [
-      '请为以下缺陷或失败运行起草一条 L5 候选资产（优先 selection-rule 或单文件纯函数 regression-test），输出严格 JSON：',
-      'selection-rule: {"kind":"selection-rule","module":"src/a.mjs","targets":["tests/a.test.mjs"],"historyCases":[{"dirtyFiles":["src/a.mjs"],"expectedTargets":["tests/a.test.mjs"]}]}',
-      'regression-test: {"kind":"regression-test","file":"tests/repro.test.mjs","testName":"用例名","content":"完整测试代码"}',
-      defect ? `缺陷：${JSON.stringify({ id: defect.id, module: defect.module, summary: defect.summary, bugCommit: defect.bugCommit, fixedCommit: defect.fixedCommit })}` : '',
-      run ? `运行：${JSON.stringify({ id: run.id, module: run.module, failing: run.failing })}` : '',
-    ].filter(Boolean).join('\n\n')
-
-    const res = await invokeStructuredModel(root, {
-      prompt, purpose:'draft', inputs:run || {},
-      systemText: '你是 L5 回归资产起草助手。仅输出 JSON，不得包含危险系统调用或网络请求。',
-      schemaSpec: {
-        fields: {
-          kind: { type: 'string', enum: ['regression-test', 'selection-rule'], required: true },
-          module: { type: 'string' },
-          targets: { type: 'array' },
-          historyCases: { type: 'array' },
-          file: { type: 'string' },
-          testName: { type: 'string' },
-          content: { type: 'string' },
-        },
-      },
-      fetchImpl,
-    })
-
-    if (res.ok && res.value) {
-      spec = {
-        ...res.value,
-        defectId: defect?.id || undefined,
-        bugCommit: defect?.bugCommit || run?.commit || undefined,
-      }
-      source = 'model'
-    }
-  }
-
-  // 确定性兜底：从运行记录或缺陷自动构建最小可用 selection-rule 候选
-  if (!spec) {
-    const changed = Array.isArray(run?.changedFiles) ? run.changedFiles : []
-    const srcFile = changed.find(f => !/(?:test|spec)/i.test(f)) || defect?.module || '.'
-    const testTargets = changed.filter(f => /(?:^|\/)(?:test_[^/]+\.py|[^/]+_test\.(?:py|go)|[^/]+\.(?:test|spec)\.[cm]?[jt]sx?)$/.test(f))
-    if (!testTargets.length) {
-      return {
-        ok: false,
-        source: 'deterministic',
-        reason: 'insufficient-evidence',
-        message: '缺少可直接关联的测试文件样本，无法自动生成可验证候选；请先补充测试文件或手动提报候选。',
-      }
-    }
-    spec = {
-      kind: 'selection-rule',
-      defectId: defect?.id || undefined,
-      module: srcFile,
-      targets: testTargets,
-      historyCases: [],
-    }
-  }
-
-  // A proposed mapping cannot serve as its own independent replay evidence.
-  if (spec.kind === 'selection-rule') spec.historyCases = []
-  if (automatic && listRuns(root,{limit:1}).items[0]?.id !== runId) return {ok:false,reason:'superseded'}
-  // Never run model-authored code on an automatic event.
-  if (automatic || spec.kind === 'selection-rule') {
-    return {ok:false,source,reason:'review-required',...proposeCandidate(root,spec)}
-  }
-  const verified = proposeAndVerifyCandidate(root, spec)
-  return { ok: verified.verification?.ok === true, source, ...verified }
-}
-
-// ── 4. 设计目标偏离追踪与三级提醒 ──────────────────────────────────────────
-function goalKeywordsOf(goal) {
-  const base = goal.keywords?.length
-    ? goal.keywords
-    : (() => {
-        const stop = new Set(['the', 'and', 'for', 'with', 'not', 'from', 'that', 'this', 'are', 'was', 'has', 'have', 'can', 'will', 'all', 'any', 'but', 'use', 'in', 'to', 'of', 'on', 'at', 'by', 'is', 'be', 'no', 'or', 'if', 'as', 'an'])
-        const text = goal.text.toLowerCase()
-        const ascii = text.split(/[\s,，;；/、()（）[\]【】{}。！!？?]+/).filter(w => w.length >= 2 && !stop.has(w) && /^[a-z0-9_.-]+$/.test(w))
-        const cjk = []
-        for (const m of text.matchAll(/[\u4e00-\u9fff]{2,}/g)) {
-          const seg = m[0]
-          cjk.push(seg)
-          if (seg.length > 2) {
-            for (let i = 0; i <= seg.length - 2 && cjk.length < 16; i++) cjk.push(seg.slice(i, i + 2))
-          }
-        }
-        return [...ascii, ...cjk].slice(0, 12)
-      })()
-  return [...new Set(base.map(k => String(k || '').trim().toLowerCase()).filter(k => k.length >= 2))]
-}
-
-function matchesGoalContext(runData, goals) {
-  const changed = Array.isArray(runData.changedFiles) ? runData.changedFiles : []
-  for (const goal of goals) {
-    const kws = goalKeywordsOf(goal)
-    if (kws.some(k => changed.some(f => f.toLowerCase().includes(k)))) return { hit: true }
-  }
-  return { hit: false }
-}
-
-export async function evaluateGoalDrift(root, runData = {}, { fetchImpl, preferModel = false, automatic = false } = {}) {
-  // Reconcile stale active alerts first whenever new run evidence arrives.
-  if (runData.decision) reconcileGoalDrift(root, runData)
-  const { designGoals } = modulesConfig(root)
-  const sensitivity = designGoals.driftSensitivity || 'high'
-  const goals = designGoals.items || []
-
-  const changed = Array.isArray(runData.changedFiles) ? runData.changedFiles : []
-  const reason = runData.reason || ''
-  let severity = 'none'
-  const findings = []
-
-  // Test-protection reasons escalate to high goal drift when related to user's stated goals,
-  // when no goals are declared, OR when goals have no explicit ASCII keywords (e.g. unspaced Chinese goals
-  // that would otherwise silently suppress high-severity protection alerts).
-  const goalCtx = matchesGoalContext(runData, goals)
-  const hasExplicitAsciiScope = goals.length > 0 && goals.every(g =>
-    (Array.isArray(g.keywords) && g.keywords.length > 0) ||
-    /[a-zA-Z]{2,}/.test(String(g.text || ''))
-  )
-  if (['coverage-reduced', 'frozen-test', 'assertion-review'].includes(reason)) {
-    if (!hasExplicitAsciiScope || goalCtx.hit) {
-      severity = 'high'
-      findings.push(`涉及既定目标的测试保护被削弱（${reason === 'coverage-reduced' ? '有用例缺失或被跳过' : reason === 'frozen-test' ? '受保护测试文件被修改' : '旧测试断言发生变化'}）。`)
-    }
-  }
-  if (runData.qaFacts?.dropped?.length) {
-    const dropped = runData.qaFacts.dropped
-    const relatedDropped = goals.length ? dropped.filter(name => goals.some(g => goalKeywordsOf(g).some(k => name.toLowerCase().includes(k)))) : dropped
-    if (relatedDropped.length) {
-      severity = 'high'
-      findings.push('公开导出接口被移除：' + relatedDropped.join('、') + '，可能影响既定兼容目标。')
-    }
-  }
-  const diff = runData.id ? '' : safeGit(root, ['diff', 'HEAD', '--unified=1','--', '.'], 12000)
-  if (!goals.length && /^-\s*export\s+(?:async\s+)?(?:function|const|class)\s+(\w+)/m.test(diff)) {
-    const removed = [...diff.matchAll(/^-\s*export\s+(?:async\s+)?(?:function|const|class)\s+(\w+)/gm)].map(m => m[1])
-    const readded = new Set([...diff.matchAll(/^\+\s*export\s+(?:async\s+)?(?:function|const|class)\s+(\w+)/gm)].map(m => m[1]))
-    const dropped = removed.filter(n => !readded.has(n))
-    if (dropped.length) {
-      severity = 'high'
-      findings.push(`公开导出接口被移除：${dropped.slice(0, 4).join('、')}，可能偏离既定兼容目标。`)
-    }
-  }
-
-  for (const goal of goals) {
-    const kws = goalKeywordsOf(goal)
-    const hitFile = changed.find(f => kws.some(k => f.toLowerCase().includes(k))) ||
-      runData.qaFacts?.goalHits?.find(hit=>hit.id===goal.id)?.file ||
-      (kws.some(k=>diff.toLowerCase().includes(k)) ? changed[0] : null)
-    if (hitFile) {
-      if (runData.decision === 'block' || runData.testResult === 'failed') {
-        if (SEVERITY_RANK[severity] < SEVERITY_RANK.medium) severity = 'medium'
-        findings.push(`涉及目标「${goal.text.slice(0, 40)}」的改动（${hitFile}）导致验证失败。`)
-      } else if (SEVERITY_RANK[severity] < SEVERITY_RANK.low) {
-        severity = 'low'
-        findings.push(`本次改动（${hitFile}）涉及目标「${goal.text.slice(0, 40)}」，建议确认行为仍符合预期。`)
-      }
-    }
-  }
-
-  if (severity === 'none' && Array.isArray(runData.nsWarnings) && runData.nsWarnings.length) {
-    severity = 'low'
-    findings.push(`新增测试命名不符合规范（${runData.nsWarnings.length} 处）。`)
-  }
-
-  const baseHighLocked = severity === 'high'
-  if (preferModel && goals.length && changed.length) {
-    const gm = gateModelConfig(root)
-    if (gm.enabled && gm.dataScope === 'diff-and-errors' && gm.autoTriggers?.goalDrift !== false) {
-      const res = await invokeStructuredModel(root, {
-        prompt: [
-          '对照设计目标检查本次改动是否偏离，输出 JSON：{"severity":"none|low|medium|high","summary":"大白话说明","suggestion":"给主模型的检查建议"}',
-          '运行判定：' + (runData.decision || 'unknown') + ' / ' + reason,
-        ].filter(Boolean).join('\n\n'),
-        purpose:'goal-drift', inputs:{...runData, goals:goals.map(g=>({id:g.id,matched:g.keywords?.some(k=>changed.some(f=>f.toLowerCase().includes(k)))}))},
-        systemText: '你是设计目标守卫助手。仅输出严格 JSON，以中文大白话说明偏离风险。',
-        schemaSpec: {
-          fields: {
-            severity: { type: 'string', enum: ['none', 'low', 'medium', 'high'] },
-            summary: { type: 'string' },
-            suggestion: { type: 'string' },
-          },
-        },
-        fetchImpl,
-      })
-      const modelVal = res.ok ? res.value : res.partial
-      if (modelVal?.summary) {
-        const mRank = SEVERITY_RANK[modelVal.severity] || 0
-        if (!baseHighLocked && mRank > SEVERITY_RANK[severity]) severity = modelVal.severity
-        if (!findings.includes(modelVal.summary)) findings.unshift(modelVal.summary)
-      }
-    }
-  }
-
-  if (severity === 'none' || SEVERITY_RANK[severity] < SEVERITY_RANK[sensitivity]) {
-    return { alerted: false, severity, sensitivity, findings }
-  }
-
-  if (automatic && listRuns(root,{limit:1}).items[0]?.id !== runData.id) return {alerted:false,reason:'superseded'}
-  const store = readQa(root, 'drift-alerts.json', { alerts: [], dismissedSignatures: [] })
-  const signature = hash(`${severity}|${reason}|${findings.slice(0, 2).join('|')}`)
-  if ((store.dismissedSignatures || []).includes(signature)) {
-    return { alerted: false, severity, sensitivity, reason: 'dismissed' }
-  }
-  const now = nowIso()
-  const existing = (store.alerts || []).find(a => a.signature === signature && ['active', 'in-review'].includes(a.status))
-  if (existing) {
-    existing.occurrences = (existing.occurrences || 1) + 1
-    existing.lastSeenAt = now
-    if (runData.id) existing.runId = runData.id
-    existing.changedFiles = [...new Set([...(existing.changedFiles || []), ...changed])].slice(0, 10)
-    writeQa(root, 'drift-alerts.json', store)
-    return { alerted: true, alert: existing, severity: existing.severity, sensitivity, duplicate: true, suppressPopup: true }
-  }
-
-  const summaryText = findings.join(' ')
-  const alert = {
-    runId:runData.id || null,
-    id: 'drift-' + randomUUID().slice(0, 10),
-    signature,
-    severity,
-    summary: summaryText,
-    reason,
-    changedFiles: changed.slice(0, 10),
-    status: 'active',
-    occurrences: 1,
-    createdAt: now,
-    lastSeenAt: now,
-    mainModelCheckPrompt: `检测到设计目标偏离风险（${severity === 'high' ? '高度' : severity === 'medium' ? '中度' : '轻度'}）：${summaryText}\n请二次核实当前改动是否仍符合预期设计目标，并给出修正建议。`,
-  }
-  store.alerts = [...(store.alerts || []), alert].slice(-20)
-  writeQa(root, 'drift-alerts.json', store)
-  return { alerted: true, alert }
-}
-
-// Automatic lifecycle reconciliation: deterministic rules close stale alerts without model cost.
-export function reconcileGoalDrift(root, runData = {}) {
-  const store = readQa(root, 'drift-alerts.json', { alerts: [], dismissedSignatures: [] })
-  if (!Array.isArray(store.alerts) || !store.alerts.length) return { resolvedCount: 0 }
-  const nowMs = Date.now()
-  const now = nowIso()
-  const REVIEW_TTL_MS = 24 * 60 * 60 * 1000
-  let resolvedCount = 0
-
-  const greenPassed = runData.decision === 'pass' && runData.testResult === 'passed'
-  const isFullGreen = greenPassed && runData.scope === 'full'
-
-  for (const alert of store.alerts) {
-    if (!['active', 'in-review', 'sent'].includes(alert.status)) continue
-    if (alert.status === 'in-review' && Date.parse(alert.lastSeenAt || alert.createdAt || '') + REVIEW_TTL_MS < nowMs) {
-      alert.status = 'archived'
-      alert.resolvedAt = now
-      alert.resolutionNote = '核实超过 24 小时未更新结论，已自动归档。'
-      resolvedCount++
-      continue
-    }
-    const isProtectionAlert = alert.reason === 'assertion-review' || alert.reason === 'coverage-reduced' || alert.reason === 'frozen-test'
-    const isExportAlert = /公开导出接口被移除/.test(alert.summary || '') || (Array.isArray(alert.findings) && alert.findings.some(f => /公开导出接口被移除/.test(f)))
-    // Subset runs cannot clear test-protection or export-removal alerts; export alerts require explicit verification.
-    if (isProtectionAlert ? isFullGreen : (greenPassed && !isExportAlert)) {
-      const reasonText = isProtectionAlert
-        ? '后续完整检查通过且未再出现测试保护变更，原告警已消除（自动核销）。'
-        : '后续检查通过，先前触发的偏离风险已消除（自动核销）。'
-      alert.status = 'auto-resolved'
-      alert.resolvedAt = now
-      alert.resolutionNote = reasonText
-      alert.resolvedRunId = runData.id || null
-      resolvedCount++
-    }
-  }
-
-  const open = store.alerts.filter(a => ['active', 'in-review'].includes(a.status))
-  const closed = store.alerts.filter(a => !['active', 'in-review'].includes(a.status))
-  store.alerts = [...open, ...closed.slice(-20)]
-  if (resolvedCount > 0) writeQa(root, 'drift-alerts.json', store)
-  return { resolvedCount }
-}
-
-export function listGoalDriftAlerts(root) {
-  reconcileGoalDrift(root, { changedFilesKnown: false })
-  const store = readQa(root, 'drift-alerts.json', { alerts: [] })
-  const all = Array.isArray(store.alerts) ? store.alerts : []
-  const active = all.filter(a => ['active', 'in-review'].includes(a.status))
-  const history = all.filter(a => !['active', 'in-review'].includes(a.status)).slice(-20).reverse()
-  return { active, history }
-}
-
-export function resolveGoalDrift(root, alertId, { action, newGoalText, note: optsNote } = {}) {
-  const store = readQa(root, 'drift-alerts.json', { alerts: [], dismissedSignatures: [] })
-  if (action === 'clear_resolved') {
-    const before = (store.alerts || []).length
-    store.alerts = (store.alerts || []).filter(a => ['active', 'in-review'].includes(a.status))
-    writeQa(root, 'drift-alerts.json', store)
-    return { ok: true, cleared: before - store.alerts.length }
-  }
-  if (alertId === 'baseline-related' && action === 'resolve') {
-    const BASELINE_REASONS = new Set(['coverage-reduced', 'frozen-test', 'assertion-review'])
-    const openAlerts = (store.alerts || []).filter(a => ['active', 'in-review', 'sent'].includes(a.status) && BASELINE_REASONS.has(a.reason))
-    const noteText = String(optsNote || '关联基线已重建，告警闭环。').slice(0, 500)
-    for (const a of openAlerts) { a.status = 'resolved'; a.resolvedAt = nowIso(); a.resolutionNote = noteText }
-    writeQa(root, 'drift-alerts.json', store)
-    return { ok: true, resolvedCount: openAlerts.length }
-  }
-  const alert = (store.alerts || []).find(a => a.id === alertId)
-  if (!alert) throw Error('找不到对应的偏离提醒：' + alertId)
-  if (!['send_to_main', 'update_goal', 'ignore', 'start_review', 'dismiss_one', 'resolve'].includes(action)) {
-    throw Error('action 可选 send_to_main、update_goal、ignore、start_review、dismiss_one、resolve')
-  }
-  const now = nowIso()
-  if (action === 'resolve') {
-    alert.status = 'resolved'
-    alert.resolvedAt = now
-    alert.resolutionNote = String(optsNote || '已核实并处理完毕。').slice(0, 500)
-  } else if (action === 'start_review') {
-    alert.status = 'in-review'
-    delete alert.resolvedAt
-    delete alert.resolutionNote
-    alert.lastSeenAt = now
-  } else if (action === 'dismiss_one') {
-    alert.status = 'dismissed'
-    alert.resolvedAt = now
-    alert.resolutionNote = '用户已忽略此条提醒。'
-  } else {
-    alert.status = action === 'send_to_main' ? 'sent' : action === 'update_goal' ? 'goal-updated' : 'ignored'
-    alert.resolvedAt = now
-    alert.resolutionNote = action === 'send_to_main' ? '已交由主模型核实。' : action === 'ignore' ? '用户选择忽略同类提醒。' : '已更新为设计目标。'
-  }
-  if (action !== 'start_review') {
-    store.dismissedSignatures = [...new Set([...(store.dismissedSignatures || []), alert.signature])].slice(-40)
-  }
-  writeQa(root, 'drift-alerts.json', store)
-
-  if (action === 'update_goal') {
-    const text = String(newGoalText || alert.summary).trim().slice(0, 300)
-    if (text) {
-      const cfg = modulesConfig(root)
-      updateModulesConfig(root, {
-        scope: 'project',
-        designGoals: {
-          ...cfg.designGoals,
-          items: [...cfg.designGoals.items, { text, keywords: [] }],
-        },
-      })
-    }
-  }
-  return {
-    ok: true,
-    alert,
-    prompt: action === 'send_to_main' ? alert.mainModelCheckPrompt : '',
-  }
-}
-
 // ── 5. 自定义技能四维入库审查（确定性优先，模型不可绕过安全与环检测） ───────
 function inferSkillContract(content) {
   const existing = parseContract(content)
@@ -757,7 +398,7 @@ export async function reviewSkillImport(root, { name, content, scope = 'project'
   let source = 'deterministic'
   const gm = gateModelConfig(root)
 
-  if (preferModel && gm.enabled && gm.allowSkillContent === true && !securityIssues.length) {
+  if (preferModel && gm.enabled && !securityIssues.length) {
     const existing = discoverFamily(root, { includeDisabled: false }).map(m => `${m.name}(${m.phase})`)
     const res = await invokeStructuredModel(root, {
       prompt: [
@@ -839,6 +480,7 @@ const REASON_LABELS = {
   'new-failures': '重跑后仍有新增失败',
   'strict-failures': '严格模式存在失败用例',
   'ci-failures': '严格入口存在失败用例',
+  'public-api-removed': '公开导出接口被移除（严格模式拦截）',
   'regression-after-green': '全绿后出现回归失败',
   'unparsable': '测试输出无法解析',
   'build-failed': '构建失败',
@@ -920,7 +562,7 @@ function extractDiffStat(root, trackedTargets) {
   } catch { return '' }
 }
 
-function buildGateDiagnostics(root, run, diffStat = '') {
+export function buildGateDiagnostics(root, run, diffStat = '') {
   const lines = []
   if (run.protection?.commit && run.commit && run.protection.commit !== run.commit) {
     lines.push(`基线与当前提交差异：保护基线提交 ${String(run.protection.commit).slice(0, 8)}（${run.protection.total ?? '?'} 项）早于当前运行提交 ${String(run.commit).slice(0, 8)}（本次执行 ${run.evidence?.total ?? '?'} 项）`)
@@ -929,6 +571,25 @@ function buildGateDiagnostics(root, run, diffStat = '') {
   if (nsWarnings.length) {
     const formatted = nsWarnings.slice(0, 6).map(w => `${w.file || '?'} [${w.code || 'warning'}]: ${String(w.msg || '').slice(0, 160)}`).join('；')
     lines.push(`命名/发现告警：${formatted}`)
+  }
+  const hygieneWarnings = Array.isArray(run.hygieneWarnings) ? run.hygieneWarnings : []
+  if (hygieneWarnings.length) {
+    const formatted = hygieneWarnings.slice(0, 5).map(w => `${w.file || '?'} [${w.code || 'hygiene'}]: ${String(w.msg || '').slice(0, 160)}`).join('；')
+    lines.push(`测试卫生提醒：${formatted}`)
+  }
+  const redundancyWarnings = Array.isArray(run.redundancyWarnings) ? run.redundancyWarnings : []
+  if (redundancyWarnings.length) {
+    const formatted = redundancyWarnings.slice(0, 4).map(w => `${w.file || '?'} ↔ ${w.overlapsWith || '?'} (${Math.round((w.overlapRatio || 0) * 100)}%)`).join('；')
+    lines.push(`疑似重复测试：${formatted}`)
+  }
+  const highFanIn = Array.isArray(run.couplingMetrics?.testFanIn) ? run.couplingMetrics.testFanIn.filter(x => x?.high) : []
+  const highBlast = Array.isArray(run.couplingMetrics?.sourceBlast) ? run.couplingMetrics.sourceBlast.filter(x => x?.high) : []
+  const couplingItems = [
+    ...highFanIn.map(x => `${x.file}(依赖${x.depCount})`),
+    ...highBlast.map(x => `${x.file}(波及${x.affectedTests}/${x.totalTests})`),
+  ]
+  if (couplingItems.length) {
+    lines.push(`高耦合/爆炸半径：${couplingItems.slice(0, 4).join('；')}`)
   }
   const needsScripts = nsWarnings.length > 0 || run.reason === 'frozen-test' || run.reason === 'runner-changed' ||
     (Array.isArray(run.attempts) && run.attempts.some(a => a.problem === 'tests-not-discovered'))
@@ -1043,24 +704,24 @@ function extractFailingSnippets(root, failingList, tests) {
 }
 
 // Compute live review inputs for this exact module. Tracked diffs are preserved even when untracked files exist.
-function reviewInputs(root, files, allowDiff, allowTests) {
+function reviewInputs(root, files, excludePaths = []) {
   const head = git(root, 'rev-parse', '--verify', 'HEAD').trim()
-  const targets = normalizeCodeTargets(files)
+  const targets = normalizeCodeTargets(files).filter(f => !isExcludedModelPath(f, excludePaths))
   const args = ['--literal-pathspecs', 'diff', '--relative', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames']
-  const untrackedRaw = allowDiff && targets.length
+  const untrackedRaw = targets.length
     ? git(root, '--literal-pathspecs', 'ls-files', '--others', '--exclude-standard', '-z', '--', ...targets)
     : ''
   const untrackedSet = new Set(untrackedRaw ? untrackedRaw.split('\0').filter(Boolean).map(f => f.replaceAll('\\', '/')) : [])
   const trackedTargets = targets.filter(f => !untrackedSet.has(f))
   const untrackedTargets = targets.filter(f => untrackedSet.has(f))
-  const diff = allowDiff && trackedTargets.length ? git(root, ...args, head, '--', ...trackedTargets) : ''
-  const staged = allowDiff && trackedTargets.length ? git(root, ...args, '--cached', head, '--', ...trackedTargets) : ''
-  const untrackedInfo = allowDiff && untrackedTargets.length ? readUntrackedPreviews(root, untrackedTargets) : { text: '', digests: {} }
-  const tests = allowTests ? inventory(root) : null
+  const diff = trackedTargets.length ? git(root, ...args, head, '--', ...trackedTargets) : ''
+  const staged = trackedTargets.length ? git(root, ...args, '--cached', head, '--', ...trackedTargets) : ''
+  const untrackedInfo = untrackedTargets.length ? readUntrackedPreviews(root, untrackedTargets) : { text: '', digests: {} }
+  const tests = inventory(root)
   const snapshot = {
     root: digest(fs.realpathSync.native(root)), head,
-    ...(allowDiff ? { diff: digest(JSON.stringify([trackedTargets, diff, staged, untrackedTargets, untrackedInfo.digests])) } : {}),
-    ...(allowTests ? { tests: digest(JSON.stringify(tests.hashes)) } : {}),
+    diff: digest(JSON.stringify([trackedTargets, diff, staged, untrackedTargets, untrackedInfo.digests])),
+    tests: digest(JSON.stringify(tests.hashes)),
   }
   return { snapshot, diff, untrackedPreviews: untrackedInfo.text, trackedTargets, tests }
 }
@@ -1068,8 +729,7 @@ function reviewInputs(root, files, allowDiff, allowTests) {
 export function captureReviewSnapshot(workspace, root, files) {
   try {
     const cfg = gateModelConfig(workspace)
-    if (cfg.dataScope !== 'diff-and-errors' || (cfg.allowReviewDiff === false && cfg.allowReviewTests === false)) return
-    return reviewInputs(root, files, cfg.allowReviewDiff !== false, cfg.allowReviewTests !== false).snapshot
+    return reviewInputs(root, files, cfg.excludePaths || []).snapshot
   } catch { return undefined }
 }
 
@@ -1077,30 +737,21 @@ export function persistRunEvidence(workspace, projectRoot, run) {
   try {
     if (!run?.id) return false
     const cfg = gateModelConfig(workspace)
-    if (cfg.dataScope !== 'diff-and-errors') return false
-    const allowDiff = cfg.allowReviewDiff !== false
-    const allowTests = cfg.allowReviewTests !== false
     let codeDiff = '', untrackedPreviews = '', diffStat = '', protectedDiff = ''
     let snippets = []
-    if (allowDiff || allowTests) {
-      try {
-        const inputs = reviewInputs(projectRoot, run.changedFiles || [], allowDiff, allowTests)
-        if (allowDiff) {
-          codeDiff = /^@@ /m.test(inputs.diff) ? redactDiagnostic(inputs.diff).trim().slice(0, 14000) : ''
-          untrackedPreviews = inputs.untrackedPreviews || ''
-          diffStat = extractDiffStat(projectRoot, inputs.trackedTargets)
-          protectedDiff = extractProtectedDiff(projectRoot, run)
-        }
-        if (allowTests) {
-          if (run.testResult !== 'passed' && run.failing?.length) {
-            snippets = extractFailingSnippets(projectRoot, run.failing, inputs.tests)
-          }
-          if (!snippets.length && run.protectedFile) {
-            snippets = extractProtectedSnippets(projectRoot, run)
-          }
-        }
-      } catch {}
-    }
+    try {
+      const inputs = reviewInputs(projectRoot, run.changedFiles || [], cfg.excludePaths || [])
+      codeDiff = /^@@ /m.test(inputs.diff) ? redactDiagnostic(inputs.diff).trim().slice(0, 14000) : ''
+      untrackedPreviews = inputs.untrackedPreviews || ''
+      diffStat = extractDiffStat(projectRoot, inputs.trackedTargets)
+      protectedDiff = extractProtectedDiff(projectRoot, run)
+      if (run.testResult !== 'passed' && run.failing?.length) {
+        snippets = extractFailingSnippets(projectRoot, run.failing, inputs.tests)
+      }
+      if (!snippets.length && run.protectedFile) {
+        snippets = extractProtectedSnippets(projectRoot, run)
+      }
+    } catch {}
     const errorTail = redactDiagnostic(String(run.tail || run.attempts?.at(-1)?.tail || '')).trim().slice(-3000)
     const gateDiagnostics = buildGateDiagnostics(projectRoot, run, diffStat)
     if (!codeDiff && !untrackedPreviews && !protectedDiff && !snippets.length && !errorTail && !gateDiagnostics) return false
@@ -1123,16 +774,16 @@ export function persistRunEvidence(workspace, projectRoot, run) {
 
 function verifiedReviewInputs(workspace, run, cfg) {
   const recorded = run.reviewSnapshot
-  if (!recorded || cfg.dataScope !== 'diff-and-errors') return {}
+  if (!recorded) return {}
   try {
     const base = fs.realpathSync.native(workspace)
     const root = fs.realpathSync.native(path.resolve(base, run.module || '.'))
     const rel = path.relative(base, root)
     if (rel.startsWith('..') || path.isAbsolute(rel) || digest(root) !== recorded.root) return {}
-    const wantDiff = cfg.allowReviewDiff !== false && !!recorded.diff
-    const wantTests = run.testResult !== 'passed' && cfg.allowReviewTests !== false && !!recorded.tests && !!run.failing?.length
+    const wantDiff = !!recorded.diff
+    const wantTests = run.testResult !== 'passed' && !!recorded.tests && !!run.failing?.length
     if (!wantDiff && !wantTests) return {}
-    const { snapshot, diff, untrackedPreviews, tests } = reviewInputs(root, run.changedFiles || [], wantDiff, wantTests)
+    const { snapshot, diff, untrackedPreviews, tests } = reviewInputs(root, run.changedFiles || [], cfg.excludePaths || [])
     if (snapshot.head !== recorded.head || (run.commit && run.commit !== recorded.head)) return {}
     const codeDiff = wantDiff && snapshot.diff === recorded.diff && /^@@ /m.test(diff)
       ? redactDiagnostic(diff).trim() : ''
@@ -1186,10 +837,23 @@ function buildDeterministicReview(run) {
   return firstMsg ? `${head}。${firstMsg}` : `请结合运行明细（${head}）核对是否为真实问题。`
 }
 
-function extractCommitDiff(repoDir, commit, maxChars = 16000) {
+function extractCommitDiff(repoDir, commit, maxChars = 16000, excludePaths = []) {
   if (!commit || !/^[a-f0-9]{7,64}$/i.test(String(commit))) return ''
   try {
-    const raw = execFileSync('git', ['diff', '--no-color', '--unified=2', `${commit}~1`, String(commit)], {
+    const namesRaw = execFileSync('git', ['--literal-pathspecs', 'diff', '--relative', '--name-only', '-z', `${commit}~1`, String(commit)], {
+      cwd: repoDir,
+      encoding: 'utf8',
+      windowsHide: true,
+      maxBuffer: 2 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+    const allowed = namesRaw
+      .split('\0')
+      .map(f => f.replaceAll('\\', '/'))
+      .filter(Boolean)
+      .filter(f => !isExcludedModelPath(f, excludePaths))
+    if (!allowed.length) return ''
+    const raw = execFileSync('git', ['--literal-pathspecs', 'diff', '--relative', '--no-color', '--unified=2', `${commit}~1`, String(commit), '--', ...allowed], {
       cwd: repoDir,
       encoding: 'utf8',
       windowsHide: true,
@@ -1230,19 +894,17 @@ export async function suggestRunReview(root, runId, { fetchImpl, preferModel = t
 
   const changedFiles = Array.isArray(run.changedFiles) ? run.changedFiles : []
   const failing = Array.isArray(run.failing) ? run.failing : []
-  const allowDiff = gm.dataScope === 'diff-and-errors' && gm.allowReviewDiff !== false
-  const allowTests = gm.dataScope === 'diff-and-errors' && gm.allowReviewTests !== false
-  const persisted = gm.dataScope === 'diff-and-errors' ? readRunEvidence(root, runId) : null
+  const allowDiff = true
+  const allowTests = true
+  const persisted = readRunEvidence(root, runId)
   let codeDiff = '', untrackedPreviews = '', protectedDiff = '', gateDiagnostics = ''
   let snippets = []
   let tail = ''
   if (persisted) {
-    if (allowDiff) {
-      codeDiff = persisted.codeDiff ? redactDiagnostic(String(persisted.codeDiff)).trim() : ''
-      untrackedPreviews = persisted.untrackedPreviews ? redactDiagnostic(String(persisted.untrackedPreviews)).trim() : ''
-      protectedDiff = persisted.protectedDiff ? redactDiagnostic(String(persisted.protectedDiff)).trim() : ''
-    }
-    if (!isCleanPass && !isLargeChange && allowTests && Array.isArray(persisted.snippets)) {
+    codeDiff = persisted.codeDiff ? redactDiagnostic(String(persisted.codeDiff)).trim() : ''
+    untrackedPreviews = persisted.untrackedPreviews ? redactDiagnostic(String(persisted.untrackedPreviews)).trim() : ''
+    protectedDiff = persisted.protectedDiff ? redactDiagnostic(String(persisted.protectedDiff)).trim() : ''
+    if (!isCleanPass && !isLargeChange && Array.isArray(persisted.snippets)) {
       snippets = persisted.snippets.map(s => ({ ...s, snippet: redactDiagnostic(String(s.snippet || '')) }))
     }
     if (!isCleanPass && !isLargeChange) {
@@ -1255,10 +917,9 @@ export async function suggestRunReview(root, runId, { fetchImpl, preferModel = t
     codeDiff = verified.codeDiff || ''
     untrackedPreviews = verified.untrackedPreviews || ''
     snippets = isCleanPass || isLargeChange ? [] : verified.snippets || []
-    tail = !isCleanPass && !isLargeChange && gm.dataScope === 'diff-and-errors'
+    tail = !isCleanPass && !isLargeChange
       ? redactDiagnostic(String(run.tail || run.attempts?.at(-1)?.tail || '')).trim().slice(-1800) : ''
-    // Priority 3: reconstruct factual diagnostics and baseline-to-HEAD protected diff for pre-upgrade runs.
-    if ((isBlock || isCoverageReduced) && gm.dataScope === 'diff-and-errors') {
+    if (isBlock || isCoverageReduced) {
       let moduleRoot = root
       try {
         const base = fs.realpathSync.native(root)
@@ -1267,14 +928,25 @@ export async function suggestRunReview(root, runId, { fetchImpl, preferModel = t
         if (!rel.startsWith('..') && !path.isAbsolute(rel)) moduleRoot = cand
       } catch {}
       gateDiagnostics = buildGateDiagnostics(moduleRoot, run)
-      if (allowDiff && !protectedDiff && (run.protectedFile || run.nextAction?.file) && run.protection?.commit) {
+      if (!protectedDiff && (run.protectedFile || run.nextAction?.file) && run.protection?.commit) {
         protectedDiff = extractProtectedDiff(moduleRoot, run, { historicalHeadFallback: true })
       }
     }
   }
+  const highCouplingCount =
+    (Array.isArray(run.couplingMetrics?.testFanIn) ? run.couplingMetrics.testFanIn.filter(x => x?.high).length : 0) +
+    (Array.isArray(run.couplingMetrics?.sourceBlast) ? run.couplingMetrics.sourceBlast.filter(x => x?.high).length : 0)
+  const hasHygieneFindings = Boolean(
+    (Array.isArray(run.hygieneWarnings) && run.hygieneWarnings.length) ||
+    (Array.isArray(run.redundancyWarnings) && run.redundancyWarnings.length) ||
+    highCouplingCount > 0,
+  )
   const combinedDiff = [codeDiff, untrackedPreviews].filter(Boolean).join('\n\n')
+  if (isCleanPass && hasHygieneFindings && !gateDiagnostics) {
+    gateDiagnostics = buildGateDiagnostics(root, run)
+  }
   let commitDiff = ''
-  if (run.trigger === 'prepare' && !combinedDiff && allowDiff && run.commit) {
+  if (run.trigger === 'prepare' && !combinedDiff && run.commit) {
     let moduleDir = root
     try {
       const base = fs.realpathSync.native(root)
@@ -1282,14 +954,12 @@ export async function suggestRunReview(root, runId, { fetchImpl, preferModel = t
       const rel = path.relative(base, cand)
       if (!rel.startsWith('..') && !path.isAbsolute(rel)) moduleDir = cand
     } catch {}
-    commitDiff = extractCommitDiff(moduleDir, run.commit, Math.max(4000, gm.maxInputChars))
+    commitDiff = extractCommitDiff(moduleDir, run.commit, Math.max(4000, gm.maxInputChars), gm.excludePaths || [])
   }
   if ((isCleanPass || isLargeChange) && !combinedDiff && !commitDiff) {
     if (isLargeChange || (run.trigger === 'prepare' && allowDiff)) return { ...deterministic, reason: 'rule-determined' }
     return { ...deterministic, reason: 'insufficient-evidence',
-      note: gm.dataScope !== 'diff-and-errors'
-        ? '当前分析模型处于「仅发送运行摘要」模式，未向模型提供代码或报错证据；请到「设置 → 分析模型」开启扩展数据范围后再试。'
-        : '没有获准且能对应当次运行的代码差异。请核对原始运行，不能仅凭摘要判断漏测或假绿。' }
+      note: '没有获准且能对应当次运行的代码差异。请核对原始运行，不能仅凭摘要判断漏测或假绿。' }
   }
   const fileListText = changedFiles.length > 12
     ? `${changedFiles.slice(0, 12).join('、')} 等共 ${changedFiles.length} 个`
@@ -1354,12 +1024,10 @@ export async function suggestRunReview(root, runId, { fetchImpl, preferModel = t
   if (commitDiff) include('commit-diff', '基线锚定提交 Diff（' + String(run.commit).slice(0, 8) + '）：\n' + commitDiff)
   if (!isCleanPass && !isLargeChange && snippets.length) include('test-snippet', (failing.length ? '失败用例源码片段：\n' : '受保护测试源码片段：\n') + snippets.map(s =>
     '--- ' + s.file + ':' + s.startLine + ' (' + s.name + ') ---\n' + s.snippet).join('\n'))
-  if ((isBlock || isCoverageReduced) && gateDiagnostics) include('gate-diagnostics', '门禁诊断与测试配置：\n' + gateDiagnostics)
+  if ((isBlock || isCoverageReduced || (isCleanPass && hasHygieneFindings)) && gateDiagnostics) include('gate-diagnostics', '门禁诊断与测试配置：\n' + gateDiagnostics)
   if (!evidence.length) {
     return { ...deterministic, reason: 'insufficient-evidence',
-      note: gm.dataScope !== 'diff-and-errors'
-        ? '当前分析模型处于「仅发送运行摘要」模式，未向模型提供代码或报错证据；请到「设置 → 分析模型」开启扩展数据范围后再试。'
-        : '可用证据不足或超出输入预算，未调用模型。' }
+      note: '可用证据不足或超出输入预算，未调用模型。' }
   }
 
   const systemText = isBlock && run.reason === 'frozen-test'
@@ -1370,7 +1038,7 @@ export async function suggestRunReview(root, runId, { fetchImpl, preferModel = t
         ? '你是测试代码审计助手。本次运行因改动范围较大被门禁判为无法评估（unevaluated / large-change，轻量交付证据不足），并非正式放行。请结合给定的代码改动 Diff：1) 若发现新增重要分支、错误处理或边界条件明显缺少测试覆盖，建议 missed 并指出漏测点；2) 若未见明确漏测证据，建议 confirmed，且理由必须点明改动范围较大/轻量交付证据不足（切勿说成“测试全绿无异常”）。只输出一行严格 JSON。'
         : isCoverageReduced
           ? '你是测试门禁复核助手。本次运行因受保护用例缺失或被跳过被门禁判为无法评估（unevaluated / coverage-reduced）。请结合报错堆栈、失败用例源码、受保护测试 Diff 和门禁诊断判断原因：1) 若证据显示存在明确漏测或未覆盖缺陷，建议 missed；2) 若因测试文件崩溃/语法错误/执行范围不全导致受保护用例未跑完，建议 confirmed 并指出具体崩溃文件或缺失原因。不要提及误拦。只输出一行严格 JSON。'
-          : '你是测试代码审计助手。本次运行虽然全绿通过，请严格检查给定的代码改动 Diff：1) 若改动了测试断言并明显弱化/删除校验/写死恒真，建议 false-green；2) 若新增了重要业务分支/错误处理/边界条件却没有相应测试改动，建议 missed；3) 若改动与测试覆盖匹配且断言合理，建议 confirmed。只输出一行严格 JSON。'
+          : '你是测试代码审计助手。本次运行虽然全绿通过，请严格检查给定的代码改动 Diff：1) 若改动了测试断言并明显弱化/删除校验/写死恒真，或门禁诊断/Diff 证实存在空断言/恒真断言（assertionless-test / tautological-assertion），建议 false-green；仅耦合或重复提示本身不构成 false-green；2) 若新增了重要业务分支/错误处理/边界条件却没有相应测试改动，建议 missed；3) 若改动与测试覆盖匹配且断言合理，建议 confirmed。只输出一行严格 JSON。'
 
   const res = await invokeStructuredModel(root, {
     prompt: intro + evidence.map(part => part+'\n').join('') + contextLines,
@@ -1403,7 +1071,8 @@ export async function maybeAutoReviewRun(root, runId, { fetchImpl, force = false
   const run = runDetail(root, runId)
   if (run.review) return { applied: false, reason: 'already-reviewed' }
   const gm = gateModelConfig(root)
-  if (!gm.enabled || (!force && !gm.autoTriggers?.autoReview)) return {applied:false,reason:'disabled'}
+  const gateMode = (() => { try { return settingsFor(root).values.gateMode } catch { return 'smart' } })()
+  if (!gm.enabled || (!force && !shouldAutoInvokeModel(gateMode, 'delivery-review'))) return {applied:false,reason:'disabled'}
   if (run.decision !== 'block' || run.testResult !== 'failed' || !run.failing?.length) {
     return {applied:false,reason:'insufficient-evidence'}
   }
@@ -1498,14 +1167,8 @@ export async function summarizeRunReasons(root, { fetchImpl } = {}) {
 
 export function getQaStatus(root) {
   const diagnoses = readQa(root, 'diagnoses.json', [])
-  const drift = readQa(root, 'drift-alerts.json', { alerts: [] })
-  const activeAlert = (Array.isArray(drift.alerts) ? drift.alerts : []).find(a => a.status === 'active' || a.status === 'in-review') || null
-  const cfg = modulesConfig(root)
   return {
     blindSpotBrief: getBlindSpotBrief(root),
-    activeDriftAlert: activeAlert,
-    driftAlerts: listGoalDriftAlerts(root),
-    driftSensitivity: cfg.designGoals.driftSensitivity,
     lastAutomation: readQa(root,'automation.json',null),
     recentDiagnoses: Array.isArray(diagnoses) ? diagnoses.slice(-5).reverse().map(safeDiagnosis) : [],
   }
@@ -1518,16 +1181,9 @@ export function captureQaFacts(root, changedFiles) {
   const removed = exportsOf(/^-\s*export\s+(?:async\s+)?(?:function|const|class)\s+(\w+)/gm)
   const added = exportsOf(/^\+\s*export\s+(?:async\s+)?(?:function|const|class)\s+(\w+)/gm)
   const dropped = [...removed].filter(name=>!added.has(name)).slice(0,4)
-  const goalHits = []
-  for (const goal of modulesConfig(root).designGoals.items) {
-    const keywords = goal.keywords.length ? goal.keywords : goal.text.toLowerCase().split(/[\s,，;；/、]+/).filter(k=>k.length>=2)
-    const section = diff.split(/^diff --git /m).find(line=>keywords.some(k=>line.toLowerCase().includes(k)))
-    const file = section?.match(/^\+\+\+ b\/(.+)$/m)?.[1]
-    if (file) goalHits.push({id:goal.id,file})
-  }
   const stat = JSON.stringify({changed:changedFiles.length,addedLines:(diff.match(/^\+(?!\+\+)/gm)||[]).length,
     removedLines:(diff.match(/^-(?!--)/gm)||[]).length,partial:true})
-  return {stat,qaFacts:{dropped,goalHits,blindSpots:detectDeterministicBlindSpots(root,{changedFiles,diff})}}
+  return {stat,qaFacts:{dropped,blindSpots:detectDeterministicBlindSpots(root,{changedFiles,diff})}}
 }
 
 export function afterGate(root, run) {
@@ -1537,27 +1193,17 @@ export function afterGate(root, run) {
   if (!run.qaFacts) return
   // Local paths finish before their first await. A failed assistant never changes the verdict.
   updateBlindSpots(root,run).catch(failure)
-  evaluateGoalDrift(root,run).catch(failure)
   if (run.decision === 'block') diagnoseFailure(root,run.id,{preferModel:false}).catch(failure)
   if (run.repeatOf) return
   const cfg = gateModelConfig(root)
-  const packs = modulesConfig(root).toolPacks
-  const t = cfg.autoTriggers
-  const canDraft = run.decision === 'block' && t.l5AutoDraft && run.policy.capabilities.l5Assets && packs.l5Assets
-  if (!cfg.enabled || !packs.gateModel || cfg.remainingCallsToday < 1) {
-    if (canDraft) autoDraftL5(root,{runId:run.id,preferModel:false,automatic:true}).catch(failure)
-    return
-  }
+  if (!cfg.enabled || (cfg.maxCallsPerDay > 0 && cfg.remainingCallsToday < 1)) return
+  const gateMode = run.policy?.values?.gateMode || (() => { try { return settingsFor(root).values.gateMode } catch { return 'smart' } })()
   const failed = run.decision === 'block'
   const highRisk = run.qaFacts.blindSpots.some(item=>item.severity==='high')
   const actions = []
-  if (failed && t.failureDiagnosis) actions.push('diagnose')
-  if (failed && t.autoReview) actions.push('review')
-  if (canDraft) actions.push('draft')
-  if (cfg.dataScope === 'diff-and-errors') {
-    if (highRisk && t.blindSpotScan) actions.push('blind')
-    if ((failed || run.qaFacts.dropped.length) && t.goalDrift && modulesConfig(root).designGoals.items.length) actions.push('drift')
-  }
+  if (failed && shouldAutoInvokeModel(gateMode, 'failure-diagnosis')) actions.push('diagnose')
+  if (failed && shouldAutoInvokeModel(gateMode, 'delivery-review')) actions.push('review')
+  if (highRisk && shouldAutoInvokeModel(gateMode, 'blind-spot')) actions.push('blind')
   if (!actions.length) return
   writeQa(root,'automation.json',{runId:run.id,actions,status:'pending'})
   const child = spawn(process.execPath,[fileURLToPath(new URL('./qa-event.mjs',import.meta.url)),root,run.id],
@@ -1579,11 +1225,9 @@ export async function processQaEvent(root, id) {
         writeQa(root,'automation.json',{...event,status:'superseded',results})
         return
       }
-      if (action === 'diagnose') results.diagnose = (await diagnoseFailure(root,id)).source
+      if (action === 'diagnose') results.diagnose = (await diagnoseFailure(root,id,{automatic:true})).source
       if (action === 'review') { const r = await maybeAutoReviewRun(root,id); results.review = r.applied ? 'applied' : r.reason }
-      if (action === 'draft') results.draft = (await autoDraftL5(root,{runId:id,automatic:true})).reason
       if (action === 'blind') results.blind = (await updateBlindSpots(root,run,{preferModel:true,automatic:true})).items.length
-      if (action === 'drift') results.drift = (await evaluateGoalDrift(root,run,{preferModel:true,automatic:true})).alerted
     }
     event.status='completed'
   } catch { event.status='failed' }

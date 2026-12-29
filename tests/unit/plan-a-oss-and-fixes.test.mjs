@@ -16,7 +16,7 @@ import { detect, runGate } from '../../e2e-suite/lib/gate-core.mjs'
 import { extractDiffCandidates } from '../../e2e-suite/lib/diff-inputs.mjs'
 import { samplingPlan } from '../../e2e-suite/lib/behavior-plan.mjs'
 import { inspectIndependentTests } from '../../e2e-suite/lib/repair-scope.mjs'
-import { evaluateGoalDrift, reconcileGoalDrift, updateBlindSpots } from '../../e2e-suite/lib/qa-assistant.mjs'
+import { updateBlindSpots } from '../../e2e-suite/lib/qa-assistant.mjs'
 import { recordFaultInputs, inheritedFaults } from '../../e2e-suite/lib/fault-history.mjs'
 import { publishProtection } from '../../e2e-suite/lib/project-store.mjs'
 import { updateModulesConfig } from '../../e2e-suite/lib/modules-store.mjs'
@@ -193,30 +193,6 @@ test('repair-scope: inspectIndependentTests accepts unittest Python test files',
   assert.ok(Array.isArray(res.extra), JSON.stringify(res))
   assert.equal(res.extra.length, 1)
   assert.equal(res.extra[0].file, 'tests/test_new.py')
-})
-
-test('qa-assistant: Chinese goal never suppresses coverage-reduced alert and subset green does not clear it', async t => {
-  const root = tmpProject({ 'package.json': '{"scripts":{"test":"node --test"}}' })
-  t.after(() => cleanup(root))
-  updateModulesConfig(root, {
-    designGoals: { items: [{ id: 'g1', text: '禁止结算路径跳过库存校验' }], driftSensitivity: 'high' },
-  })
-  const ev = await evaluateGoalDrift(root, {
-    decision: 'unevaluated',
-    reason: 'coverage-reduced',
-    changedFiles: ['src/order.mjs'],
-    testResult: 'unknown',
-  })
-  assert.equal(ev.alerted, true)
-  assert.equal(ev.alert.severity, 'high')
-
-  // Subset passing run MUST NOT auto-resolve protection alert.
-  const recSub = reconcileGoalDrift(root, { decision: 'pass', testResult: 'passed', scope: 'subset' })
-  assert.equal(recSub.resolvedCount, 0)
-
-  // Full passing run DOES resolve it.
-  const recFull = reconcileGoalDrift(root, { decision: 'pass', testResult: 'passed', scope: 'full' })
-  assert.equal(recFull.resolvedCount, 1)
 })
 
 test('fault-history: newest commit expectation shadows older commit regardless of SHA hex order', t => {

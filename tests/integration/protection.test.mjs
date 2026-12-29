@@ -28,6 +28,7 @@ test('带空格的子模块只采集本模块改动，记录真实提交并拦�
   const head = commitFixture(root)
   const module = path.join(root,prefix)
   assert.equal(connect(module)('baseline_prepare').protection.commit,head)
+  connect(module)('settings_update',{revision:connect(module)('project_overview').revision,operationId:'std-1',patch:{gateMode:'standard'}})
   fs.writeFileSync(path.join(root,'other.mjs'),'export default 2')
   fs.writeFileSync(path.join(module,file),suite('', 'test.skip'))
   const result = runGate(module, {commit:'untrusted'})
@@ -49,6 +50,7 @@ test('准备基线只接受干净提交，保护既有用例，拒绝跳过、�
     assert.equal(call('baseline_prepare').reason, 'clean-revision-required')
     fs.writeFileSync(target, suite())
     const ready = call('baseline_prepare', { requirement: '保留购物车结算' })
+    call('settings_update',{revision:call('project_overview').revision,operationId:'std-2',patch:{gateMode:'standard'}})
     assert.equal(ready.reason, 'green', JSON.stringify(ready))
     assert.equal(ready.protection.commit, commit)
     assert.equal(call('baseline_prepare').reason, 'already-prepared')
@@ -73,6 +75,7 @@ test('修改前失败与新增失败分离，恢复后的旧失败不能重新�
   try {
     commitFixture(root)
     const initial = runGate(root, { prepare: true })
+    connect(root)('settings_update',{revision:connect(root)('project_overview').revision,operationId:'std-3',patch:{gateMode:'standard'}})
     assert.equal(initial.reason, 'prepared-failures', JSON.stringify(initial))
     assert.deepEqual(initial.protection.failing, ['checkout'])
     assert.equal(runGate(root, { force: true }).reason, 'known-failures')
@@ -133,7 +136,7 @@ test('收工风险选择、重复问题与复核均不改变硬拦截结论', ()
     markEdit(root, 'src/cart.py')
     assert.equal(runGate(root, { plan: clean }).scope, 'subset')
     markEdit(root, 'src/cart.py')
-    assert.equal(runGate(root, { plan: clean, once: { testScope: 'full' } }).reason, 'green')
+    assert.equal(runGate(root, { plan: clean, full: true }).reason, 'green')
     markEdit(root, 'src/shared/helper.py')
     plan.test.args = ['-e', 'process.exit(1)']
     const a = runGate(root, { plan }), b = runGate(root, { plan })
@@ -175,12 +178,14 @@ test('超时后按需后台全量复验，不重写原始记录或清除脏标�
   try {
     const call = connect(root)
     const { revision } = call('project_overview')
-    call('settings_update', { revision, operationId: 'bg-budget', patch: { foregroundBudgetMs: 900000 } })
+    call('settings_update', { revision, operationId: 'bg-short', patch: { foregroundBudgetMs: 20 } })
     markEdit(root, file)
-    const first = runGate(root, { once: { foregroundBudgetMs: 20 }, plan: {
+    const first = runGate(root, { plan: {
       runner: 'fake', test: { cmd: process.execPath, args: ['-e', 'setTimeout(()=>{},1000)'] } } })
     assert.equal(first.pending, true)
     assert.equal(first.reason, 'test-timeout')
+    const rev2 = call('project_overview').revision
+    call('settings_update', { revision: rev2, operationId: 'bg-budget', patch: { foregroundBudgetMs: 900000 } })
     const resumed = call('project_resume', { id: first.runId })
     assert.equal(resumed.active, true)
     assert.equal(resumed.kind, 'background')

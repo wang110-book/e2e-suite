@@ -31,7 +31,6 @@ import { advanceBaseline, approveBaselineFiles } from './baseline-advance.mjs'
 import { ensureAutoBaseline, prepareBaselineFromHead } from './auto-baseline.mjs'
 import { detectHost, hostCompatibilityMatrix } from './host-compat.mjs'
 import { settingsFor, protectionFor, capabilities, writeRunningProgress, readRunningProgress, clearRunningProgress, killProcessTree } from './project-store.mjs'
-import { l5Summary } from './l5-assets.mjs'
 import { gateModelConfig } from './gate-model.mjs'
 
 const SELF_PATH = fileURLToPath(import.meta.url)
@@ -234,15 +233,11 @@ if (!['run', 'prepare', 'status', 'reset', 'doctor', 'diagnose', 'review-expecta
           projectRoot: root,
           host: detectHost(process.env, { surface: 'cli' }),
           runner,
-          capabilities: capabilities(cfg.values, !!runner, !!baseline && baseline.runner === runner, cfg.layers),
+          capabilities: capabilities(cfg.values, !!runner, !!baseline && baseline.runner === runner),
           settings: { values: cfg.values, sources: cfg.sources },
-          l5: (() => {
-            const s = l5Summary(root)
-            return { defectsTotal: s.defectsTotal, candidatesTotal: s.candidatesTotal, appliedAssets: s.appliedAssets, activeSelectionRules: s.activeSelectionRules }
-          })(),
           gateModel: (() => {
             const g = gateModelConfig(root)
-            return { enabled: g.enabled, provider: g.provider, authMode: g.authMode, hasApiKey: g.hasApiKey, dataScope: g.dataScope, callsToday: g.callsToday, maxCallsPerDay: g.maxCallsPerDay }
+            return { enabled: g.enabled, provider: g.provider, authMode: g.authMode, hasApiKey: g.hasApiKey, callsToday: g.callsToday, maxCallsPerDay: g.maxCallsPerDay }
           })(),
           matrix: hostCompatibilityMatrix(),
         }

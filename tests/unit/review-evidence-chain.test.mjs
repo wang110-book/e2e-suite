@@ -32,14 +32,13 @@ test('frozen-test run persists protected-diff, snippet, and gate-diagnostics acr
   t.after(() => cleanup(root))
   const baseCommit = commitFixture(root)
 
-  // Default allowReviewDiff / allowReviewTests are true so opting into diff-and-errors immediately supplies evidence
+  // Evidence collection is always on with mandatory redaction + excludePaths filtering
   configureGateModel(root, {
     enabled: true, baseUrl: 'https://example.invalid/v1', model: 'fixture',
-    apiKey: 'sk-fixture-123456', dataScope: 'diff-and-errors',
+    apiKey: 'sk-fixture-123456',
   })
   const cfg = gateModelConfig(root)
-  assert.equal(cfg.allowReviewDiff, true)
-  assert.equal(cfg.allowReviewTests, true)
+  assert.deepEqual(cfg.excludePaths, [])
 
   fs.writeFileSync(
     path.join(root, 'tests/integration/pytest.mjs'),
@@ -93,7 +92,7 @@ test('legacy pre-upgrade frozen-test run without sidecar reconstructs baseline-t
   const baseCommit = commitFixture(root)
   configureGateModel(root, {
     enabled: true, baseUrl: 'https://example.invalid/v1', model: 'fixture',
-    apiKey: 'sk-fixture-123456', dataScope: 'diff-and-errors',
+    apiKey: 'sk-fixture-123456',
   })
 
   fs.writeFileSync(
@@ -135,7 +134,7 @@ test('oversized diff is truncated inside maxInputChars budget instead of silentl
   commitFixture(root)
   configureGateModel(root, {
     enabled: true, baseUrl: 'https://example.invalid/v1', model: 'fixture',
-    apiKey: 'sk-fixture-123456', dataScope: 'diff-and-errors', maxInputChars: 600,
+    apiKey: 'sk-fixture-123456', maxInputChars: 600,
   })
   const lines = Array.from({ length: 80 }, (_, i) => `export const v${i} = ${i}`).join('\n') + '\n'
   fs.writeFileSync(path.join(root, 'big.mjs'), lines)
@@ -155,32 +154,25 @@ test('oversized diff is truncated inside maxInputChars budget instead of silentl
   assert.match(calls[0].user, /已按输入上限截断/)
 })
 
-test('summary-only mode persists no evidence and blocks empty-evidence manual review', async t => {
+test('excludePaths prevents matching sensitive files from entering persisted evidence', async t => {
   const root = tmpProject({
     'package.json': JSON.stringify({ scripts: { test: 'node --test' } }),
-    'a.mjs': 'export const x = 1\n',
+    'internal/private.mjs': 'export const secretToken = "initial"\n',
   })
   t.after(() => cleanup(root))
   commitFixture(root)
   configureGateModel(root, {
     enabled: true, baseUrl: 'https://example.invalid/v1', model: 'fixture',
-    apiKey: 'sk-fixture-123456', dataScope: 'summary-only',
+    apiKey: 'sk-fixture-123456', excludePaths: ['internal/**'],
   })
-  fs.writeFileSync(path.join(root, 'a.mjs'), 'export const x = 2\n')
+  fs.writeFileSync(path.join(root, 'internal/private.mjs'), 'export const secretToken = "changed"\n')
   const run = appendRun(root, 's1', {
-    decision: 'block', reason: 'frozen-test', testResult: 'unknown',
+    decision: 'pass', reason: 'green', testResult: 'passed',
     scope: 'full', trigger: 'stop', durationMs: 1000, module: '.',
-    changedFiles: ['a.mjs'], failing: [],
+    changedFiles: ['internal/private.mjs'], failing: [],
   })
   assert.equal(persistRunEvidence(root, root, run), false)
   assert.equal(readRunEvidence(root, run.id), null)
-
-  const { calls, fetchImpl } = makeFetch()
-  const res = await suggestRunReview(root, run.id, { fetchImpl })
-  assert.equal(res.ok, false)
-  assert.equal(res.reason, 'insufficient-evidence')
-  assert.match(res.note, /仅发送运行摘要/)
-  assert.equal(calls.length, 0)
 })
 
 test('project.html sticky header uses solid opaque paper background', () => {
@@ -198,7 +190,7 @@ test('human-decision frozen-test blocks prompt ask_question guidance without lea
   })
   t.after(() => cleanup(root))
   commitFixture(root)
-  changeSettings(root, null, { revision: settingsFor(root, null).revision, operationId: 'adaptive', patch: { deliveryMode: 'adaptive' } })
+  changeSettings(root, null, { revision: settingsFor(root, null).revision, operationId: 'adaptive', patch: { gateMode: 'smart' } })
   assert.equal(runGate(root, { prepare: true }).reason, 'green')
   fs.writeFileSync(path.join(root, 'secret-check.test.mjs'), "import test from 'node:test'\ntest('private-case-xyz', () => {})\ntest('extra', () => {})\n")
 

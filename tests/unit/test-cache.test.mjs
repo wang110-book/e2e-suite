@@ -66,7 +66,7 @@ test('Node runtime dep tracing captures direct import, subprocess script, non-JS
 
   const prep = runGate(root, { prepare: true })
   assert.equal(prep.decision, 'pass')
-  setProjectSettings(root, { deliveryMode: 'standard', profile: 'balanced' })
+  setProjectSettings(root, { gateMode: 'smart' })
 
   const cache = loadFileCache(root, 'node-test')
   assert.ok(cache.files['tests/sub.test.mjs'], 'sub.test.mjs must be cached')
@@ -206,7 +206,7 @@ test('Slow hub edit triggers file-cache-budgeted prioritizing unit tests within 
 
   const prep = runGate(root, { prepare: true })
   assert.equal(prep.decision, 'pass')
-  setProjectSettings(root, { deliveryMode: 'standard', profile: 'balanced' })
+  setProjectSettings(root, { gateMode: 'smart' })
   appendRun(root, null, {
     decision: 'pass', reason: 'green', testResult: 'passed',
     scope: 'full', trigger: 'stop', durationMs: 60_000, module: '.', runner: 'node-test',

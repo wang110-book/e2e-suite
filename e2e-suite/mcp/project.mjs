@@ -7,23 +7,20 @@ import { recentFailures } from '../lib/history-impact.mjs'
 import { fileURLToPath } from 'node:url'
 import { Worker } from 'node:worker_threads'
 import { callTask, recentTask, recentTaskList, implicitTask } from '../lib/tasks.mjs'
-import { implicitWrite } from '../lib/tasks.mjs'
 import { runGate, stateFor, detect, isProjectAnchor, status, reset } from '../lib/gate-core.mjs'
 import { advanceBaseline, approveBaselineFiles } from '../lib/baseline-advance.mjs'
 import { ensureAutoBaseline, prepareBaselineFromHead, readAutoBaselineState, PROTECTED_RUNNERS } from '../lib/auto-baseline.mjs'
 import { discoverFamily, buildPlan, importSkill, enableSkill, disableSkill, uninstallSkill, applySkillPreset } from '../lib/family.mjs'
 import { modulesConfig, updateModulesConfig } from '../lib/modules-store.mjs'
-import { diagnoseFailure, updateBlindSpots, shouldAutoDeliverBrief, consumeBlindSpotBrief, autoDraftL5, evaluateGoalDrift, resolveGoalDrift, reconcileGoalDrift, listGoalDriftAlerts, reviewSkillImport, getQaStatus, suggestRunReview, bulkReviewUnreviewed, summarizeRunReasons } from '../lib/qa-assistant.mjs'
+import { diagnoseFailure, updateBlindSpots, shouldAutoDeliverBrief, consumeBlindSpotBrief, reviewSkillImport, getQaStatus, suggestRunReview, bulkReviewUnreviewed, summarizeRunReasons } from '../lib/qa-assistant.mjs'
 import { preparePluginUpdate, applyPreparedUpdate } from '../lib/plugin-update-service.mjs'
 import { getCurrentChannel, readChannelMarker } from '../lib/plugin-channel.mjs'
 import { inventory } from '../lib/task-assets.mjs'
-import { dismissDefect } from '../lib/l5-assets.mjs'
 import { refuse } from '../lib/task-guidance.mjs'
 import { trackTask, taskFlow } from '../lib/task-flow.mjs'
 import { clearDeliveryCache } from '../lib/delivery.mjs'
 import { clearAssetCache } from '../lib/task-assets.mjs'
 import { compactOverview, compactRun, compactTask, conditional } from '../lib/compact.mjs'
-import { reportDefect, proposeCandidate, verifyCandidate, proposeAndVerifyCandidate, applyCandidate, revertAsset, l5Summary } from '../lib/l5-assets.mjs'
 import { gateModelConfig, configureGateModel, testGateModelConnection, analyzeWithGateModel, resetGateModelHealth } from '../lib/gate-model.mjs'
 import { detectHost } from '../lib/host-compat.mjs'
 import { capabilities, settingsFor, changeSettings, fields, UNLIMITED_BUDGET_MS, hostSession, listRuns, runDetail,
@@ -46,13 +43,12 @@ function runtimeBuild() {
   return buildId=digest.digest('hex').slice(0,12)
 }
 const binding = { type: 'string' }
-const scope = { enum: ['project', 'global', 'session'], default: 'project' }
+const scope = { enum: ['project', 'global'], default: 'project' }
 const write = { binding, scope, revision: { type: 'string' }, operationId: { type: 'string' } }
 const wireFields = {
   ...fields,
   foregroundBudgetMs: { anyOf: [fields.foregroundBudgetMs, { const: UNLIMITED_BUDGET_MS }] },
 }
-const onceFields = (({ autoBaseline: _a, ...rest }) => rest)(wireFields)
 const patchFields = Object.fromEntries(Object.entries(wireFields).map(([k, spec]) => [k, { anyOf: [spec, { type: 'null' }] }]))
 const object = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false })
 function tool(name, description, properties, required, readOnly = false) {
@@ -60,9 +56,8 @@ function tool(name, description, properties, required, readOnly = false) {
   if (name.startsWith('task_') || name === 'project_overview' || name === 'project_run') {
     properties = {...properties,view:name === 'project_overview' ? {enum:['compact','full','projects','folders','tasks']} :
       name === 'project_run' ? {enum:['compact','full','panel']} :
-      ['task_get','task_verify','task_repair'].includes(name)?repairView:view}
+      ['task_get','task_verify'].includes(name)?repairView:view}
   }
-  if (name==='task_backfill' || name==='task_repair') required=required.filter(k=>!['id','revision'].includes(k))
   return { name, description, inputSchema: object(properties, required), annotations: { readOnlyHint: readOnly } }
 }
 
@@ -72,8 +67,6 @@ const repairView = {enum:['compact','full','repair']}
 const ifNoneMatch = { type:'string',pattern:'^[a-f0-9]{32}$' }
 const strings = { type: 'array', items: text }
 const taskRef = { binding, id: text, revision: { type: 'integer' } }
-const jsonType = { enum: ['array', 'object', 'null', 'number', 'string', 'boolean'] }
-const exampleTypes = { argTypes: { type: 'array', items: jsonType }, expectedType: jsonType, literalStrings: strings }
 const check = object({ behavior: text, test: text, pure:{const:true}, examples:{type:'array',maxItems:64,description:'[[args,expected]]'} }, ['behavior', 'test'])
 const method = object({ id: text, purpose: text, output: text, sideEffects: { anyOf: [text, { const: false }] },
   planned: { type:'boolean' }, cleanup: { type: 'string' }, cleanupNote: text },
@@ -81,32 +74,12 @@ const method = object({ id: text, purpose: text, output: text, sideEffects: { an
 export const projectTools = [
   tool('task_assets', '查资产',
     { binding, query: text, id: text, offset:{type:'integer',minimum:0}, limit:{type:'integer',minimum:1,maximum:100} }, ['binding'], true),
-  tool('task_start', '建任务(files=实现)',
-    { binding, title: text, readOnly:{type:'boolean'}, autoBackfill:{type:'boolean'}, files: strings, checks: { type: 'array', items: check }, methods: { type: 'array', items: method } },
+  tool('task_start', '建任务(只读验收)',
+    { binding, title: text, readOnly:{type:'boolean'}, files: strings, checks: { type: 'array', items: check }, methods: { type: 'array', items: method } },
     ['binding', 'title', 'files', 'checks']),
   tool('task_get', '读任务', { binding, id: text, ifNoneMatch }, ['binding'], true),
-  tool('task_characterize', '特征',
-    taskRef, ['binding','id','revision']),
-  tool('task_probe','变异',
-    {...taskRef,test:text,limit:{type:'integer',minimum:1,maximum:8},budgetMs:{type:'integer',minimum:100,maximum:30000}},
-    ['binding','id','revision','test']),
-  tool('task_backfill','补测',
-    { ...taskRef, test: text, file: text, method: text, args: { type: 'array', items: {} }, expected: {}, via: text,
-      matrix:object({auto:{type:'boolean'},exhaustive:{type:'boolean'},examples:{type:'array',maxItems:64,items:{type:'array',minItems:2,maxItems:2}},
-        ranges:{type:'array',maxItems:8,items:object({args:{type:'array'},index:{type:'integer'},max:{type:'integer'},
-          bands:{type:'array'},points:{type:'array'}},['args','index','max','bands'])}}),
-      previewOnly: { type: 'boolean' }, ...exampleTypes },
-    ['binding', 'id', 'revision', 'test', 'file', 'method']),
-  tool('task_correct_test', '纠错',
-    { ...taskRef, file: text, decode: strings, fromPlan:{type:'boolean'}, reason: text, ...exampleTypes },
-    ['binding', 'id', 'revision', 'file', 'reason']),
   tool('task_verify', '验收',
-    { ...taskRef, matrix:{type:'object'}, reuseRunId:text, requestId:{type:'string',minLength:1,maxLength:100} }, ['binding']),
-  tool('task_repair', '修复',
-    { ...taskRef, failure: text, file: text, before: text, after: text, reason: text,
-      edits:{type:'array',minItems:1,maxItems:8,items:object({file:text,before:text,after:text},['file','before','after'])},
-      requestId:{type:'string',minLength:1,maxLength:100} },
-    ['binding', 'id', 'revision', 'reason']),
+    { ...taskRef, reuseRunId:text, requestId:{type:'string',minLength:1,maxLength:100} }, ['binding']),
   { ...tool('project_overview', '总览', { binding, ifNoneMatch, refresh:{type:'boolean'} }, [], true),
     _meta: {
       ui: { resourceUri, surface: 'project', visibility: ['model', 'app'] },
@@ -127,7 +100,7 @@ export const projectTools = [
     decision: { enum: ['pass', 'block', 'unevaluated'] }, reason: { type: 'string' }, sessionOnly: { type: 'boolean' }, unreviewed: {type:'boolean'} }, ['binding'], true),
   tool('run_detail', '详情', { binding, id: { type: 'string' } }, ['binding', 'id'], true),
   tool('project_run', '运行',
-    { binding, requestId:text, once: object(onceFields), feedbackOnly:{type:'boolean'}, delivery:{type:'boolean'} }, ['binding']),
+    { binding, requestId:text, feedbackOnly:{type:'boolean'}, delivery:{type:'boolean'} }, ['binding']),
   tool('baseline_prepare', '基线',
     { binding, requestId:text, requirement: text, fromHead: { type: 'boolean' }, background: { type: 'boolean' }, advance: { type: 'boolean' }, files: strings, reason: text }, ['binding']),
   tool('run_review', '复核',
@@ -135,17 +108,6 @@ export const projectTools = [
       note: { type: 'string', maxLength: 500 } }, ['binding', 'id', 'verdict']),
   tool('project_resume', '复验',
     { binding, id: { type: 'string' } }, ['binding', 'id']),
-  tool('project_settings', '修复偏好', {
-    binding, revision: { type: ['integer', 'string'] }, autoRepair: { type: 'boolean' },
-  }, ['binding', 'revision', 'autoRepair']),
-  tool('l5_assets', 'L5', {
-    binding, action: { enum: ['summary', 'report_defect', 'dismiss_defect', 'propose', 'verify', 'propose_and_verify', 'apply', 'revert'] },
-    runId: text, defectId: text, candidateId: text, auditId: text,
-    kind: { enum: ['regression-test', 'selection-rule', 'shared-method'] },
-    summary: text, behavior: text, module: text, failureSignature: text, source: text,
-    bugCommit: text, fixedCommit: text, file: text, testName: text, content: text,
-    symbol: text, callers: strings, targets: strings, historyCases: { type: 'array', items: { type: 'object' } }, note: text,
-  }, ['binding', 'action']),
   tool('gate_model', '模型', {
     binding, action: { enum: ['get', 'configure', 'test_connection', 'analyze', 'reset_health'] },
     scope: { enum: ['project', 'global'] }, inherit: strings, enabled: { type: 'boolean' },
@@ -153,34 +115,27 @@ export const projectTools = [
     authMode: { enum: ['api-key', 'env', 'authorized-host'] },
     baseUrl: text, model: text, apiKey: text, apiKeyEnv: text, clearApiKey: { type: 'boolean' }, copySecretFrom: { enum: ['project', 'global'] },
     reasoningEffort: { enum: ['', 'low', 'medium', 'high'] },
-    allowReviewDiff: {type:'boolean'}, allowReviewTests: {type:'boolean'},
-    allowSkillContent: {type:'boolean'}, dataScope: { enum: ['summary-only', 'diff-and-errors'] },
+    excludePaths: strings,
     maxCallsPerDay: { type: 'integer' }, timeoutMs: { type: 'integer' }, maxOutputTokens: { type: 'integer' }, maxInputChars: { type: 'integer' },
-    autoTriggers: { type: 'object' },
-    runId: text, defectId: text, prompt: text,
+    runId: text, prompt: text,
   }, ['binding', 'action']),
 ]
 
 export const projectAppTools = [
   { ...tool('project_reset', '重置当前项目的保护基线、绿史、脏标记与抖动隔离区。', { binding }, ['binding']),
     _meta: { ui: { visibility: ['app'] } } },
-  { ...tool('modules_manage', '管理当前项目或全局的工具能力包、三层技能启停/导入/卸载与设计目标，并检查/应用插件增量更新。', {
+  { ...tool('modules_manage', '管理技能启停/导入/卸载、用例查看、基线历史与插件增量更新。', {
     binding, id: text,
-    action: { enum: ['get', 'set_packs', 'set_goals', 'skill_enable', 'skill_disable', 'skill_uninstall', 'skill_preset', 'skill_review', 'skill_import', 'check_update', 'apply_update', 'channel_info', 'baseline_history', 'baseline_detail', 'test_cases', 'test_case_detail', 'run_progress', 'cancel_run'] },
+    action: { enum: ['get', 'skill_enable', 'skill_disable', 'skill_uninstall', 'skill_preset', 'skill_review', 'skill_import', 'check_update', 'apply_update', 'channel_info', 'baseline_history', 'baseline_detail', 'test_cases', 'test_case_detail', 'run_progress', 'cancel_run'] },
     scope: { enum: ['project', 'global'] }, channel: { enum: ['stable', 'dev'] }, planToken: text,
-    toolPacks: { type: 'object' },
-    designGoals: { type: 'object' },
-    driftSensitivity: { enum: ['low', 'medium', 'high'] },
     name: text, file: text, devSourceDir: text, tier: { enum: ['project', 'global', 'builtin'] }, preset: { enum: ['all', 'backend', 'core'] },
     content: text, contract: { type: 'object' }, sourceLabel: text, tag: text,
   }, ['binding', 'action']),
     _meta: { ui: { visibility: ['app'] } } },
-  { ...tool('qa_assist', '执行失败归因、盲区策略包、L5 自动起草与设计目标偏离提醒（均含本地确定性兜底）。', {
+  { ...tool('qa_assist', '执行失败归因、覆盖盲区提示与运行复核建议（均含本地确定性兜底）。', {
     binding,
-    action: { enum: ['status', 'diagnose', 'refresh_blind_spots', 'consume_brief', 'dismiss_brief', 'auto_draft_l5', 'evaluate_drift', 'resolve_drift', 'suggest_review', 'bulk_review', 'summarize_runs', 'list_drift', 'reconcile_drift'] },
-    runId: text, defectId: text, alertId: text,
-    resolution: { enum: ['send_to_main', 'update_goal', 'ignore', 'start_review', 'dismiss_one', 'clear_resolved'] },
-    newGoalText: text,
+    action: { enum: ['status', 'diagnose', 'refresh_blind_spots', 'consume_brief', 'dismiss_brief', 'suggest_review', 'bulk_review', 'summarize_runs'] },
+    runId: text,
   }, ['binding', 'action']),
     _meta: { ui: { visibility: ['app'] } } },
 ]
@@ -275,7 +230,7 @@ export function listTestCases(root) {
   }
   let assets = null
   try {
-    assets = inventory(root)
+    assets = inventory(root, undefined, null, { skipMissing: true })
     for (const t of (assets.tests || [])) {
       for (const name of (t.names || [])) {
         const cleanName = String(name)
@@ -294,15 +249,6 @@ export function listTestCases(root) {
       if (hit) item.file = hit.file
     }
   }
-  try {
-    const summary = l5Summary(root)
-    for (const c of (summary.candidates || [])) {
-      if (c.status !== 'applied' || !c.testName) continue
-      const hit = map.get(c.testName + '\0' + (c.file || '')) || (byName.get(c.testName) || [])[0]
-      if (hit) { hit.l5 = true; hit.source = 'L5 回归'; continue }
-      addEntry(c.testName + '\0' + (c.file || ''), { name: c.testName, file: c.file || '', protected: protectedSet.has(c.testName), failing: failingSet.has(c.testName), l5: true, source: 'L5 回归' })
-    }
-  } catch {}
   return [...map.values()].sort((a, b) => (b.protected - a.protected) || a.file.localeCompare(b.file) || a.name.localeCompare(b.name))
 }
 
@@ -317,7 +263,7 @@ export function testCaseDetail(root, file, name) {
     else {
       // 无基线缓存时也动态扫描测试文件中的模板字符串 / 前缀拼接用例名
       try {
-        const hit = collectDynamicTestPatterns(root, inventory(root).tests || []).find(p => p.re.test(name))
+        const hit = collectDynamicTestPatterns(root, inventory(root, undefined, null, { skipMissing: true }).tests || []).find(p => p.re.test(name))
         if (hit) targetFile = hit.file
       } catch {}
     }
@@ -525,11 +471,8 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
     const autoVerify=name==='task_verify' && implicitTask(name,args)
     const required = name==='task_get' && projects.length===1 ? []
       : name==='task_verify' && !autoVerify ? ['binding','id','revision']
-      : name==='task_correct_test' && args.fromPlan!==true ? [...schema.required,'decode']
-      : name==='task_backfill' && args.matrix===undefined ? [...schema.required,'args','expected']
-      : name==='task_repair' && args.edits===undefined ? [...schema.required,'before','after'] : schema.required
-    const needsRef=['task_backfill','task_repair'].includes(name) && !implicitWrite(name,args)
-    const missing = (needsRef?[...required,'id','revision']:required).find(k => args[k] === undefined)
+      : schema.required
+    const missing = required.find(k => args[k] === undefined)
     if (missing === 'binding') refuse('missing-field', '缺少参数 binding。请传入 task_get 或 project_overview 返回的 binding。',
       'get-binding', 'project_overview', { required })
     if (missing && name.startsWith('task_')) refuse('missing-field', '缺少参数 ' + missing,
@@ -565,7 +508,7 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
     if (name === 'project_overview' && args.view === 'tasks') return recentTaskList(root,session)
     if (name.startsWith('task_')) {
       const result = callTask(root, session, name, {...args,view:args.view ?? defaultView})
-      return compact && name !== 'task_assets' && name !== 'task_get' && name !== 'task_probe' ? compactTask(name,result) : result
+      return compact && name !== 'task_assets' && name !== 'task_get' ? compactTask(name,result) : result
     }
     if (name === 'runs_list') {
       if (args.sessionOnly !== undefined && typeof args.sessionOnly !== 'boolean') throw Error('sessionOnly 必须是布尔值')
@@ -575,41 +518,7 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
     }
     if (name === 'run_detail') return runDetail(root, args.id)
     if (name === 'run_review') {
-      const review = reviewRun(root, args.id, args.verdict, args.note)
-      if (args.verdict === 'missed' || args.verdict === 'false-green') {
-        const run = runDetail(root, args.id)
-        const { defect } = reportDefect(root, {
-          runId: args.id, verdict: args.verdict, source: 'run_review',
-          summary: args.note || ('run:' + args.id), module: run.module || '.', bugCommit: run.commit || null,
-        })
-        return { ...review, defectId: defect.id }
-      }
-      return review
-    }
-    if (name === 'l5_assets') {
-      if (args.action === 'summary') return l5Summary(root, args.candidateId)
-      if (args.action === 'report_defect') return reportDefect(root, args)
-      if (args.action === 'dismiss_defect') return dismissDefect(root, args.defectId, { reason: args.note })
-      if (args.action === 'propose') return proposeCandidate(root, args)
-      if (args.action === 'verify' || args.action === 'propose_and_verify') {
-        const cfg = settingsFor(root, session)
-        if (cfg.values.level < 2 || cfg.values.mode === 'assisted') {
-          throw Error('当前为辅助或关闭模式，禁止自动重放执行候选代码')
-        }
-        return args.action === 'verify'
-          ? verifyCandidate(root, args.candidateId)
-          : proposeAndVerifyCandidate(root, args)
-      }
-      if (args.action === 'apply') {
-        const cfg = settingsFor(root, session)
-        const detectedPlan = detect(root)
-    const runner = detectedPlan?.runner || null
-        const baseline = protectionFor(root)
-        const cap = capabilities(cfg.values, !!runner, !!baseline && baseline.runner === runner, cfg.layers)
-        return applyCandidate(root, session, args.candidateId, { capLevel: cap.level })
-      }
-      if (args.action === 'revert') return revertAsset(root, args.auditId || args.candidateId)
-      throw Error('未知 l5_assets action：' + args.action)
+      return reviewRun(root, args.id, args.verdict, args.note)
     }
     if (name === 'modules_manage') {
       if (hostOptions.surface === 'mcp-http') {
@@ -617,13 +526,11 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
           throw Error('远程 HTTP 连接器不允许修改本机插件或全局配置')
         }
         if ((args.scope === 'global' || args.tier === 'global') &&
-            ['set_packs', 'set_goals', 'skill_enable', 'skill_disable', 'skill_uninstall', 'skill_preset', 'skill_import'].includes(args.action)) {
+            ['skill_enable', 'skill_disable', 'skill_uninstall', 'skill_preset', 'skill_import'].includes(args.action)) {
           throw Error('远程 HTTP 连接器不允许修改本机插件或全局配置')
         }
       }
       if (args.action === 'get') return modulesConfig(root)
-      if (args.action === 'set_packs') return updateModulesConfig(root, { scope: args.scope, toolPacks: args.toolPacks })
-      if (args.action === 'set_goals') return updateModulesConfig(root, { scope: args.scope, designGoals: args.designGoals, driftSensitivity: args.driftSensitivity })
       if (args.action === 'skill_enable') return enableSkill(root, { name: args.name, tier: args.tier, scope: args.scope || 'project' })
       if (args.action === 'skill_disable') return disableSkill(root, { name: args.name, tier: args.tier, scope: args.scope || 'project' })
       if (args.action === 'skill_uninstall') return uninstallSkill(root, { name: args.name, tier: args.tier })
@@ -647,15 +554,6 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
       if (args.action === 'refresh_blind_spots') return updateBlindSpots(root, { changedFiles: status(root).dirty || [] }, { preferModel: true })
       if (args.action === 'consume_brief') return consumeBlindSpotBrief(root, { dismiss: false })
       if (args.action === 'dismiss_brief') return consumeBlindSpotBrief(root, { dismiss: true })
-      if (args.action === 'auto_draft_l5') return autoDraftL5(root, { runId: args.runId, defectId: args.defectId })
-      if (args.action === 'evaluate_drift') {
-        const last = listRuns(root, { limit: 1 }).items[0]
-        const detail = last ? runDetail(root, last.id) : { changedFiles: status(root).dirty || [] }
-        return evaluateGoalDrift(root, detail, { preferModel: true })
-      }
-      if (args.action === 'resolve_drift') return resolveGoalDrift(root, args.alertId, { action: args.resolution, newGoalText: args.newGoalText })
-      if (args.action === 'list_drift') return listGoalDriftAlerts(root)
-      if (args.action === 'reconcile_drift') return reconcileGoalDrift(root, {})
       if (args.action === 'suggest_review') return suggestRunReview(root, args.runId)
       if (args.action === 'bulk_review') return bulkReviewUnreviewed(root)
       if (args.action === 'summarize_runs') return summarizeRunReasons(root)
@@ -683,7 +581,7 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
         const secOpts = hostOptions.surface === 'mcp-http' ? { forbidCrossUrlCopy: true, forbidDraftEnv: true } : {}
         return testGateModelConnection(root, { ...(Object.keys(draft).length ? { draft } : {}), ...secOpts })
       }
-      if (args.action === 'analyze') return analyzeWithGateModel(root, { runId: args.runId, defectId: args.defectId, prompt: args.prompt })
+      if (args.action === 'analyze') return analyzeWithGateModel(root, { runId: args.runId, prompt: args.prompt })
       throw Error('未知 gate_model action：' + args.action)
     }
     if (name === 'project_resume') return resume(root, session, args.id)
@@ -740,7 +638,7 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
       if (args.feedbackOnly !== undefined && typeof args.feedbackOnly !== 'boolean') throw Error('feedbackOnly 必须是布尔值')
       if (args.delivery !== undefined && typeof args.delivery !== 'boolean') throw Error('delivery 必须是布尔值')
       if (args.delivery && args.feedbackOnly) throw Error('交付与局部反馈不能同时请求')
-      const result = runGate(root, { force:true, full:!args.feedbackOnly, feedbackOnly:args.feedbackOnly, delivery:args.delivery, session, once:args.once })
+      const result = runGate(root, { force:true, full:!args.feedbackOnly && !args.delivery, feedbackOnly:args.feedbackOnly, delivery:args.delivery, session })
       if (result.runId) clearBackgroundError(root)
       // 非阻塞确定性盲区与目标偏离评估，绝不改判 result.decision。
       let blindSpotBrief = null
@@ -758,13 +656,6 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
 
     let change
     if (name === 'settings_update' || name === 'settings_revert') change = changeSettings(root, session, args)
-    if (name === 'project_settings') {
-      const config = settingsFor(root, session)
-      const old = legacy(root, 'preview.json')
-      const oldVersion = !config.changes.project.length && args.revision === (old?.revision ?? 0)
-      change = changeSettings(root, session, { revision: oldVersion ? config.revision : args.revision,
-        operationId: randomUUID(), patch: { autoRepair: args.autoRepair } })
-    }
     const brief = compact && name === 'project_overview'
     const warnings = []
     const config = settingsFor(root, session, {}, !brief)
@@ -773,9 +664,9 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
     let baseline = null
     try { baseline = protectionFor(root) }
     catch (e) { warnings.push('保护基线读取失败：' + e.message) }
-    config.capabilities = capabilities(config.values, !!runner, !!baseline && baseline.runner === runner, config.layers)
+    config.capabilities = capabilities(config.values, !!runner, !!baseline && baseline.runner === runner)
     config.runner = runner
-    if (name === 'settings_get') return { project, ...config, sessionAvailable: !!session }
+    if (name === 'settings_get') return { project, ...config }
     const observed=[]
     const window = listRuns(root, { limit: brief ? 1 : 50 }, brief ? undefined : run=>observed.push(run))
     const runs = window.items.length > 10
@@ -786,7 +677,7 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
     let task = null
     try { task = recentTask(root, session) }
     catch (e) { warnings.push('任务记录读取失败：' + e.message) }
-    if (!baseline && config.values.level > 0 && config.values.autoBaseline !== false &&
+    if (!baseline && config.values.autoBaseline !== false &&
         PROTECTED_RUNNERS.has(runner)) {
       try { ensureAutoBaseline(root, { session }) } catch {}
     }
@@ -799,9 +690,8 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
       const value = compactOverview({project,...config,protection,task,
         lastRun:runs.items[0] || legacy(root,'last-run.json'),background:activeBackground,
         message:runs.unreadable ? '部分历史记录无法读取。' : warnings.join('；')})
-      return conditional({...value,deliveryMode:config.values.deliveryMode},args,project.binding)
+      return conditional({...value,gateMode:config.values.gateMode},args,project.binding)
     }
-    const old = !config.changes.project.length && legacy(root, 'preview.json')
     let gateStatus = null
     try {
       const st = status(root, { plan: detectedPlan })
@@ -831,9 +721,6 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
     try { modules = modulesConfig(root) } catch { /* non-blocking */ }
     let qa = null
     try { qa = getQaStatus(root) } catch { /* non-blocking */ }
-    let l5 = null
-    try { l5 = l5Summary(root) }
-    catch (e) { warnings.push('L5 资产读取失败：' + e.message) }
     let gateModel = null
     try { gateModel = gateModelConfig(root) }
     catch (e) { warnings.push('分析模型配置读取失败：' + e.message) }
@@ -844,14 +731,13 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
       reasonCounts.set(r.reason, (reasonCounts.get(r.reason) || 0) + 1)
     }
     const reasonBreakdown = [...reasonCounts.entries()].map(([reason, count]) => ({ reason, count })).sort((a, b) => b.count - a.count)
-    return { project, ...config, change, runs, sessionAvailable: !!session, quality: qualitySummary(window),
+    return { project, ...config, change, runs, quality: qualitySummary(window),
       reasonBreakdown,
       timeline: window.items.map(({id,at,decision,testResult,pending,durationMs}) => ({id,at,decision,testResult,pending,durationMs})), taskFlow: taskFlow(root),
-      l5, gateModel, gateStatus, family, modules, qa,
+      gateModel, gateStatus, family, modules, qa,
       channelInfo: (() => { const m = readChannelMarker(); return { channel: m.channel || 'stable', devSourceDir: m.devSourceDir || null } })(),
-      host: hostInfo(), buildId:runtimeBuild(), serverVersion: '1.4.9', recentFailures:recentFailures(observed,baseline?.id),
+      host: hostInfo(), buildId:runtimeBuild(), serverVersion: '1.5.0', recentFailures:recentFailures(observed,baseline?.id),
       protection, background: activeBackground, liveProgress: readRunningProgress(root), autoBaseline, task,
-      autoRepair: old?.autoRepair ?? config.values.autoRepair,
       lastRun: runs.items[0] || legacy(root, 'last-run.json'),
       message: change ? '设置已保存，下次调度生效。' : warnings.join('；') }
   }

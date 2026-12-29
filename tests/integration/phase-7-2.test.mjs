@@ -28,7 +28,7 @@ function setup(t, extraFiles = {}) {
   call('settings_update', {
     revision: overview.revision,
     operationId: randomUUID(),
-    patch: { level: 5, mode: 'autonomous', deliveryMode: 'adaptive', taskRepair: true, repairLimit: 3 },
+    patch: { gateMode: 'smart' },
   })
   const write = (file, text) => fs.writeFileSync(path.join(root, file), text)
   const read = file => fs.readFileSync(path.join(root, file), 'utf8')
@@ -68,8 +68,9 @@ test('committed red-HEAD isolates historical failure, protects remaining green t
   assert.ok(started.hint && started.hint.includes('隔离'))
   assert.deepEqual(protectionFor(root).failing, [])
 
-  // Implement new feature cleanly -> completed-with-history (never masked as verified)
+  // Implement new feature and explicit test file -> completed-with-history (never masked as verified)
   write('a.mjs', read('a.mjs') + 'export function targetFn(x) { return x * 10 }\n')
+  write('tests/target.test.mjs', "import test from 'node:test'\nimport assert from 'node:assert/strict'\nimport { targetFn } from '../a.mjs'\ntest('target', () => { assert.equal(targetFn(4), 40); assert.equal(targetFn(0), 0) })\n")
   const doneHist = call('task_verify', { id: started.id, revision: started.revision, view: 'repair' })
   assert.equal(doneHist.state, 'completed-with-history')
   assert.equal(doneHist.assessment.requirements, 'passed')
@@ -85,7 +86,8 @@ test('committed red-HEAD isolates historical failure, protects remaining green t
   // Breaking another green protected test ("other") triggers repairable + Stop hook exit 2
   write('a.mjs', read('a.mjs').replace('return x * 2', 'return x * 3'))
   const regressed = call('task_verify', { id: started.id, revision: doneHist.revision, view: 'repair' })
-  assert.equal(regressed.state, 'repairable')
+  assert.equal(regressed.state, 'pending')
+  assert.equal(regressed.reason, 'manual-repair')
   assert.deepEqual(regressed.regressions, ['other'])
   assert.ok(Array.isArray(regressed.failureExcerpt) && regressed.failureExcerpt.length > 0)
   const excerptText = regressed.failureExcerpt.join('\n')
@@ -123,7 +125,7 @@ test('committed red-HEAD isolates historical failure, protects remaining green t
   svc2.bind([sameCommit])
   const ov2 = svc2.call('project_overview')
   const call2 = (n, a = {}) => svc2.call(n, { binding: ov2.project.binding, ...a })
-  call2('settings_update', { revision: ov2.revision, operationId: randomUUID(), patch: { level: 5, mode: 'autonomous' } })
+  call2('settings_update', { revision: ov2.revision, operationId: randomUUID(), patch: { gateMode: 'smart' } })
   assert.equal(runGate(sameCommit, { prepare: true, session: 's2' }).decision, 'pass')
   process.env.P72_FAIL_SAME = '1'
   assert.throws(() => call2('task_start', {
@@ -142,36 +144,17 @@ test('repairBrief includes failureExcerpt and touchedImpl symmetrically without 
     methods: [{ id: 'a.mjs#dbl', purpose: 'double', output: 'int', sideEffects: false, planned: true }],
   })
   write('a.mjs', read('a.mjs') + 'export function dbl(x) { return x * 3 }\n')
+  write('tests/dbl.test.mjs', "import test from 'node:test'\nimport assert from 'node:assert/strict'\nimport { dbl } from '../a.mjs'\ntest('dbl', () => { assert.equal(dbl(5), 10) })\n")
   const fail = call('task_verify', { id: started.id, revision: started.revision, view: 'repair' })
-  assert.equal(fail.state, 'repairable')
+  assert.equal(fail.state, 'pending')
+  assert.equal(fail.reason, 'manual-repair')
   assert.ok(Array.isArray(fail.failureExcerpt) && fail.failureExcerpt.length >= 1 && fail.failureExcerpt.length <= 4)
   assert.ok(fail.failureExcerpt.every(l => !l.includes(root) && l.length <= 160))
   assert.deepEqual(fail.touchedImpl, ['a.mjs'])
-  assert.deepEqual(Object.keys(fail.focus[0]).sort(), ['behavior', 'generated', 'test', 'testFiles'].filter(k => fail.focus[0][k] !== undefined).sort())
+  assert.deepEqual(Object.keys(fail.focus[0]).sort(), ['behavior', 'test', 'testFiles'].filter(k => fail.focus[0][k] !== undefined).sort())
 
   const handoff = call('task_get', { id: started.id, view: 'repair' })
   assert.deepEqual(handoff, fail)
-})
-
-test('autoBackfill retries automatically after missing-evidence when planned method is implemented later', t => {
-  const { call, write, read } = setup(t)
-  const started = call('task_start', {
-    title: 'triple',
-    files: ['a.mjs'],
-    checks: [{ test: 'triple', behavior: 'triple(4) === 12', examples: [[[4], 12], [[0], 0]] }],
-    methods: [{ id: 'a.mjs#triple', purpose: 'triple', output: 'int', sideEffects: false, planned: true }],
-  })
-  assert.equal(started.autoBackfill, true)
-
-  // First task_verify before implementing triple -> missing-evidence, added stays empty
-  const first = call('task_verify', { id: started.id, revision: started.revision, view: 'repair' })
-  assert.equal(first.reason, 'missing-evidence')
-
-  // Now implement triple and call task_verify again -> applyPlans triggers and verifies
-  write('a.mjs', read('a.mjs') + 'export function triple(x) { return x * 3 }\n')
-  const second = call('task_verify', { id: started.id, revision: first.revision, view: 'repair' })
-  assert.equal(second.state, 'verified')
-  assert.equal(second.reason, 'all-verified')
 })
 
 test('a committed failure cannot hide another weakened assertion at start or stop', t => {
@@ -222,6 +205,7 @@ test('related historical failure blocks completion until dependency recovers',t=
   const {id,revision}=call('task_start',{title:'report',files:['a.mjs'],checks:[{test:'target',behavior:'report',examples:[[[4],5]]}],
     methods:[{id:'a.mjs#report',purpose:'report',output:'number',sideEffects:false,planned:true}]})
   write('a.mjs',read('a.mjs')+'export function report(x) { return oldFn(x) }\n')
+  write('tests/target.test.mjs',"import test from 'node:test'\nimport assert from 'node:assert/strict'\nimport { report } from '../a.mjs'\ntest('target', () => { assert.equal(report(4), 5) })\n")
   const risk=call('task_verify',{id,revision,view:'repair'})
   assert.equal(risk.state,'pending')
   assert.equal(risk.reason,'historical-dependency')

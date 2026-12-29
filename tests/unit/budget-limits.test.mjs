@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { fields, validateSettings, settingsFor } from '../../e2e-suite/lib/project-store.mjs'
+import { fields, validateSettings, settingsFor, changeSettings } from '../../e2e-suite/lib/project-store.mjs'
 
 test('预算上限放宽至 1 小时并支持专属不限时标记（0 仍拒绝以兼容冻结断言）', () => {
   assert.equal(fields.foregroundBudgetMs.maximum, 3600000)
@@ -13,13 +13,15 @@ test('预算上限放宽至 1 小时并支持专属不限时标记（0 仍拒绝
   assert.doesNotThrow(() => validateSettings({ foregroundBudgetMs: 2147483647 }), '专属不限时标记 2147483647 应合法')
 })
 
-test('预算设置与本次运行支持不限时标记，而 gate-core 在自动收工强制回退安全上限、手动/后台放开', () => {
+test('预算设置支持不限时标记，而 gate-core 在自动收工强制回退安全上限、手动/后台放开', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'budget-home-'))
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'budget-proj-'))
   const prevHome = process.env.E2E_SUITE_HOME
   process.env.E2E_SUITE_HOME = tmp
   try {
-    const s = settingsFor(root, null, { foregroundBudgetMs: 2147483647 })
+    const rev = settingsFor(root).revision
+    changeSettings(root, null, { scope: 'project', revision: rev, operationId: 'op-unl', patch: { foregroundBudgetMs: 2147483647 } })
+    const s = settingsFor(root)
     assert.equal(s.values.foregroundBudgetMs, 2147483647)
     const html = fs.readFileSync(new URL('../../e2e-suite/mcp/project.html', import.meta.url), 'utf8')
     assert.ok(!html.includes('0.001–1200 秒'), '前端文案不应再宣传 0.001 秒预算')

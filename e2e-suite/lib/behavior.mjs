@@ -3,7 +3,7 @@ import {checkExample} from './example-input.mjs'
 import {refuse} from './task-guidance.mjs'
 
 function invalid(message) {
-  refuse('invalid-matrix',message,'review-example','task_backfill')
+  refuse('invalid-matrix',message,'review-example','task_verify')
 }
 
 const UNSAFE_QUALIFIER = /优惠|折扣|会员|节假日|活动|例外|补贴|减免|discount|vip|member|holiday|promo|coupon|except|unless/i

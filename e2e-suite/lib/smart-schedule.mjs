@@ -161,9 +161,7 @@ export function workspaceEnvKey(plan, policy, protection, commit, runtime) {
       plan.build || [],
       protection?.id || null,
       Boolean(policy?.strict),
-      policy?.values?.profile || '',
-      policy?.values?.testScope || '',
-      policy?.values?.deliveryMode || '',
+      policy?.values?.gateMode || 'smart',
     ])).digest('hex')
   } catch {
     return null

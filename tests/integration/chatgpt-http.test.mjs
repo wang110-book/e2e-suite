@@ -120,7 +120,7 @@ test('ChatGPT Streamable HTTP MCP: auth, Origin, Skybridge metadata, allowlist, 
   assert.equal(tools.some(item => item.name === 'project_recent'), false)
 
   // Ensure projectTools export itself was NOT mutated and stays within byte budget
-  assert.equal(projectTools.length, 22)
+  assert.equal(projectTools.length, 15)
   assert.ok(Buffer.byteLength(JSON.stringify(projectTools), 'utf8') < 13500)
   const rawOverview = projectTools.find(item => item.name === 'project_overview')
   assert.equal(rawOverview._meta?.['openai/outputTemplate'], undefined)
@@ -150,7 +150,7 @@ test('ChatGPT Streamable HTTP MCP: auth, Origin, Skybridge metadata, allowlist, 
   // project_run passes on allowed root
   const runRes = await postMcp(srv.url, {
     jsonrpc: '2.0', id: 6, method: 'tools/call',
-    params: { name: 'project_run', arguments: { binding, once: {} } },
+    params: { name: 'project_run', arguments: { binding } },
   }, sessionHeaders)
   assert.equal(runRes.data.result.isError, false)
   assert.equal(runRes.data.result.structuredContent.decision, 'pass')

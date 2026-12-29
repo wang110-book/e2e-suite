@@ -4,14 +4,14 @@ import assert from 'node:assert/strict'
 import {tmpProject, cleanup} from '../harness/project.mjs'
 import {configureGateModel} from '../../e2e-suite/lib/gate-model.mjs'
 import {maybeAutoReviewRun,bulkReviewUnreviewed} from '../../e2e-suite/lib/qa-assistant.mjs'
-import {appendRun,qualitySummary,listRuns,reviewRun,runDetail,
+import {appendRun,qualitySummary,listRuns,reviewRun,runDetail,settingsFor,changeSettings,
   writeRunningProgress,readRunningProgress,clearRunningProgress} from '../../e2e-suite/lib/project-store.mjs'
 
 test('independent auto review requires real evidence and an unchanged manual confirmation locks it',async t=>{
   const root=tmpProject()
   t.after(()=>cleanup(root))
-  configureGateModel(root,{enabled:true,baseUrl:'https://example.invalid/v1',model:'fixture',apiKey:'fixture',
-    dataScope:'diff-and-errors',autoTriggers:{failureDiagnosis:false,autoReview:true}})
+  changeSettings(root,null,{scope:'project',revision:settingsFor(root).revision,operationId:randomUUID(),patch:{gateMode:'strict'}})
+  configureGateModel(root,{enabled:true,baseUrl:'https://example.invalid/v1',model:'fixture',apiKey:'fixture'})
   let calls=0
   const fetchImpl=async()=>{ calls++; return {ok:true,status:200,body:null,
     text:async()=>JSON.stringify({choices:[{message:{content:'{"verdict":"false-block","note":"manual check"}'}}]})} }

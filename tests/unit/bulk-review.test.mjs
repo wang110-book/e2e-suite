@@ -21,7 +21,7 @@ test('批量复核：一次处理全部待复核拦截并写入模型来源结�
   t.after(() => cleanup(root))
   commitFixture(root)
   configureGateModel(root, {
-    scope: 'project', dataScope:'diff-and-errors', enabled: true, provider: 'openai-compatible', authMode: 'api-key',
+    scope: 'project', enabled: true, provider: 'openai-compatible', authMode: 'api-key',
     baseUrl: 'https://api.example.com/v1', model: 'm1', apiKey: 'sk-test-1234567890', maxCallsPerDay: 20,
   })
   const blocked = [1, 2, 3].map(i => appendRun(root, 's1', { decision: 'block', reason: 'strict-failures', testResult: 'failed', tail:'AssertionError: fixture', scope: 'full', module: '.', failing: ['case' + i], runner: 'node-test' }))
@@ -55,7 +55,7 @@ test('批量复核：受每日额度约束，额度耗尽即停止并报告剩�
   t.after(() => cleanup(root))
   commitFixture(root)
   configureGateModel(root, {
-    scope: 'project', dataScope:'diff-and-errors', enabled: true, provider: 'openai-compatible', authMode: 'api-key',
+    scope: 'project', enabled: true, provider: 'openai-compatible', authMode: 'api-key',
     baseUrl: 'https://api.example.com/v1', model: 'm1', apiKey: 'sk-test-1234567890', maxCallsPerDay: 2,
   })
   const runs = [1, 2, 3].map(i => appendRun(root, 's1', { decision: 'block', reason: 'strict-failures', testResult: 'failed', tail:'AssertionError: fixture', scope: 'full', module: '.', failing: ['c' + i], runner: 'node-test' }))
@@ -83,7 +83,7 @@ test('批量复核：模型给出不安全结论时不写入，未启用模型�
   assert.equal(off.remaining, 1)
   // 启用模型但返回 missed/false-green（block 运行不允许）
   configureGateModel(root, {
-    scope: 'project', dataScope:'diff-and-errors', enabled: true, provider: 'openai-compatible', authMode: 'api-key',
+    scope: 'project', enabled: true, provider: 'openai-compatible', authMode: 'api-key',
     baseUrl: 'https://api.example.com/v1', model: 'm1', apiKey: 'sk-test-1234567890', maxCallsPerDay: 20,
   })
   const res = await QA.bulkReviewUnreviewed(root, {

@@ -4,12 +4,12 @@ import { projectDir, sessionKey, atomicWriteFile } from './project-store.mjs'
 import { hash } from './task-assets.mjs'
 import { profile } from './task-cost.mjs'
 
-const operations = new Set(['task_start','task_characterize','task_backfill','task_correct_test','task_verify','task_repair'])
+const operations = new Set(['task_start','task_verify'])
 const file = root => path.join(projectDir(root), 'task-flow.jsonl')
 
-// 只在宿主绑定的项目中记录写操作。观察失败不能改变工具结果或导致写入重试。
+// 只在宿主绑定的项目中记录任务操作。观察失败不能改变工具结果或导致重试。
 export function trackTask(project, session, name, args, invoke) {
-  if (!project || !operations.has(name) || (name === 'task_backfill' && args.previewOnly === true)) return invoke()
+  if (!project || !operations.has(name)) return invoke()
   const start = performance.now()
   let code = null
   let duplicate = false
@@ -25,7 +25,7 @@ export function trackTask(project, session, name, args, invoke) {
   } finally {
     if (!duplicate) try {
       const ms = Math.round(performance.now() - start)
-      const target = name === 'task_start' ? args.title : [args.id, args.test, args.failure, name === 'task_correct_test' ? args.file : null]
+      const target = name === 'task_start' ? args.title : [args.id, args.test, args.failure]
       const key = hash(JSON.stringify([sessionKey(session),name,target]))
       const dest = file(project.root)
       fs.mkdirSync(path.dirname(dest), {recursive:true})

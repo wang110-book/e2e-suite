@@ -12,13 +12,10 @@ if (mode === '--isolated-prepare') {
   const outFile = (outIdx >= 0 && process.argv[outIdx + 1]) || process.env.E2E_AUTO_BASELINE_OUT || ''
   const raw = fs.readFileSync(0, 'utf8')
   const spec = JSON.parse(raw || '{}')
-  const once = { foregroundBudgetMs: spec.budgetMs }
-  if (spec.profile) once.profile = spec.profile
   const result = runGate(cloneModule, {
     prepare: true,
     session: process.env.E2E_SUITE_SESSION_ID || undefined,
     requirement: spec.requirement || '自动基线（HEAD 快照）',
-    once,
   })
   let protection = null
   try { protection = protectionFor(cloneModule) } catch {}

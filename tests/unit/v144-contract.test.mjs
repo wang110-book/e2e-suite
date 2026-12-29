@@ -7,7 +7,6 @@ import { spawnSync } from 'node:child_process'
 import { tmpProject, cleanup, commitFixture } from '../harness/project.mjs'
 import * as GC from '../../e2e-suite/lib/gate-core.mjs'
 import * as PS from '../../e2e-suite/lib/project-store.mjs'
-import * as L5 from '../../e2e-suite/lib/l5-assets.mjs'
 import { createProjectService } from '../../e2e-suite/mcp/project.mjs'
 import { gateModelConfig, configureGateModel } from '../../e2e-suite/lib/gate-model.mjs'
 
@@ -127,18 +126,6 @@ test('基线历史：替换/重置保护基线会归档旧版本，baseline_hist
   assert.equal(archived.total, 2)
   assert.ok(Array.isArray(archived.caseDetails) && archived.caseDetails.length === 2)
   assert.equal(archived.caseDetails.find(x => x.name === 'c1').status, 'failing')
-})
-
-// ── L5 误登记缺陷清理 ──
-test('误登记缺陷可通过 dismiss_defect 移除，不被登记候选阻塞', async t => {
-  assert.equal(typeof L5.dismissDefect, 'function', 'dismissDefect 应已实现')
-  const root = tmpProject({ 'package.json': '{"scripts":{"test":"node --test"}}' })
-  t.after(() => cleanup(root))
-  const { defect } = L5.reportDefect(root, { summary: '误登记测试缺陷', module: '.', source: 'test' })
-  assert.ok(defect.id)
-  const res = L5.dismissDefect(root, defect.id, { reason: '用户确认是误登记' })
-  assert.equal(res.ok, true)
-  assert.equal(L5.l5Summary(root).defects.some(d => d.id === defect.id), false, '已忽略缺陷不应再出现在活动缺陷列表中')
 })
 
 // ── 测试用例资产列表与源码片段接口 ──

@@ -510,21 +510,21 @@
   .list-item { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:7px 0; border-bottom:1px solid var(--line) }
   .list-item:last-child { border-bottom:0 }
 
-  /* Capability stepper */
-  .level-bar {
-    display:grid; grid-template-columns:repeat(6,1fr); gap:4px; margin:12px 0 6px;
+  /* Mode switcher (3 modes) */
+  .mode-bar {
+    display:grid; grid-template-columns:repeat(3,1fr); gap:6px; margin:12px 0 6px;
     padding:4px; border-radius:10px; background:var(--surface); border:1px solid var(--line)
   }
-  .level-step {
-    padding:5px 2px; min-height:30px; border-radius:7px; text-align:center; font-size:12px; font-weight:600;
-    border:1px solid transparent; background:transparent; color:var(--faint); box-shadow:none
+  .mode-step {
+    padding:7px 4px; min-height:36px; border-radius:7px; text-align:center; font-size:12px; font-weight:600;
+    border:1px solid transparent; background:transparent; color:var(--muted); box-shadow:none; cursor:pointer;
+    display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px; line-height:1.2
   }
-  .level-step:hover:enabled { background:var(--soft); color:var(--ink) }
-  .level-step.active { background:var(--accent-bg); color:var(--accent); border-color:var(--accent-border) }
-  .level-step.current { background:var(--accent); color:var(--on-accent); border-color:transparent; box-shadow:var(--shadow-xs) }
-  .level-step.current:hover:enabled { background:var(--accent-hover); filter:none }
-  #levelHelp:not([hidden]) { background:var(--accent-bg); border:1px solid var(--accent-border); padding:9px 12px; border-radius:var(--radius-sm); margin:8px 0 }
-  .level-step.target { border-style:dashed; border-color:var(--accent); color:var(--accent) }
+  .mode-step small { font-size:10px; font-weight:450; color:var(--faint) }
+  .mode-step:hover:enabled { background:var(--soft); color:var(--ink) }
+  .mode-step.current { background:var(--accent); color:var(--on-accent); border-color:transparent; box-shadow:var(--shadow-xs) }
+  .mode-step.current small { color:color-mix(in srgb,var(--on-accent) 85%,transparent) }
+  .mode-step.current:hover:enabled { background:var(--accent-hover); filter:none }
 
   /* KPI grid */
   .kpi-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin:10px 0 14px }
@@ -619,7 +619,7 @@
   .reason-list { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px }
   #protection { font-size:13px; margin-bottom:10px }
   #recent .row h2,.heading h2 { margin:0 }
-  #l5Assets,#familyPanel { margin-top:10px }
+  #familyPanel { margin-top:10px }
   #recent { margin:16px 0 }
   #quickActions .link { padding-left:0 }
   #records { background:var(--paper); border:1px solid var(--line); border-radius:var(--radius); overflow:hidden }
@@ -868,7 +868,7 @@
     #saveBar button { flex:none; white-space:nowrap }
     #saveBar #save { width:100% }
     #saveBar #reset { padding-inline:6px }
-    .level-step { min-height:30px }
+    .mode-step { min-height:36px }
     #hostName { font-size:11px }
     .actions button { flex:1 1 auto }
   }
@@ -881,7 +881,7 @@
   }
   @media(forced-colors:active) {
     button,select,input,textarea,.card,article,dialog { border:1px solid ButtonText }
-    .primary,.level-step.current,nav[role=tablist] button[aria-selected=true]::after { forced-color-adjust:none; background:Highlight; color:HighlightText; border-color:Highlight }
+    .primary,.mode-step.current,nav[role=tablist] button[aria-selected=true]::after { forced-color-adjust:none; background:Highlight; color:HighlightText; border-color:Highlight }
     input[type=checkbox].switch { border-color:ButtonText }
     input[type=checkbox].switch:checked { background:Highlight; border-color:Highlight }
   }
@@ -996,7 +996,7 @@
           </div>
         </article>
         <section id="blindSpotCard" class="card blindspot-callout" hidden>
-          <div class="row heading"><strong id="blindSpotTitle">待补充测试</strong><small id="blindSpotCount"></small></div>
+          <div class="row heading"><strong id="blindSpotTitle">覆盖盲区提示</strong><small id="blindSpotCount"></small></div>
           <div id="blindSpotList"></div>
           <div class="actions row start">
             <button type="button" id="sendBlindSpot" class="primary sm">发到当前对话补测</button>
@@ -1019,10 +1019,9 @@
         <div class="block card">
           <div class="row heading"><h2>检查策略</h2><button type="button" class="plain link" id="configure">修改</button></div>
           <div id="summary"></div>
-          <div id="levelBar" class="level-bar" aria-label="自主等级 L0 至 L5"></div>
-          <p id="levelHelp" class="muted" hidden></p>
+          <div id="modeBar" class="mode-bar" aria-label="运行模式：智能 / 标准 / 严格"></div>
+          <p id="modeDesc" class="muted" style="margin-top:6px"></p>
           <p id="limits" class="muted"></p>
-          <div id="quickActions" class="actions row start" hidden></div>
         </div>
         <div class="card tools-card">
         <details id="gateDiag">
@@ -1097,19 +1096,6 @@
         <summary>测试用例资产</summary>
         <div id="testCasesPanel"></div>
       </details>
-      <details id="l5PipelineBox" class="fold-main">
-        <summary>回归候选（L5）</summary>
-        <form id="proposal" class="card card-soft block" hidden>
-          <h3 id="proposalHeading"></h3>
-          <div class="form-grid">
-            <label>候选类型<select id="proposalKind"><option value="regression-test">回归测试</option><option value="selection-rule">选测规则</option><option value="shared-method">共享方法</option></select></label>
-            <div id="proposalFields" class="form-grid"></div>
-          </div>
-          <p class="muted">提交仅登记候选。重放验证会运行项目代码，应用前需再次确认。</p>
-          <div class="actions row"><button id="cancelProposal" type="button">取消</button><button type="button" id="saveProposal" class="primary">登记候选</button></div>
-        </form>
-        <div id="l5Assets"></div>
-      </details>
       <details id="skillsLibBox" class="fold-main">
         <summary>测试技能库</summary>
         <div class="row heading" style="justify-content:flex-end"><button type="button" class="plain link sm" id="sendFamilyChat" hidden>在对话中按序执行</button></div>
@@ -1136,37 +1122,21 @@
     <section id="settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
       <details id="policySection" class="fold-main" open>
         <summary id="settingsHeader" class="row">
-          <span>检查策略</span>
+          <span>门禁策略（当前项目）</span>
           <span class="inline"><button type="button" class="settings-jump sm" id="jumpPolicyGlobal">全局设置</button></span>
         </summary>
-        <div id="scopeBar" class="row" style="margin-bottom:8px">
-          <label for="scope" class="muted" id="scopeLabel">应用范围</label>
-          <select id="scope" title="默认只改当前项目的设置；个人全局默认请到顶栏「全局设置」修改">
-            <option value="project">当前项目</option>
-            <option value="session">仅本次对话</option>
-            <option value="once">只用一次</option>
-          </select>
-        </div>
         <p class="muted" id="hint"></p>
         <div id="fields"></div>
         <p id="preview" class="muted" aria-live="polite"></p>
         <div class="actions row" id="saveBar">
           <div class="inline">
-            <button type="button" id="reset" title="清除本项目的单独设置，恢复使用全局默认">重置为本层默认</button>
+            <button type="button" id="reset" title="清除本项目的单独设置，恢复跟随全局默认">恢复跟随全局</button>
             <button id="discardPolicy" type="button" hidden>放弃修改</button>
             <button id="reloadSettings" type="button" hidden>重新载入</button><span id="dirtyBadge" class="dirty-note" hidden>有未保存修改</span>
           </div>
           <button type="button" class="primary" id="save">保存设置</button>
         </div>
         <div id="changes"></div>
-      </details>
-      <details id="toolPacksBox" class="fold-main">
-        <summary>功能模块</summary>
-        <div id="toolPacksPanel"></div>
-      </details>
-      <details id="designGoalsBox" class="fold-main">
-        <summary>目标守卫</summary>
-        <div id="designGoalsPanel"></div>
       </details>
       <details id="gateModelBox" class="fold-main">
         <summary id="gateModelSummary">分析模型</summary>
@@ -1182,18 +1152,6 @@
   <form method="dialog">
     <button type="button" value="cancel" autofocus>取消</button>
     <button type="button" value="confirm" id="confirmSubmit" class="primary">确认</button>
-  </form>
-</dialog>
-
-<dialog id="driftDialog" closedby="closerequest" aria-labelledby="driftTitle">
-  <h1 id="driftTitle">检测到设计目标偏离风险</h1>
-  <p id="driftBody"></p>
-  <p id="driftSendHint" class="muted"></p>
-  <form method="dialog">
-    <button type="button" id="driftIgnore">忽略</button>
-    <button type="button" id="driftUpdateGoal">更新设计目标</button>
-    <button type="button" id="driftCopyMain">复制内容</button>
-    <button type="button" id="driftSendMain" class="primary">发送到对话</button>
   </form>
 </dialog>
 
@@ -1219,7 +1177,7 @@
 <script>
   const $ = id => document.getElementById(id)
   const requests = new Map()
-  const app = { appInfo: { name: 'e2e-suite', version: '1.4.9' } }
+  const app = { appInfo: { name: 'e2e-suite', version: '1.5.0' } }
   let sequence = 0, current, ready = false, busy = false, polling = false
   let hostCapabilities = {}, canToggleAuxPane = true
   let selectedTab = 'overview', selectedRunId = null, pollTimer = null, pollCount = 0
@@ -1227,13 +1185,12 @@
   const HISTORY_PAGE_SIZE = 20
   let historyOffset = 0, historyOffsetStack = [], historyPageCount = 0
   let pinnedTask = null
-  let modelDirty = false, editorScope = 'project', editorRevision, taskDirty = false, proposalDefect, proposalDirty = false
+  let modelDirty = false, editorScope = 'project', editorRevision, taskDirty = false
   let assetOffset = 0, assetNext = null, lastAssetQuery = '', assetTotals = { methods: 0, tests: 0 }
-  let activeFamilyPhase = '', defectFormOpen = false, gateModelScope = 'project', appliedReason = null, globalViewReturn = null
+  let activeFamilyPhase = '', defectFormOpen = false, gateModelScope = 'project', gateModelRenderSeq = 0, appliedReason = null, globalViewReturn = null, globalSettingsChanged = false
   let gateModelDrafts = { project: null, global: null }, lastModelTestResult = null, snapshotGateModelDraft = null
-  let toolPacksScope = 'project', designGoalsScope = 'project'
   let listing, browsing = false, trail = [], folderPage, clientName = '', previousProject = null
-  let toastTimer = null, toastPaused = false, statusOwner = null, lastL5Sig = '', lastDiagSig = '', lastFamilySig = '', lastQualitySig = '', lastQaSig = '', lastModelSig = ''
+  let toastTimer = null, toastPaused = false, statusOwner = null, lastDiagSig = '', lastFamilySig = '', lastQualitySig = '', lastQaSig = '', lastModelSig = ''
   let activeRun = null, runProgressTimer = null, liveProgressData = null, liveProgressTimer = null, runInFlight = false
   let viewEpoch = 0, pendingRun = null, progressEpoch = 0
   function leaveProject() {
@@ -1301,13 +1258,12 @@
     const defaultBudget = current?.values?.foregroundBudgetMs || null
     if (name === 'project_run') {
       const label = args.delivery ? '正在运行交付检查' : args.feedbackOnly ? '正在运行局部反馈测试' : '正在运行全部测试'
-      return { kind: 'run', label, budgetMs: args.once?.foregroundBudgetMs ?? defaultBudget }
+      return { kind: 'run', label, budgetMs: defaultBudget }
     }
     if (name === 'baseline_prepare') return { kind: 'baseline', label: '正在运行并建立保护基线', budgetMs: defaultBudget }
     if (name === 'task_start') return { kind: 'task', label: '正在运行检查并创建任务', budgetMs: defaultBudget }
     if (name === 'task_verify') return { kind: 'task', label: '正在重新验证任务', budgetMs: defaultBudget }
-    if (name === 'task_characterize') return { kind: 'task', label: '正在原实现上验证特征测试', budgetMs: defaultBudget }
-    return { kind: 'run', label: '正在重放验证回归候选', budgetMs: defaultBudget }
+    return { kind: 'run', label: '正在执行测试', budgetMs: defaultBudget }
   }
   function formatElapsed(ms) {
     const sec = Math.max(0, Math.floor(ms / 1000))
@@ -1514,8 +1470,7 @@
       const id = ++sequence
       const owner = 'rpc-' + id
       const needsApproval = method === 'tools/call'
-      const running = ['project_run','task_start','task_verify','task_characterize','baseline_prepare'].includes(params?.name) ||
-        (params?.name === 'l5_assets' && params.arguments?.action === 'verify')
+      const running = ['project_run','task_start','task_verify','baseline_prepare'].includes(params?.name)
       const start = Date.now()
       const epoch = viewEpoch
       if (running) beginRunProgress({ id, ...describeRunRpc(params), startedAt: start })
@@ -1788,10 +1743,17 @@
     return r.structuredContent || JSON.parse(r.content[0].text)
   }
 
-  const scopes = { defaults:'内置默认', global:'个人默认', shared:'项目共享', project:'本机项目', session:'本次会话', once:'单次' }
-  const profiles = { light:'轻量', balanced:'均衡', strict:'严格' }
-  const modes = { assisted:'仅手动', automatic:'自动（只测不改）', autonomous:'自主（自动测+限定修复）' }
-  const modeShortNames = { assisted:'仅手动', automatic:'自动', autonomous:'自主' }
+  const scopes = { defaults:'内置默认', global:'个人全局', shared:'项目共享', project:'当前项目' }
+  const gateModeNames = { smart:'智能模式', standard:'标准模式', strict:'严格模式' }
+  const gateModeShort = { smart:'智能', standard:'标准', strict:'严格' }
+  const gateModeDescs = {
+    smart:'日常编辑精准选测提速；交付/提交校验 6 条安全红线后跑闭环（有风险自动升档全量）；启用分析模型时自动诊断失败与高危盲区。',
+    standard:'日常编辑跑完整受影响测试（不截断）；交付/提交固定跑全量；分析模型仅在手动点击排查/复核时调用。',
+    strict:'每次收工与交付强制全量；假绿、删断言、覆盖下降与移除公开导出接口一律硬拦截；启用分析模型时自动深度审查。',
+  }
+  const profiles = { smart:'智能', standard:'标准', strict:'严格', light:'轻量', balanced:'均衡' }
+  const modes = { smart:'智能', standard:'标准', strict:'严格' }
+  const modeShortNames = { smart:'智能', standard:'标准', strict:'严格' }
   const decisions = { pass:'放行', block:'已拦截', unevaluated:'无法评估' }
   const results = { passed:'测试通过', failed:'有用例失败', flaky:'复验恢复', unknown:'结果未知', 'not-run':'未运行' }
   const triggers = { manual:'手动', stop:'收工', ci:'CI', prepare:'基线', 'auto-baseline':'自动基线', background:'后台', task:'任务' }
@@ -1815,16 +1777,10 @@
     return verdicts[code] || code
   }
   const fields = {
-    level:['自主等级', ['关闭','建议','自动测试','主动补测','自主修复','维护回归用例'].map((v,i)=>'L'+i+' · '+v), '设置目标等级，实际生效等级取决于当前前置条件'],
-    mode:['运行模式', { assisted:'仅手动', automatic:'自动（仅测试）', autonomous:'自主（测试并修复）' }, '自动模式仅运行测试；自主模式允许在指定文件内自动修复。'],
-    profile:['检查强度', profiles, '轻量仅提示；均衡自动重跑排查抖动；严格遇失败即拦截'],
-    deliveryMode:['交付策略', { standard:'标准', adaptive:'自适应检查' }, '自适应检查优先按本轮改动范围做轻量交付核对'],
-    testScope:['收工检查范围', { affected:'受影响范围优先', full:'完整入口' }, '自动收工时优先跑受影响测试或每次跑全量'],
-    taskRepair:['任务内修复', { true:'开启', false:'关闭' }, '需配合 L4+ 与自主模式，仅改任务列出的实现文件'],
-    repairLimit:['每个任务最多修复', Array.from({length:11},(_,i)=>i+' 次'), '连续两次无改善会自动停止修复'],
-    foregroundBudgetMs:['等待上限', { 60:'1 分钟', 300:'5 分钟', 900:'15 分钟', 1200:'20 分钟', 1800:'30 分钟', 3600:'60 分钟', unlimited:'不限时（仅手动/建基线/后台生效）' }, '单次前台测试最长等待时间；手动运行与建基线支持不限时'],
-    namespaceWarnings:['命名提醒', { true:'开启', false:'关闭' }, '新增测试文件位置不规范时给出提醒'],
-    autoBaseline:['自动建立基线', { true:'开启', false:'关闭' }, '无基线时自动在后台按当前提交记录基线，不影响未提交改动'],
+    gateMode:['运行模式', { smart:'智能模式', standard:'标准模式', strict:'严格模式' }, '统一控制选测策略、拦截强度与分析模型自动触发；收工自动检查常开。'],
+    foregroundBudgetMs:['等待上限', { 600:'10 分钟', 1200:'20 分钟', 3600:'60 分钟', unlimited:'不限时' }, '单次前台测试最长等待时间；默认 20 分钟。'],
+    autoBaseline:['自动维护基线', { true:'开启', false:'关闭' }, '无基线时自动在后台按当前提交记录基线，不影响未提交改动。'],
+    namespaceWarnings:['测试命名提醒', { true:'开启', false:'关闭' }, '新增测试文件位置或命名不规范时给出提醒。'],
   }
 
   function operationId() {
@@ -1944,6 +1900,7 @@
     'docs-only':'只有文档变化，没有可验收的代码改动',
     'missing-revision':'无法确认 Git 提交', 'historical-evidence':'有历史失败或跳过，需完整任务验收',
     'feedback-only':'关联测试已通过，仍需完整验证', 'ci-failures':'持续集成测试失败',
+    'public-api-removed':'公开导出接口被移除（严格模式拦截）',
     'new-test-required':'缺少直接覆盖本轮实现的独立测试', 'new-test-unverified':'未确认新增用例全部通过',
     'frozen-test':'受保护测试发生变化', 'missing-call-evidence':'未取得新增测试的实际调用证据',
     'complex-scope':'改动范围需要完整任务验收', 'sensitive-change':'敏感或未知改动，需要完整任务验收',
@@ -2103,11 +2060,8 @@
     const hBadge = $('badge-history')
     if (q?.unreviewed > 0) { hBadge.textContent = String(q.unreviewed); hBadge.hidden = false }
     else hBadge.hidden = true
-    const l5 = current?.l5
-    const pendingAssets = (l5?.candidates || []).filter(c => c.status === 'candidate' || c.status === 'verified').length
     const aBadge = $('badge-assets')
-    if (pendingAssets > 0) { aBadge.textContent = String(pendingAssets); aBadge.hidden = false }
-    else aBadge.hidden = true
+    if (aBadge) aBadge.hidden = true
     $('dot-settings').hidden = !settingsDirty && !modelDirty
   }
 
@@ -2141,10 +2095,9 @@
   })
 
   function editor(forceReset = false) {
-    const scope = $('scope').value
-    const once = scope === 'once'
+    const scope = 'project'
     if (!forceReset && settingsDirty && scope === editorScope) {
-      if (!once && editorRevision !== current.revision) {
+      if (editorRevision !== current.revision) {
         $('dirtyBadge').textContent = '设置已在其他窗口更改，请重新载入'
         $('reloadSettings').hidden = false
         $('save').disabled = true
@@ -2155,24 +2108,16 @@
     editorRevision = current.revision
     $('reloadSettings').hidden = true
     $('discardPolicy').hidden = true
-    $('save').disabled = once && !current.runner
-    $('dirtyBadge').textContent = once ? '仅本次生效' : '有未保存修改'
+    $('save').disabled = false
+    $('dirtyBadge').textContent = '有未保存修改'
     draftId = operationId()
     settingsDirty = false
     $('fields').replaceChildren()
-    $('hint').textContent = {
-      global:'作为所有未单独设置项目的全局默认配置。',
-      project:'只对本机的当前项目生效，覆盖全局默认。',
-      session:'只对当前项目的本次对话生效（需客户端提供会话标识）。',
-      once:'只对紧接着的这一次验证生效，跑完自动失效。'
-    }[scope]
-    $('save').textContent = once ? '立即验证' : '保存设置'
-    $('gateModelBox').hidden = once
-    $('toolPacksBox').hidden = once
-    $('designGoalsBox').hidden = once
-    if (once && !current.runner) $('hint').textContent += ' 当前项目没有测试入口。'
-    $('reset').hidden = once
-    const layerOrder = ['defaults', 'global', 'shared', 'project', 'session', 'once']
+    $('hint').textContent = '仅对当前项目生效，覆盖个人全局默认。插件对项目仓库 100% 只读，收工自动检查常开。'
+    $('save').textContent = '保存设置'
+    $('gateModelBox').hidden = false
+    $('reset').hidden = false
+    const layerOrder = ['defaults', 'global', 'shared', 'project']
     const parentInfo = key => {
       let val = current.layers.defaults?.[key], src = 'defaults'
       for (const l of layerOrder) {
@@ -2183,7 +2128,6 @@
       return { val, src, prefix }
     }
     for (const [key, [label, choices, desc]] of Object.entries(fields)) {
-      if (once && !['profile','foregroundBudgetMs','namespaceWarnings'].includes(key)) continue
       const input = el(choices ? 'select' : 'input')
       const field = el('label')
       field.className = 'row field'
@@ -2194,32 +2138,23 @@
       tag.className = 'source-tag'
       head.append(tag)
       title.append(head)
-      if (desc && !once) title.append(el('small', desc))
+      if (desc) title.append(el('small', desc))
       input.id = key
       if (choices) {
         const { val: pVal, prefix } = parentInfo(key)
         input.add(new Option(prefix + '（' + valueText(key, pVal) + '）', ''))
         for (const [code, text] of Object.entries(choices)) input.add(new Option(text, key === 'foregroundBudgetMs' ? (code === 'unlimited' ? '2147483647' : String(Number(code) * 1000)) : code))
-      } else {
-        input.type = 'number'
-        input.min = '0'
-        input.step = '1'
-        const { val: pVal, prefix } = parentInfo(key)
-        input.placeholder = pVal != null ? String(pVal) : '使用默认'
       }
       const value = current.layers[scope]?.[key]
-      input.value = value === undefined ? '' : key === 'foregroundBudgetMs' ? String(value) : value
+      if (choices && value !== undefined && ![...input.options].some(o => o.value === String(value))) {
+        input.add(new Option('当前值（' + valueText(key, value) + '）', String(value)))
+      }
+      input.value = value === undefined ? '' : key === 'foregroundBudgetMs' ? String(value) : String(value)
       const onEdit = () => { draftId = operationId(); preview() }
       input.oninput = onEdit
       input.onchange = onEdit
       field.append(title, input)
       $('fields').append(field)
-
-    }
-    if (!once) {
-      const note = el('p','任务修复需要 L4 或以上和自主模式。仅限任务列出的实现文件，连续两次无改善会停止。')
-      note.className = 'muted'
-      $('fields').append(note)
     }
     preview()
     $('changes').replaceChildren()
@@ -2276,8 +2211,7 @@
     renderPage()
   }
   function preview() {
-    const scope = $('scope').value
-    const once = scope === 'once'
+    const scope = 'project'
     const changed = []
     let dirty = false
     let invalid = false
@@ -2288,7 +2222,7 @@
       const savedStr = savedVal === undefined ? '' : String(savedVal)
       if (String(input.value) !== savedStr) dirty = true
       let value, source
-      for (const layer of ['defaults','global','shared','project','session','once']) {
+      for (const layer of ['defaults','global','shared','project']) {
         const v = layer === scope ? input.value : current.layers[layer]?.[key]
         if (v === '' || v === undefined) continue
         value = layer === scope && key === 'foregroundBudgetMs' ? Number(v) : v
@@ -2298,9 +2232,9 @@
         changed.push(fields[key][0] + ' → ' + valueText(key, value) + '（' + scopes[source] + '）')
       }
     }
-    settingsDirty = once ? false : dirty
+    settingsDirty = dirty
     $('dirtyBadge').hidden = !dirty
-    $('discardPolicy').hidden = once || !settingsDirty
+    $('discardPolicy').hidden = !settingsDirty
     $('preview').textContent = invalid
       ? '请选择合法的等待时间档位'
       : changed.length ? '预计生效 · ' + changed.join('，') : ''
@@ -2471,7 +2405,6 @@
       if (value.project?.binding !== p.binding) throw Error('工作区已变化，请刷新项目列表。')
       $('openGlobalSettings').disabled = false
       $('openGlobalSettings').title = '配置所有项目共用的默认规则和分析模型'
-      $('scope').value = 'project'
       selectedRunId = null
       tab('overview')
       populate(value)
@@ -2716,120 +2649,6 @@
   }
 
 
-  async function clickLevelStep(targetLevel) {
-    if (busy) return
-    const v = current.values
-    const LEVEL_LABELS = ['关闭门禁（不自动检查）', '建议提示（仅提醒不拦截）', '自动测试（自动跑测试）', '主动补测（自动补充测试）', '自主修复（允许任务内修代码）', '维护回归资产（L5）']
-    const patch = { level: targetLevel }
-    let needsBase = false
-    if (targetLevel >= 3) {
-      if (v.mode !== 'autonomous' || targetLevel >= 4) patch.mode = targetLevel >= 4 ? 'autonomous' : v.mode === 'assisted' ? 'automatic' : v.mode
-      if (targetLevel >= 4 && !v.taskRepair) patch.taskRepair = true
-      if (targetLevel >= 4 && !(Number(v.repairLimit) > 0)) patch.repairLimit = Math.max(3, Number(v.repairLimit) || 0)
-      needsBase = !(current.protection)
-    }
-    const bodyLines = [`将当前项目目标自主等级设为 L${targetLevel}（${LEVEL_LABELS[targetLevel]}）。`]
-    if (Object.keys(patch).length > 1) bodyLines.push('同时调整：' + Object.entries(patch).filter(([k]) => k !== 'level').map(([k, val]) => ({ mode: '运行模式', taskRepair: '任务内修复', repairLimit: '修复上限' }[k] || k) + ' → ' + val).join('、'))
-    if (needsBase) bodyLines.push('当前尚无保护基线，切换后将按当前提交自动建立。')
-    if (!await confirmAction({ title: `切换到 L${targetLevel} 等级？`, body: bodyLines.join('\n'), confirmLabel: '确认切换' })) return
-    await perform(async () => {
-      await bound('settings_update', { scope: 'project', revision: current.revision, operationId: operationId(), patch })
-      if (needsBase) {
-        try { await bound('baseline_prepare', { fromHead: true }) } catch {}
-      }
-      await refreshOverview()
-      notify(`已将当前项目目标等级切换为 L${targetLevel}`, 'ok')
-    })
-  }
-
-  function renderLevelUnlock(value, protection) {
-    const card = $('levelBar')?.parentElement
-    if (!card) return
-    let box = $('levelUnlockBox')
-    if (!box) {
-      box = el('div'); box.id = 'levelUnlockBox'
-      box.className = 'unlock-list'
-      $('levelHelp').after(box)
-    }
-    box.replaceChildren()
-    const v = value.values || {}
-    const hasRunner = Boolean(value.runner)
-    // 只要存在保护基线就视为有基线；runner 名称不一致属于「基线入口不同」的提示，不能误报为无基线
-    const hasBaseline = Boolean(protection)
-    const items = [
-      { ok: hasBaseline, text: hasBaseline ? ('保护基线：' + protection.total + ' 项用例') : '未建立保护基线', action: !hasBaseline && ['node-test','pytest','vitest','jest'].includes(value.runner) ? 'go-baseline' : null },
-      { ok: v.mode === 'autonomous', text: v.mode === 'autonomous' ? '运行模式：自主' : '运行模式为「' + (modeShortNames[v.mode] || v.mode) + '」，需切换为「自主」' },
-      { ok: Boolean(v.taskRepair), text: v.taskRepair ? '任务内修复：已开启' : '任务内修复：未开启' },
-      { ok: Number(v.repairLimit) > 0, text: Number(v.repairLimit) > 0 ? '修复上限：' + v.repairLimit + ' 次' : '修复上限为 0 次' },
-    ]
-    const wants5 = (v.level || 3) >= 5
-    const unlockedAll = hasBaseline && v.mode === 'autonomous' && Boolean(v.taskRepair) && Number(v.repairLimit) > 0
-    if (unlockedAll) {
-      const doneRow = el('div'); doneRow.className = 'unlock-item'
-      const left = el('div'); left.className = 'u-label'
-      const mark = el('span', '✓'); mark.className = 'u-ok'
-      left.append(mark, el('small', 'L4 / L5 前置条件已全部满足'))
-      doneRow.append(left)
-      box.append(doneRow)
-      return
-    }
-    for (const item of items) {
-      const row = el('div'); row.className = 'unlock-item'
-      const left = el('div'); left.className = 'u-label'
-      left.append(el('span', item.ok ? '✓' : '!'), el('span', item.text))
-      left.firstChild.className = item.ok ? 'u-ok' : 'u-miss'
-      row.append(left)
-      if (!item.ok && item.action === 'go-baseline') {
-        const b = el('button', '去建基线'); b.type = 'button'; b.className = 'sm plain link'
-        b.onclick = () => { $('baselineBox').open = true; highlightElement($('baselineBox')) }
-        row.append(b)
-      }
-      box.append(row)
-    }
-    const footer = el('div'); footer.className = 'row'; footer.style.marginTop = '4px'
-    footer.style.flexWrap = 'wrap'
-    const tip = el('small', wants5 ? '启用 L5 需先满足以上条件' : '未满足 L5 条件')
-    footer.append(tip)
-    const btn = el('button', wants5 ? '补齐条件并启用 L5' : '启用 L5')
-    btn.type = 'button'; btn.className = 'sm primary'
-    btn.disabled = false
-    btn.title = hasBaseline
-      ? '将当前项目的运行模式设为自主、开启任务内修复（至少 3 次）并设为 L5；基线保持原有记录'
-      : '尚未建立保护基线，需先建立保护基线后才能启用 L5'
-    btn.onclick = async () => {
-      if (!hasBaseline) {
-        const okB = await confirmAction({
-          title: '需要先建立保护基线',
-          body: '启用 L5 前需先建立保护基线。是否立即按当前提交建立基线？',
-          confirmLabel: '立即建立基线',
-        })
-        if (okB) await perform(async () => {
-          const res = await bound('baseline_prepare', { fromHead: true })
-          await refreshOverview()
-          if (res?.decision === 'pass' || current?.protection) notify('保护基线建立完成，可再次点击「启用 L5」', 'ok')
-          else notify('保护基线未建立：' + ((res?.messages || []).join(' ') || reasons[res?.reason] || res?.reason || '未知原因'), true)
-        })
-        return
-      }
-      if (!await confirmAction({
-        title: '为当前项目启用 L5？',
-        body: '将为当前项目应用以下设置：\n· 运行模式：自主\n· 任务内修复：开启（上限 ' + Math.max(3, Number(v.repairLimit) || 0) + ' 次）\n· 自主等级：L5\n\n仅作用于当前项目，不影响全局默认和已有基线。',
-        confirmLabel: '确认启用 L5',
-      })) return
-      await perform(async () => {
-        const fullPatch = { level: 5, mode: 'autonomous', taskRepair: true, repairLimit: Math.max(3, Number(v.repairLimit) || 0) }
-        const patch = Object.fromEntries(Object.entries(fullPatch).filter(([k, val]) => v[k] !== val))
-        if (Object.keys(patch).length) {
-          await bound('settings_update', { scope: 'project', revision: current.revision, operationId: operationId(), patch })
-        }
-        populate(await bound('project_overview', { view: 'full' }), { preserveFilters: true })
-        notify('已保存本机当前项目的 L5 设置，可用能力已更新', 'ok')
-      })
-    }
-    footer.append(btn)
-    box.append(footer)
-  }
-
   async function getGlobalContext() {
     if (current?.project?.binding) return { binding: current.project.binding, overview: await tool('project_overview', { binding: current.project.binding, view: 'full' }) }
     const projectsPage = await tool('project_overview', { view: 'projects' })
@@ -2841,11 +2660,14 @@
   function closeGlobalSettings(restore = true) {
     const panel = $('globalSettings')
     if (panel) panel.remove()
+    const shouldRefresh = globalSettingsChanged && restore && globalViewReturn === 'console' && Boolean(current?.project?.binding)
+    globalSettingsChanged = false
     if (restore) {
       if (globalViewReturn === 'chooser') $('chooser').hidden = false
       else $('console').hidden = false
     }
     globalViewReturn = null
+    if (shouldRefresh) refreshOverview().catch(() => {})
   }
 
 
@@ -2878,7 +2700,7 @@
     box.replaceChildren()
     const search = el('input'); search.placeholder = '搜索用例名或文件…'; search.value = tcQuery; search.style.flex = '1'
     const chips = el('div'); chips.className = 'chip-row'
-    for (const [key, label] of [['all', '全部'], ['protected', '保护基线内'], ['l5', 'L5 回归']]) {
+    for (const [key, label] of [['all', '全部'], ['protected', '保护基线内']]) {
       const b = el('button', label); b.type = 'button'; b.className = 'sm'
       b.setAttribute('aria-pressed', String(tcFilter === key))
       b.onclick = () => { tcFilter = key; tcPage = 1; renderTestCasesPanel() }
@@ -2889,13 +2711,11 @@
     box.append(search, filterBar)
     const filtered = tcCache.filter(x => {
       if (tcFilter === 'protected' && !x.protected) return false
-      if (tcFilter === 'l5' && !x.l5) return false
       if (tcQuery && !(x.name + ' ' + x.file).toLowerCase().includes(tcQuery.toLowerCase())) return false
       return true
     })
     const protCount = tcCache.filter(x => x.protected).length
-    const l5Count = tcCache.filter(x => x.l5).length
-    box.append((() => { const p = el('p', `共 ${tcCache.length} 个用例 · 保护基线 ${protCount} 个 · L5 回归 ${l5Count} 个`); p.className = 'muted'; return p })())
+    box.append((() => { const p = el('p', `共 ${tcCache.length} 个用例 · 保护基线 ${protCount} 个`); p.className = 'muted'; return p })())
 
     const PAGE = 10
     const pages = Math.max(1, Math.ceil(filtered.length / PAGE))
@@ -2904,7 +2724,7 @@
     for (const item of filtered.slice((tcPage - 1) * PAGE, tcPage * PAGE)) {
       const row = el('button'); row.type = 'button'; row.className = 'record'
       const head = el('div'); head.className = 'record-head'
-      head.append(el('strong', item.name), item.l5 ? pill('L5 回归', 'accent') : item.protected ? pill('保护基线', 'ok') : pill('普通用例'))
+      head.append(el('strong', item.name), item.protected ? pill('保护基线', 'ok') : pill('普通用例'))
       row.append(head, el('small', item.file || '保护基线用例（路径未知）'))
       row.onclick = () => openTestCaseDetail(item)
       rows.append(row)
@@ -3025,6 +2845,7 @@
       return
     }
     globalViewReturn = $('chooser').hidden === false ? 'chooser' : 'console'
+    globalSettingsChanged = false
     let ctx
     try { ctx = await getGlobalContext() } catch (e) { return notify('无法读取全局配置：' + e.message, true) }
     if (!ctx.binding || !ctx.overview) return notify('请先添加或选择一个项目后再配置全局默认', true)
@@ -3061,7 +2882,10 @@
         for (const [code, text] of Object.entries(choices)) input.add(new Option(text, key === 'foregroundBudgetMs' ? (code === 'unlimited' ? '2147483647' : String(Number(code) * 1000)) : code))
       }
       const gv = ctx.overview.layers.global?.[key]
-      input.value = gv === undefined ? '' : (key === 'foregroundBudgetMs' ? String(gv) : gv)
+      if (choices && gv !== undefined && ![...input.options].some(o => o.value === String(gv))) {
+        input.add(new Option('当前值（' + valueText(key, gv) + '）', String(gv)))
+      }
+      input.value = gv === undefined ? '' : String(gv)
       input.placeholder = key === 'foregroundBudgetMs' ? (ctx.overview.layers.defaults.foregroundBudgetMs / 60000) + ' 分钟' : '内置默认：' + valueText(key, ctx.overview.layers.defaults[key])
       const wrap = el('label'); wrap.className = 'row field'
       wrap.append(el('span', label), input)
@@ -3073,43 +2897,44 @@
     const polSave = el('button', '保存全局检查策略'); polSave.type = 'button'; polSave.className = 'primary'
     polSave.onclick = () => {
       const patch = {}
+      const prevGlobal = ctx.overview.layers.global || {}
+      let hasChange = false
       for (const [key, input] of Object.entries(gInputs)) {
-        if (input.value === '') { patch[key] = null; continue }
+        if (input.value === '') {
+          patch[key] = null
+          if (prevGlobal[key] !== undefined) hasChange = true
+          continue
+        }
         let val = input.value
         if (key === 'foregroundBudgetMs') val = Number(val)
-        else if (key === 'level' || key === 'repairLimit') val = Number(val)
-        else if (key === 'namespaceWarnings' || key === 'autoBaseline' || key === 'taskRepair') val = val === 'true'
+        else if (key === 'namespaceWarnings' || key === 'autoBaseline') val = val === 'true'
         patch[key] = val
+        if (prevGlobal[key] !== val) hasChange = true
+      }
+      if (!hasChange) {
+        polMsg.textContent = '全局门禁策略没有变化。'
+        notify('全局门禁策略没有变化', 'ok')
+        return
       }
       perform(async () => {
         const rev = await refreshRevision()
         await tool('settings_update', { binding: ctx.binding, scope: 'global', revision: rev, operationId: operationId(), patch })
-        polMsg.textContent = '已保存全局检查策略。'
-        notify('全局检查策略已保存', 'ok')
+        const nextGlobal = { ...prevGlobal }
+        for (const [k, v] of Object.entries(patch)) {
+          if (v === null) delete nextGlobal[k]
+          else nextGlobal[k] = v
+        }
+        ctx.overview.layers.global = nextGlobal
+        globalSettingsChanged = true
+        polMsg.textContent = '已保存全局门禁策略。'
+        notify('全局门禁策略已保存', 'ok')
       })
     }
     polBar.append(polMsg, polSave)
     policyCard.append(polFields, polBar)
     body.append(policyCard)
 
-    // 2. Global tool packs
-    const packCard = el('details'); packCard.className = 'section-card'; packCard.open = true; packCard.dataset.section = 'packs'
-    packCard.append(el('summary', '全局功能模块'))
-    const packDiv = el('div')
-    packCard.append(packDiv)
-    body.append(packCard)
-    const gOpts = () => ({ ctxBinding: ctx.binding })
-    renderToolPacks(ctx.overview.modules, { scope: 'global', container: packDiv, isGlobal: true, ctxBinding: ctx.binding, reloadModules: async () => (await tool('project_overview', { binding: ctx.binding, view: 'full' })).modules })
-
-    // 3. Global design goals
-    const goalCard = el('details'); goalCard.className = 'section-card'; goalCard.dataset.section = 'goals'
-    goalCard.append(el('summary', '全局目标守卫'))
-    const goalDiv = el('div')
-    goalCard.append(goalDiv)
-    body.append(goalCard)
-    renderDesignGoals(ctx.overview.modules, { scope: 'global', container: goalDiv, isGlobal: true, ctxBinding: ctx.binding, reloadModules: async () => (await tool('project_overview', { binding: ctx.binding, view: 'full' })).modules })
-
-    // 4. Global gate model
+    // 2. Global gate model
     const modelCard = el('details'); modelCard.className = 'section-card'; modelCard.open = true; modelCard.dataset.section = 'model'
     const modelSummary = el('summary', '全局分析模型')
     modelCard.append(modelSummary)
@@ -3118,6 +2943,7 @@
     body.append(modelCard)
     renderGateModel(ctx.overview.gateModel, {
       scope: 'global', container: modelDiv, isGlobal: true, summaryEl: modelSummary, ctxBinding: ctx.binding,
+      onMutated: () => { globalSettingsChanged = true },
       reloadModel: async () => {
         const ov = await tool('project_overview', { binding: ctx.binding, view: 'full' })
         current && (current.gateModel = ov.gateModel)
@@ -3141,7 +2967,6 @@
     if (switchingProject) {
       leaveProject()
       $('requirement').value = ''
-      $('levelHelp').hidden = true
       $('modeHelp').hidden = true
       $('explainModes').setAttribute('aria-expanded','false')
       if ($('assets')) {
@@ -3158,13 +2983,9 @@
       gateModelDrafts = { project: null, global: null }
       lastModelTestResult = null
       snapshotGateModelDraft = null
-      toolPacksScope = 'project'
-      designGoalsScope = 'project'
       pinnedTask = null
-      lastL5Sig = lastDiagSig = lastFamilySig = lastQualitySig = lastQaSig = lastModelSig = ''
+      lastDiagSig = lastFamilySig = lastQualitySig = lastQaSig = lastModelSig = ''
       hideTaskList()
-      closeTaskForm()
-      closeProposal()
       activeFamilyPhase = ''
       pendingSkillReview = null
       lastDiagnosedRunId = null
@@ -3180,7 +3001,7 @@
       for (const id of ['policySection', 'testCasesBox', 'taskFoldBox']) {
         if ($(id)) $(id).open = true
       }
-      for (const id of ['gateModelBox', 'toolPacksBox', 'designGoalsBox', 'l5PipelineBox', 'skillsLibBox']) {
+      for (const id of ['gateModelBox', 'skillsLibBox']) {
         if ($(id)) $(id).open = false
       }
     }
@@ -3252,11 +3073,9 @@
     const rebuildBtn = $('rebuildBaseline')
     if (rebuildBtn) rebuildBtn.hidden = !(r?.reason === 'runner-changed' || r?.referenceOnly)
     $('lastLabel').textContent = r ? '最近一次测试' : '测试状态'
-    if ($('custom')) $('custom').textContent = '单次设置 · ' + valueText('foregroundBudgetMs', v.foregroundBudgetMs)
     if (r?.pending && /timeout/.test(r.reason)) $('details').textContent += '。可在「设置 → 等待上限」中延长等待时间。'
     const noRunner = !value.runner
     $('run').disabled = $('runDelivery').disabled = $('runFeedback').disabled = runInFlight || noRunner
-    if ($('custom')) $('custom').disabled = noRunner
     if (value.liveProgress?.active) { liveProgressData = value.liveProgress; startLiveProgressPolling() }
     else if (value.background?.active) { startLiveProgressPolling() }
     else if (!runInFlight) { stopLiveProgressPolling() }
@@ -3326,48 +3145,49 @@
       cell.append(el('small', label), vEl)
       return cell
     }
-    const levelLabel = (c.level === 2 && !automatic ? 'L2 · 运行测试' : fields.level[1][c.level]) + (v.level !== c.level ? '（目标 L' + v.level + '）' : '')
+    const activeMode = v.gateMode || 'smart'
     const sumGrid = el('div'); sumGrid.className = 'meta-grid-2'
     sumGrid.append(
       metaCell('测试工具', value.runner || '未识别'),
-      metaCell('运行方式', native ? '自动收工检查' : automatic ? '回复结束自动检查' : agUnknownRoot ? '挂载时自动 / 否则手动' : '手动运行'),
-      metaCell('检查强度', profiles[v.profile] + ' · ' + valueText('foregroundBudgetMs', v.foregroundBudgetMs)),
-      metaCell('可用能力', levelLabel, '实际生效等级由保护基线、任务内修复、修复预算、运行模式共同决定；设置里填的 L' + v.level + ' 只是期望目标。')
+      metaCell('运行模式', gateModeNames[activeMode] || '智能模式'),
+      metaCell('等待上限', valueText('foregroundBudgetMs', v.foregroundBudgetMs)),
+      metaCell('基线保护', b ? `已建立 · ${b.total} 项` : '尚未建立')
     )
     $('summary').replaceChildren(sumGrid)
-    renderLevelUnlock(value, b)
-    const lb = $('levelBar')
-    lb.replaceChildren()
-    const summaryLevelText = `目标 L${v.level} · 当前生效 L${c.level}` + (v.level !== c.level ? `（${!b && c.level < 3 ? '缺保护基线' : (c.reasons?.[0] || '差解锁条件')}）` : '')
-    const lvSpan = [...lb.parentElement.querySelectorAll('.field > span')].find(sp => sp.textContent === '可用能力')?.nextElementSibling || [...lb.parentElement.querySelectorAll('.field')].pop()?.lastElementChild
-    if (lvSpan) lvSpan.textContent = summaryLevelText
-    for (let i = 0; i <= 5; i++) {
-      const s = el('button', 'L' + i)
-      s.type = 'button'
-      s.onclick = () => clickLevelStep(i)
-      s.className = 'level-step' + (i < c.level ? ' active' : '') + (i === c.level ? ' current' : '') + (i === v.level && v.level > c.level ? ' target' : '')
-      s.title = fields.level[1][i] + '（点击切换到该等级）'
-      lb.append(s)
+    const mb = $('modeBar')
+    if (mb) {
+      mb.replaceChildren()
+      const modeDefs = [
+        ['smart', '智能模式', '快检 + 安全闭环'],
+        ['standard', '标准模式', '受影响 / 交付全量'],
+        ['strict', '严格模式', '全量 + 假绿硬拦'],
+      ]
+      for (const [code, label, sub] of modeDefs) {
+        const btn = el('button')
+        btn.type = 'button'
+        btn.className = 'mode-step' + (activeMode === code ? ' current' : '')
+        btn.dataset.mode = code
+        btn.setAttribute('aria-pressed', String(activeMode === code))
+        btn.append(el('span', label), el('small', sub))
+        btn.title = gateModeDescs[code]
+        btn.onclick = () => {
+          if (busy || activeMode === code) return
+          perform(async () => {
+            await bound('settings_update', { scope: 'project', revision: current.revision, operationId: operationId(), patch: { gateMode: code } })
+            await refreshOverview()
+            notify(`已切换到${label}`, 'ok')
+          })
+        }
+        mb.append(btn)
+      }
     }
+    if ($('modeDesc')) $('modeDesc').textContent = gateModeDescs[activeMode] || ''
     const workspaceHint = agUnknownRoot
-      ? 'Antigravity 未向面板传递工作区根列表；若此目录已作为当前会话工作区打开，回复结束时仍会自动收工检查，否则仅支持手动运行。'
-      : !isWorkspaceRoot && c.automatic && value.host?.surfaces?.stopHook
-        ? '此目录非当前会话挂载的工作区，仅支持手动运行；在客户端将其作为工作区打开后才会在回复结束时自动检查。'
+      ? 'Antigravity 未向面板传递工作区根列表；若此目录已作为当前会话工作区打开，回复结束时仍会自动收工检查。'
+      : !isWorkspaceRoot && value.host?.surfaces?.stopHook
+        ? '此目录非当前会话挂载的工作区；在客户端将其作为工作区打开后才会在回复结束时自动检查。'
         : ''
-    $('limits').textContent = (native ? '在 Antigravity 中打开此项目并修改代码后，回复结束时会自动检查。' : workspaceHint) + c.reasons.map(reason =>
-      reason === '任务补测需要 Node 原生测试或 pytest 保护基线'
-        ? ['node-test','pytest'].includes(value.runner) ? '要自动补充测试，请先建立测试基线。' : '自动补测仅支持 Node 原生测试和 pytest。'
-        : reason).join(' ')
-
-    const qa = $('quickActions')
-    qa.replaceChildren()
-    if (v.level >= 4 && (!v.taskRepair || v.mode !== 'autonomous' || !(v.repairLimit > 0))) {
-      const btn = el('button', '调整检查策略')
-      btn.type = 'button'; btn.className = 'plain link sm'
-      btn.onclick = () => { editScope('project'); tab('settings'); highlightElement($('policySection')) }
-      qa.append(btn)
-    }
-    qa.hidden = !qa.childElementCount
+    $('limits').textContent = (native ? '收工自动检查常开；插件对项目仓库 100% 只读。' : workspaceHint) + (c.reasons || []).join(' ')
 
     const hv = $('hostInfo')
     hv.replaceChildren()
@@ -3377,14 +3197,11 @@
     hv.append(
       stat('版本一致性', verMismatch ? `面板 v${app.appInfo.version} / 后端 v${srvVer} 不一致，请重启宿主` : `v${srvVer} · 面板与后端一致`),
       stat('客户端', `${hostLabel(value.host)}${value.host?.surfaces?.mcpAppsUi ? ' · 支持面板' : ''}`),
-      stat('自动收工检查', value.host?.surfaces?.stopHook ? '已接入 Stop 钩子' : '未接入（手动或按需运行）'),
+      stat('自动收工检查', value.host?.surfaces?.stopHook ? '已接入 Stop 钩子（常开）' : '未接入（按需运行）'),
       stat('项目来源', value.project.workspaceBound ? '当前工作区目录' : '手动选择目录'),
-      stat('设置保存位置', value.sessionAvailable ? '支持按本次会话单独设置' : '当前项目设置（此客户端不支持单独会话设置）'),
+      stat('设置作用域', '当前项目设置（全局默认在顶栏「全局设置」）'),
     )
-    $('scope').querySelector('[value=session]').disabled = !value.sessionAvailable
-    $('scope').querySelector('[value=session]').hidden = !value.sessionAvailable
-    if (!value.sessionAvailable && $('scope').value === 'session') $('scope').value = 'project'
-    $('sessionFilter').hidden = !value.sessionAvailable
+    if ($('sessionFilter')) $('sessionFilter').hidden = false
 
     if (!preserveFilters) {
       $('sessionOnly').checked = false
@@ -3409,13 +3226,8 @@
       item.onclick = () => inspectRun(rItem.id)
       $('recentRuns').append(item)
     }
-    const l5Sig = JSON.stringify(value.l5 || null)
-    if (!fromPoll || l5Sig !== lastL5Sig) { lastL5Sig = l5Sig; renderL5(value.l5) }
     const famSig = JSON.stringify(value.family || null)
     if (!fromPoll || famSig !== lastFamilySig) { lastFamilySig = famSig; renderFamily(value.family) }
-    if (!fromPoll || !document.activeElement?.closest?.('#toolPacksPanel')) renderToolPacks(value.modules)
-    syncTaskModuleState()
-    if (!fromPoll || (!document.activeElement?.closest?.('#designGoalsPanel') && !$('designGoalsPanel')?.querySelector?.('input')?.value?.trim())) renderDesignGoals(value.modules)
     const qaSig = JSON.stringify(value.qa || null)
     if (!fromPoll || qaSig !== lastQaSig) { lastQaSig = qaSig; renderQaPanels(value.qa) }
     const modelSig = JSON.stringify(value.gateModel || null)
@@ -3481,636 +3293,39 @@
     }
   }
 
-  function renderL5(data) {
-    const box = $('l5Assets')
-    if (!box) return
-    const l5Enabled = current?.modules?.toolPacks?.l5Assets !== false
-    
-    if ($('saveProposal')) $('saveProposal').disabled = !l5Enabled
-    box.replaceChildren()
-    if (!l5Enabled) {
-      const warn = el('div'); warn.className = 'banner banner-warn'
-      const msg = el('span', '回归资产模块已在「功能模块」中关闭，当前无法登记、重放或应用资产。')
-      const enableBtn = el('button', '立即开启'); enableBtn.type = 'button'; enableBtn.className = 'sm primary'
-      enableBtn.onclick = () => perform(async () => {
-        const next = await bound('modules_manage', { action: 'set_packs', scope: 'project', toolPacks: { l5Assets: true } })
-        current.modules = next
-        renderToolPacks(next)
-        renderL5(current.l5)
-        notify('已开启「回归资产」模块', 'ok')
-      })
-      warn.append(msg, enableBtn)
-      box.append(warn)
-    }
-    
-    if (!data) {
-      const empty = el('p', '暂无回归用例记录')
-      empty.className = 'empty-state'
-      box.append(empty)
-      return
-    }
-    const pct = v => v === null || v === undefined ? '暂无' : Math.round(v * 100) + '%'
-
-    const kindMap = { 'regression-test':'回归测试', 'selection-rule':'选测规则', 'shared-method':'共享方法' }
-    const verificationReasons = {
-      'case-evidence-required':'旧验证缺少目标用例的通过证据，请重新重放。',
-      'missing-samples':'缺少可重放样本', 'bug-not-reproduced':'缺陷版本未出现指定用例失败',
-      'fix-did-not-pass':'修复版本未通过', 'not-discovered-by-regular-entry':'未确认指定用例在修复版本通过',
-      verified:'验证通过'
-    }
-    const statusMap = { candidate:['待验证','warn'], verified:['已验证','accent'], applied:['已应用','ok'], rejected:['未通过','danger'], reverted:['已撤销',''] }
-
-    const l5Box = $('l5PipelineBox')
-    const draftCandidates = (data.candidates || []).filter(c => c.status !== 'applied' && c.status !== 'reverted')
-    const openDefects = (data.defects || []).filter(d => d.status !== 'dismissed')
-    const hasStats = Boolean((data.appliedAssets || 0) > 0 || (data.revertedAssets || 0) > 0 || (data.activeSelectionRules || 0) > 0)
-    const proposalOpen = Boolean($('proposal') && !$('proposal').hidden)
-    if (l5Box) {
-      if (l5Enabled && !draftCandidates.length && !openDefects.length && !hasStats && !proposalOpen && !(data.rules?.length) && !(data.audit?.length)) {
-        l5Box.hidden = true
-        return
-      }
-      l5Box.hidden = false
-      const l5Sum = l5Box.querySelector(':scope > summary')
-      if (l5Sum) {
-        const pendingCnt = draftCandidates.length + openDefects.length
-        l5Sum.textContent = pendingCnt ? `待处理回归与缺陷（${pendingCnt}）` : '回归候选（L5）'
-      }
-    }
-    if (draftCandidates.length) {
-      box.append(el('h3', '待验证候选 · ' + draftCandidates.length))
-      for (const c of draftCandidates) {
-        const card = el('div'); card.className = 'candidate-card'
-        const [stText, stTone] = statusMap[c.status] || [c.status, '']
-        const head = el('div'); head.className = 'row'
-        head.append(el('strong', kindMap[c.kind] || c.kind), pill(stText, stTone))
-        card.append(head)
-        if (c.file) card.append(fileLink(c.file, c.file + (c.testName ? ' · ' + c.testName : '')))
-        else card.append(el('small', c.module === '.' ? '项目根目录' : c.module || c.symbol || c.id))
-        const linked = data.defects?.find(d => d.id === c.defectId)
-        if (linked) card.append(el('small','关联缺陷 · ' + linked.summary))
-        const preview = el('details'); preview.className = 'fold-sub'
-        preview.append(el('summary','查看候选内容'))
-        preview.ontoggle = async () => {
-          if (!preview.open || preview.children.length > 1) return
-          if (busy) {
-            const started = Date.now()
-            while (busy && Date.now() - started < 5000) {
-              await new Promise(r => setTimeout(r, 80))
-              if (!preview.isConnected || !preview.open) return
-            }
-            if (busy || !preview.isConnected || !preview.open || preview.children.length > 1) { preview.open = false; return }
-          }
-          perform(async () => {
-            try {
-              const {candidate} = await bound('l5_assets',{action:'summary',candidateId:c.id})
-              const {content, ...metadata} = candidate.spec
-              for (const [key,value] of Object.entries(metadata)) {
-                if (!value || (Array.isArray(value) && !value.length)) continue
-                const label = ({file:'目标文件',testName:'用例名',module:'模块路径',targets:'选测目标',symbol:'方法',
-                  bugCommit:'缺陷提交',fixedCommit:'修复提交',historyCases:'历史样本'})[key] || key
-                if (key === 'historyCases') {
-                  for (const [i,sample] of value.entries()) {
-                    preview.append(el('h3','历史样本 ' + (i+1)),stat('改动文件',sample.dirtyFiles.join('、')),
-                      stat('预期选中',sample.expectedTargets.join('、')))
-                  }
-                } else preview.append(stat(label,Array.isArray(value) ? value.join('、') : value === '.' ? '项目根目录' : value))
-              }
-              if (content) {
-                const code = el('pre',content)
-                code.className = 'mono code-block'
-                preview.append(code)
-              }
-            } catch (error) { preview.open = false; throw error }
-          })
-        }
-        card.append(preview)
-        if (c.verification) {
-          const badges = el('div'); badges.className = 'chip-row'
-          if (c.verification.bugFailed != null) badges.append(pill(c.verification.bugFailed ? '旧提交复现' : '未复现', c.verification.bugFailed ? 'ok' : 'danger'))
-          if (c.verification.fixedPassed != null) badges.append(pill(c.verification.fixedPassed ? '修复后通过' : '修复后仍红', c.verification.fixedPassed ? 'ok' : 'danger'))
-          if (c.verification.regularDiscovered != null) badges.append(pill(c.verification.regularDiscovered ? '常规入口发现' : '未发现', c.verification.regularDiscovered ? 'ok' : 'warn'))
-          if (Number.isFinite(c.verification.durationMs)) badges.append(pill(formatDuration(c.verification.durationMs)))
-          card.append(badges)
-          if (c.verification.reason) card.append(el('small', '验证说明：' + (c.verification.detail || verificationReasons[c.verification.reason] || c.verification.reason)))
-        }
-        const btns = el('div'); btns.className = 'actions row candidate-actions'
-        const makeBtn = (label, action, opts = {}) => {
-          const b = el('button', label)
-          b.type = 'button'
-          b.className = 'sm' + (opts.cls ? ' ' + opts.cls : '')
-          b.disabled = !l5Enabled
-          b.onclick = async () => {
-            if (opts.confirm) {
-              const ok = await confirmAction(opts.confirm)
-              if (!ok) return
-            }
-            perform(async () => {
-              const result = await bound('l5_assets', { action, candidateId: c.id })
-              await refreshOverview()
-              if (action === 'verify' && !result.verification?.ok) {
-                return notify('重放未通过 · ' + (result.verification?.detail || verificationReasons[result.verification?.reason] || result.verification?.reason || '证据不足'), true)
-              }
-              notify({ verify:'重放验证完成', apply:'资产已应用', revert:'资产已撤销回退' }[action] || '操作已完成', 'ok')
-            })
-          }
-          return b
-        }
-        if (c.status === 'candidate' || c.status === 'rejected') btns.append(makeBtn('重放验证', 'verify', {
-          confirm:{title:'重放验证此候选？',body:'请确认候选来源可信。文件类候选会在临时目录执行项目代码。',confirmLabel:'开始验证'}
-        }))
-        if (c.status === 'verified' && current.capabilities.level < 5) card.append(el('small','应用需要有效的 L5 权限，请在检查策略中核对。'))
-        if (c.status === 'verified' && current.capabilities.level >= 5) btns.append(makeBtn('应用资产', 'apply', {
-          cls: 'primary',
-          confirm: { title:'应用此候选资产？', body:`将写入 ${c.file || c.module || c.id}（${kindMap[c.kind] || c.kind}）。文件类候选将写入整个文件，请先核对目标与来源。`, confirmLabel:'确认应用' }
-        }))
-        if (c.status === 'applied') btns.append(makeBtn('撤销回退', 'revert', {
-          cls: 'danger-btn',
-          confirm: { title:'撤销已应用的资产？', body:`将回滚 ${c.file || c.module || c.id} 到应用前状态。`, confirmLabel:'确认撤销', danger: true }
-        }))
-        if (btns.children.length) card.append(btns)
-        box.append(card)
-      }
-    } else {
-      const empty = el('p', '当前没有待验证的草稿。在运行复核中标记「漏测 / 假绿」可由流程自动生成候选草稿；已验证应用的资产展示在上方「测试用例资产」中。')
-      empty.className = 'empty-state'
-      box.append(empty)
-    }
-    if (hasStats) {
-      const l5Note = el('small', `流水线统计 · 累计已应用 ${data.appliedAssets || 0} 项 · 已撤销 ${data.revertedAssets || 0} 项 · 活跃选测规则 ${data.activeSelectionRules || 0} 条（重放捕获率 ${pct(data.replayCaptureRate)}）`)
-      l5Note.className = 'muted'
-      box.append(l5Note)
-    }
-
-    if (openDefects.length) {
-      const defFold = el('details'); defFold.className = 'fold-sub'; defFold.id = 'defectsFold'; defFold.open = true
-      defFold.append(el('summary', '待核对缺陷（' + openDefects.length + '）'))
-      box.append(defFold)
-      for (const d of openDefects) {
-        const card = el('div'); card.className = 'defect-card'
-        const head = el('div'); head.className = 'row'
-        head.append(el('strong', d.summary || d.id), pill(({open:'待处理',verified:'已验证',applied:'已应用',unreproducible:'未复现'})[d.status] || d.status || '待处理', d.status === 'applied' ? 'ok' : d.status === 'unreproducible' ? 'warn' : ''))
-        card.append(head)
-        const occs = d.occurrences || []
-        const latestOcc = occs.at(-1)
-        const srcLabels = { manual: '手动登记', run_review: '运行复核', gate: '门禁自动记录', l5: 'L5 回归候选' }
-        const originLabel = latestOcc?.source === 'run_review'
-          ? `来源：运行复核标记为「${verdicts[latestOcc.verdict] || latestOcc.verdict || '漏测'}」`
-          : latestOcc?.source ? `来源：${srcLabels[latestOcc.source] || latestOcc.source}` : ''
-        const meta = [originLabel, d.module && d.module !== '.' ? '模块 ' + d.module : '', '出现 ' + (occs.length || 1) + ' 次',
-          d.bugCommit ? d.bugCommit.slice(0, 8) + (d.fixedCommit ? ' → ' + d.fixedCommit.slice(0, 8) : '') : ''].filter(Boolean).join(' · ')
-        if (meta) { const mEl = el('small', meta); mEl.style.display = 'block'; card.append(mEl) }
-        if (d.behavior && d.behavior !== d.summary) card.append(el('p','预期行为 · ' + d.behavior))
-        const anaOut = el('div')
-        const propose = el('button','登记候选')
-        propose.type = 'button'
-        propose.className = 'sm'
-        propose.disabled = !l5Enabled
-        propose.onclick = () => openProposal(d)
-        const controls = el('div')
-        controls.className = 'actions row start'
-        if (latestOcc?.runId) {
-          const viewRun = el('button', '查看原运行'); viewRun.type = 'button'; viewRun.className = 'sm ghost-btn'
-          viewRun.onclick = () => inspectRun(latestOcc.runId)
-          controls.append(viewRun)
-        }
-        const ignoreBtn = el('button', '忽略误登记'); ignoreBtn.type = 'button'; ignoreBtn.className = 'sm plain'
-        ignoreBtn.onclick = () => perform(async () => {
-          await bound('l5_assets', { action: 'dismiss_defect', defectId: d.id, note: '用户在面板标记为误登记' })
-          await refreshOverview()
-          notify('已忽略该条误登记缺陷', 'ok')
-        })
-        controls.append(propose, ignoreBtn)
-        card.append(controls,anaOut)
-        defFold.append(card)
-      }
-    }
-
-    if (data.rules?.length) {
-      const rd = el('details'); rd.className = 'fold-sub'
-      rd.append(el('summary', '活跃选测规则 · ' + data.rules.length))
-      for (const r of data.rules) rd.append(stat(r.module || r.id, (r.targets || []).join('、')))
-      box.append(rd)
-    }
-    if (data.audit?.length) {
-      const ad = el('details'); ad.className = 'fold-sub'
-      ad.append(el('summary', '最近审计记录 · ' + data.audit.length))
-      for (const a of [...data.audit].reverse()) {
-        ad.append(stat(when(a.at) + ' · ' + (a.action === 'apply' ? '应用' : '撤销'), (a.file || a.ruleId || a.candidateId || '') + (a.reverted ? '（已撤销）' : '')))
-      }
-      box.append(ad)
-    }
-  }
-
-  let lastDriftAlertId = null
   let lastDiagnosedRunId = null
   let pendingSkillReview = null
-
-  function syncTaskModuleState() {
-    const taskSection = document.querySelector('#taskBody .task-section-inner') || $('taskFoldBox')
-    if (!taskSection) return
-    const taskEnabled = current?.modules?.toolPacks?.taskL3 !== false
-    let banner = $('taskDisabledBanner')
-    if (!taskEnabled) {
-      if (!banner) {
-        banner = el('div'); banner.id = 'taskDisabledBanner'; banner.className = 'banner banner-warn'
-        const msg = el('span', '任务补测模块已在「功能模块」中关闭，当前无法新建、验证或检索任务资产。')
-        const enableBtn = el('button', '立即开启'); enableBtn.type = 'button'; enableBtn.className = 'sm primary'
-        enableBtn.onclick = () => perform(async () => {
-          const next = await bound('modules_manage', { action: 'set_packs', scope: 'project', toolPacks: { taskL3: true } })
-          current.modules = next
-          renderToolPacks(next)
-          syncTaskModuleState()
-          notify('已开启「任务补测」模块', 'ok')
-        })
-        banner.append(msg, enableBtn)
-        taskSection.prepend(banner)
-      }
-      banner.hidden = false
-    } else if (banner) {
-      banner.hidden = true
-    }
-    for (const id of ['newTask', 'recentTasks', 'verifyTask', 'characterize', 'searchAssets', 'moreAssets', 'createTask']) {
-      if ($(id)) $(id).disabled = !taskEnabled
-    }
-  }
-
-  function renderToolPacks(modules, opts = {}) {
-    const box = opts.container || $('toolPacksPanel')
-    if (!box) return
-    const effectiveScope = opts.scope || toolPacksScope || 'project'
-    const isGlobal = effectiveScope === 'global'
-    const call = (name, args, o) => opts.ctxBinding ? boundWith(opts.ctxBinding, name, args, o) : bound(name, args, o)
-    box.replaceChildren()
-    const subRow = el('div'); subRow.className = 'section-sub-row'
-    const sub = el('p', '按需开启或关闭测试模块，关闭后不会加载到对话中。' + (isGlobal ? '此处保存为所有项目的全局默认。' : '此处只影响当前项目。'))
-    sub.className = 'section-sub'
-    subRow.append(sub)
-    if (!isGlobal && !opts.isGlobal) {
-      const jump = el('button', '全局默认')
-      jump.type = 'button'; jump.className = 'settings-jump'
-      jump.onclick = () => openGlobalSettingsView('packs')
-      subRow.append(jump)
-    }
-    box.append(subRow)
-
-    const gPacks = modules?.layers?.global?.toolPacks && typeof modules.layers.global.toolPacks === 'object' ? modules.layers.global.toolPacks : {}
-    const pPacks = modules?.layers?.project?.toolPacks && typeof modules.layers.project.toolPacks === 'object' ? modules.layers.project.toolPacks : {}
-    const meta = [
-      ['taskL3', '任务补测', '按验收条件自动补测与验证（L3）'],
-      ['taskRepairL4', '代码修复', '允许插件在授权文件内提交补丁（L4）'],
-      ['l5Assets', '回归资产', '缺陷归并、沙箱重放与选测规则（L5）'],
-      ['gateModel', '分析模型', '可选的外部模型辅助诊断'],
-    ]
-    for (const [key, title, desc] of meta) {
-      const layerVal = effectiveScope === 'global' ? gPacks[key] : pPacks[key]
-      const inheritedVal = effectiveScope === 'project' && gPacks[key] !== undefined ? gPacks[key] : true
-      const enabledVal = layerVal !== undefined ? layerVal !== false : inheritedVal !== false
-      const sourceText = layerVal !== undefined
-        ? (effectiveScope === 'global' ? '个人默认' : '本机项目')
-        : (effectiveScope === 'project' && gPacks[key] !== undefined ? '跟随全局' : '默认')
-      const row = el('label'); row.className = 'row field'
-      const left = el('span')
-      const head = el('div'); head.className = 'field-head'
-      head.append(el('span', title))
-      const stateTag = el('span', `${enabledVal ? '已启用' : '已关闭'} · ${sourceText}`)
-      stateTag.className = 'source-tag'
-      head.append(stateTag)
-      left.append(head, el('small', desc))
-      const chk = el('input'); chk.type = 'checkbox'; chk.className = 'switch'; chk.checked = enabledVal
-      chk.dataset.pack = key
-      chk.onchange = async () => {
-        const ok = await perform(async () => {
-          const next = await call('modules_manage', { action: 'set_packs', scope: effectiveScope, toolPacks: { [key]: chk.checked } })
-          if (current) current.modules = next
-          renderToolPacks(next, opts)
-          if (!isGlobal && key === 'gateModel' && current?.gateModel) {
-            if (typeof snapshotGateModelDraft === 'function') snapshotGateModelDraft()
-            renderGateModel(current.gateModel)
-          }
-          if (!isGlobal && key === 'l5Assets') renderL5(current.l5)
-          if (!isGlobal && key === 'taskL3') syncTaskModuleState()
-          notify(`已${chk.checked ? '开启' : '关闭'}「${title}」（${effectiveScope === 'global' ? '个人全局默认' : '本机当前项目'}）`, 'ok')
-        })
-        if (!ok && current) renderToolPacks(current.modules, opts)
-      }
-      row.append(left, chk)
-      box.append(row)
-    }
-    if (effectiveScope === 'project' && Object.keys(pPacks).length) {
-      const resetWrap = el('div'); resetWrap.className = 'actions row start'
-      const resetBtn = el('button', '重置为全局默认'); resetBtn.type = 'button'; resetBtn.className = 'sm'
-      resetBtn.onclick = () => perform(async () => {
-        const resetPatch = Object.fromEntries(Object.keys(pPacks).map(k => [k, null]))
-        const next = await call('modules_manage', { action: 'set_packs', scope: 'project', toolPacks: resetPatch })
-        if (current) current.modules = next
-        renderToolPacks(next, opts)
-        if (!isGlobal && current?.gateModel) {
-          if (typeof snapshotGateModelDraft === 'function') snapshotGateModelDraft()
-          renderGateModel(current.gateModel)
-        }
-        if (!isGlobal) { renderL5(current.l5); syncTaskModuleState() }
-        notify('已重置为全局默认', 'ok')
-      })
-      resetWrap.append(resetBtn)
-      box.append(resetWrap)
-    }
-    const note = el('small', '基础测试与面板操作始终可用。')
-    note.style.display = 'block'; note.style.marginTop = '8px'
-    box.append(note)
-  }
-
-  function renderDesignGoals(modules, opts = {}) {
-    const box = opts.container || $('designGoalsPanel')
-    if (!box) return
-    const effectiveScope = opts.scope || designGoalsScope || 'project'
-    const isGlobal = effectiveScope === 'global'
-    const call = (name, args, o) => opts.ctxBinding ? boundWith(opts.ctxBinding, name, args, o) : bound(name, args, o)
-    box.replaceChildren()
-    const subRow = el('div'); subRow.className = 'section-sub-row'
-    const sub = el('p', '持续核对改动是否偏离既定目标，默认仅高度偏离时弹窗。')
-    sub.className = 'section-sub'
-    subRow.append(sub)
-    if (!isGlobal && !opts.isGlobal) {
-      const jump = el('button', '全局默认')
-      jump.type = 'button'; jump.className = 'settings-jump'
-      jump.onclick = () => openGlobalSettingsView('goals')
-      subRow.append(jump)
-    }
-    box.append(subRow)
-
-    const gGoals = modules?.layers?.global?.designGoals && typeof modules.layers.global.designGoals === 'object' ? modules.layers.global.designGoals : {}
-    const pGoals = modules?.layers?.project?.designGoals && typeof modules.layers.project.designGoals === 'object' ? modules.layers.project.designGoals : {}
-    const layerGoals = effectiveScope === 'global' ? gGoals : pGoals
-    const inheritedSens = (effectiveScope === 'project' ? gGoals.driftSensitivity : undefined) || 'high'
-    const sensVal = layerGoals.driftSensitivity || inheritedSens
-    const sensSel = el('select')
-    sensSel.add(new Option('高度偏离（默认，最少弹窗）', 'high'))
-    sensSel.add(new Option('中度及以上偏离', 'medium'))
-    sensSel.add(new Option('轻度及以上偏离（去重节流）', 'low'))
-    sensSel.value = sensVal
-    sensSel.onchange = async () => {
-      const ok = await perform(async () => {
-        const next = await call('modules_manage', { action: 'set_goals', scope: effectiveScope, driftSensitivity: sensSel.value })
-        if (current) current.modules = next
-        renderDesignGoals(next, opts)
-        notify(`已更新偏离提醒级别（${effectiveScope === 'global' ? '个人全局默认' : '本机当前项目'}）`, 'ok')
-      })
-      if (!ok && current) renderDesignGoals(current.modules, opts)
-    }
-    const sensRow = el('label'); sensRow.className = 'row field'
-    sensRow.append(el('span', '提醒级别'), sensSel)
-    box.append(sensRow)
-
-    const items = Array.isArray(layerGoals.items)
-      ? layerGoals.items
-      : (effectiveScope === 'project' && Array.isArray(gGoals.items) ? gGoals.items : [])
-    if (effectiveScope === 'project' && !Array.isArray(pGoals.items) && Array.isArray(gGoals.items) && gGoals.items.length) {
-      const inheritNote = el('small', '当前项目未单独覆盖目标，正继承个人全局目标；添加或移除后将保存为本机项目配置。')
-      inheritNote.style.display = 'block'; inheritNote.style.margin = '4px 0'
-      box.append(inheritNote)
-    }
-    for (const item of items) {
-      const row = el('div'); row.className = 'row stat'
-      row.append(el('span', item.text))
-      const rm = el('button', '移除'); rm.type = 'button'; rm.className = 'sm plain'
-      rm.onclick = () => perform(async () => {
-        const next = await call('modules_manage', {
-          action: 'set_goals', scope: effectiveScope,
-          designGoals: { items: items.filter(g => g.id !== item.id) },
-        })
-        if (current) current.modules = next
-        renderDesignGoals(next, opts)
-        notify('已移除该设计目标', 'ok')
-      })
-      row.append(rm)
-      box.append(row)
-    }
-    const addRow = el('div'); addRow.className = 'actions row'
-    const input = el('input'); input.placeholder = '添加一条设计目标（如：所有核心接口保持向后兼容）'; input.style.flex = '1'
-    const addBtn = el('button', '添加'); addBtn.type = 'button'; addBtn.className = 'sm'
-    addBtn.onclick = () => {
-      const text = input.value.trim()
-      if (!text) return
-      perform(async () => {
-        const next = await call('modules_manage', {
-          action: 'set_goals', scope: effectiveScope,
-          designGoals: { items: [...items, { text }] },
-        })
-        if (current) current.modules = next
-        renderDesignGoals(next, opts)
-        notify(`已添加设计目标（${effectiveScope === 'global' ? '个人全局默认' : '本机当前项目'}）`, 'ok')
-      })
-    }
-    input.addEventListener('keydown', e => {
-      if (e.key === 'Enter') { e.preventDefault(); addBtn.click() }
-    })
-    addRow.append(input, addBtn)
-    box.append(addRow)
-
-    // ── 偏离提醒管理台（生命周期可视化 + 人工处置入口） ──
-    const driftCard = el('div'); driftCard.className = 'card card-soft'; driftCard.id = 'driftManager'
-    driftCard.style.marginTop = '12px'
-    const dHead = el('div'); dHead.className = 'row heading'
-    dHead.append(el('h3', '偏离提醒记录'))
-    if (!isGlobal) {
-      const refreshBtn = el('button', '刷新'); refreshBtn.type = 'button'; refreshBtn.className = 'sm plain link'
-      refreshBtn.onclick = () => perform(async () => {
-        await call('qa_assist', { action: 'reconcile_drift' })
-        renderQaPanels(current.qa)
-        renderDesignGoals(current.modules)
-        notify('已根据最新检查结果核对提醒状态', 'ok')
-      })
-      dHead.append(refreshBtn)
-    }
-    driftCard.append(dHead)
-    const driftData = current?.qa?.driftAlerts || (current?.qa?.activeDriftAlert ? { active: [current.qa.activeDriftAlert], history: [] } : { active: [], history: [] })
-    const activeAlerts = driftData.active || []
-    const historyAlerts = driftData.history || []
-    if (!activeAlerts.length) {
-      const none = el('p', '当前没有待处理的目标偏离提醒。'); none.className = 'muted'
-      driftCard.append(none)
-    } else {
-      for (const a of activeAlerts) {
-        const row = el('div'); row.className = 'drift-alert-row'
-        const tone = a.severity === 'high' ? 'danger' : a.severity === 'medium' ? 'warn' : ''
-        const head = el('div'); head.className = 'row'
-        head.append(el('span', a.status === 'in-review' ? '核实中' : a.severity === 'high' ? '高度' : a.severity === 'medium' ? '中度' : '轻度').cloneNode(), '')
-        head.replaceChildren(pill(a.status === 'in-review' ? '核实中' : a.severity === 'high' ? '高度' : a.severity === 'medium' ? '中度' : '轻度', tone),
-          el('small', `最近出现于 ${when(a.lastSeenAt || a.createdAt)}${a.occurrences > 1 ? ` · 累计 ${a.occurrences} 次` : ''}`))
-        row.append(head, el('p', a.summary))
-        const actionsRow = el('div'); actionsRow.className = 'actions row start'; actionsRow.style.margin = '6px 0 0'
-        const copyBtn = el('button', '复制核实内容'); copyBtn.type = 'button'; copyBtn.className = 'sm'
-        copyBtn.title = '复制给主模型的核实请求，由你自己粘贴到对话输入框后发送'
-        copyBtn.onclick = () => copyText(a.mainModelCheckPrompt || a.summary, '已复制核实内容，可粘贴到当前对话输入框后发送', copyBtn)
-        actionsRow.append(copyBtn)
-        if (!isGlobal && hostCapabilities?.message) {
-          const sendBtn = el('button', '直接发到当前对话'); sendBtn.type = 'button'; sendBtn.className = 'sm'
-          sendBtn.onclick = () => confirmSendToChat(a.mainModelCheckPrompt || a.summary, { actionLabel: '发送目标偏离核实请求' }).then(ok => {
-            if (!ok) return
-            perform(async () => {
-              await call('qa_assist', { action: 'resolve_drift', alertId: a.id, resolution: 'send_to_main' })
-              await deliverToChat(a.mainModelCheckPrompt || a.summary)
-              current.qa = await call('qa_assist', { action: 'status' })
-              renderQaPanels(current.qa); renderDesignGoals(current.modules)
-              notify('已发送到当前对话', 'ok')
-            })
-          })
-          actionsRow.append(sendBtn)
-        }
-        const ignoreBtn = el('button', '忽略此条'); ignoreBtn.type = 'button'; ignoreBtn.className = 'sm plain'
-        ignoreBtn.onclick = () => perform(async () => {
-          await call('qa_assist', { action: 'resolve_drift', alertId: a.id, resolution: 'dismiss_one' })
-          current.qa = await call('qa_assist', { action: 'status' })
-          renderQaPanels(current.qa); renderDesignGoals(current.modules)
-          notify('已忽略此条提醒', 'ok')
-        })
-        actionsRow.append(ignoreBtn)
-        row.append(actionsRow)
-        driftCard.append(row)
-      }
-    }
-    if (historyAlerts.length) {
-      const h = el('details'); h.className = 'drift-history'
-      h.append(el('summary', `已恢复 / 已忽略（${historyAlerts.length}）`))
-      for (const a of historyAlerts.slice(0, 10)) {
-        const line = el('div'); line.className = 'row stat'
-        line.append(el('span', (a.status === 'auto-resolved' ? '✓ 已自动恢复' : '○ 已忽略/已核实') + ' · ' + a.summary.slice(0, 60)),
-          el('small', when(a.resolvedAt || a.lastSeenAt || a.createdAt)))
-        h.append(line)
-      }
-      if (!isGlobal) {
-        const clearBtn = el('button', '清理已处理记录'); clearBtn.type = 'button'; clearBtn.className = 'sm plain link'
-        clearBtn.style.marginTop = '6px'
-        clearBtn.onclick = () => perform(async () => {
-          await call('qa_assist', { action: 'resolve_drift', alertId: 'batch', resolution: 'clear_resolved' })
-          current.qa = await call('qa_assist', { action: 'status' })
-          renderQaPanels(current.qa); renderDesignGoals(current.modules)
-          notify('已清理已处理的历史提醒', 'ok')
-        })
-        h.append(clearBtn)
-      }
-      driftCard.append(h)
-    }
-    box.append(driftCard)
-
-    // 门槛与弹窗分离：提醒级别决定“哪些进列表”，此开关决定“中/低级别是否弹窗”
-    const popupToggleRow = el('label'); popupToggleRow.className = 'row field'
-    const popupToggle = el('input'); popupToggle.type = 'checkbox'; popupToggle.className = 'switch'
-    const lowPopupKey = 'driftPopupMediumLow'
-    popupToggle.checked = readUiFlag?.(lowPopupKey) === true
-    popupToggle.title = '提醒级别仍决定哪些偏离进入提醒记录；此开关只控制中/低级别提醒是否弹窗打断你（默认关闭：只在列表显示）'
-    popupToggle.onchange = () => { writeUiFlag?.(lowPopupKey, popupToggle.checked); notify('已更新中/低优先级提醒的弹窗设置') }
-    popupToggleRow.append(el('span', '中/低优先级偏离也弹窗提醒'), popupToggle)
-    box.append(popupToggleRow)
-
-    if (items.length) {
-      const checkRow = el('div'); checkRow.className = 'actions row start'
-      const checkBtn = el('button', '立即检查偏离'); checkBtn.type = 'button'; checkBtn.className = 'sm'
-      checkBtn.onclick = () => perform(async () => {
-        const res = await bound('qa_assist', { action: 'evaluate_drift' })
-        current.qa = await bound('qa_assist', { action: 'status' })
-        renderQaPanels(current.qa)
-        notify(res?.alert ? '检测到目标偏离风险，已弹窗提醒' : '未检测到目标偏离', res?.alert ? undefined : 'ok')
-      })
-      checkRow.append(checkBtn)
-      box.append(checkRow)
-    }
-  }
 
   function renderQaPanels(qa) {
     const card = $('blindSpotCard')
     const brief = qa?.blindSpotBrief
-    if (card) {
-      const visible = brief && brief.items?.length && !brief.dismissed
-      card.hidden = !visible
-      if (visible) {
-        $('blindSpotCount').textContent = `${brief.items.length} 条${brief.delivered ? ' · 已提交' : ''}`
-        const list = $('blindSpotList'); list.replaceChildren()
-        for (const item of brief.items.slice(0, 5)) {
-          const line = el('div'); line.className = 'row stat'
-          line.append(pill(item.severity === 'high' ? '高危' : '中危', item.severity === 'high' ? 'danger' : 'warn'), el('span', `${item.file} · ${item.reason}`))
-          list.append(line)
-        }
-        $('sendBlindSpot').textContent = hostCapabilities?.message ? '发到当前对话补测' : '复制补测指令'
-        $('sendBlindSpot').onclick = async () => {
-          const ok = await confirmSendToChat(brief.oneShotPrompt || '请补齐当前阶段高价值测试盲区。', { actionLabel: '发送补测指令', allowClipboardFallback: true })
-          if (!ok) return
-          perform(async () => {
-            const res = await bound('qa_assist', { action: 'consume_brief' })
-            if (res.prompt) await deliverToChat(res.prompt, { allowClipboardFallback: true })
-            current.qa = await bound('qa_assist', { action: 'status' })
-            renderQaPanels(current.qa)
-          })
-        }
-        $('dismissBlindSpot').onclick = () => perform(async () => {
-          await bound('qa_assist', { action: 'dismiss_brief' })
-          current.qa = await bound('qa_assist', { action: 'status' })
-          renderQaPanels(current.qa)
-        })
-      }
+    if (!card) return
+    const visible = brief && brief.items?.length && !brief.dismissed
+    card.hidden = !visible
+    if (!visible) return
+    $('blindSpotCount').textContent = `${brief.items.length} 条${brief.delivered ? ' · 已提交' : ''}`
+    const list = $('blindSpotList'); list.replaceChildren()
+    for (const item of brief.items.slice(0, 5)) {
+      const line = el('div'); line.className = 'row stat'
+      line.append(pill(item.severity === 'high' ? '高危' : '中危', item.severity === 'high' ? 'danger' : 'warn'), el('span', `${item.file} · ${item.reason}`))
+      list.append(line)
     }
-
-    const alert = qa?.activeDriftAlert
-    const dlg = $('driftDialog')
-    const sensit = qa?.driftSensitivity || current?.values?.driftSensitivity || 'high'
-    const allowLowPopup = readUiFlag('driftPopupMediumLow') === true
-    const shouldPopup = Boolean(alert && alert.status !== 'in-review' &&
-      (alert.severity === 'high' || (allowLowPopup && ['medium', 'low'].includes(alert.severity))))
-    if (dlg && shouldPopup && alert.id !== lastDriftAlertId && !dlg.open &&
-        !(qa?.driftAlerts?.active || []).some(a => a.id === alert.id && a.suppressPopup)) {
-      lastDriftAlertId = alert.id
-      $('driftBody').textContent = alert.summary
-      const promptText = alert.mainModelCheckPrompt || alert.summary
-      $('driftSendHint').textContent = hostCapabilities?.message
-        ? '发送到对话将直接提交为一条新消息；如不想立即发送，可先复制内容。'
-        : '当前宿主不支持直接发送，请复制内容后粘贴到对话中。'
-      $('driftSendMain').hidden = !hostCapabilities?.message
-      const dismissDialog = async resolution => {
-        const res = await bound('qa_assist', { action: 'resolve_drift', alertId: alert.id, resolution })
-        dlg.close()
-        if (resolution === 'update_goal') {
-          current.modules = await bound('modules_manage', { action: 'get' })
-          renderDesignGoals(current.modules)
-          notify('已将此变更更新为设计目标', 'ok')
-        }
+    $('sendBlindSpot').textContent = hostCapabilities?.message ? '发到当前对话补测' : '复制补测指令'
+    $('sendBlindSpot').onclick = async () => {
+      const ok = await confirmSendToChat(brief.oneShotPrompt || '请补齐当前阶段高价值覆盖盲区。', { actionLabel: '发送补测指令', allowClipboardFallback: true })
+      if (!ok) return
+      perform(async () => {
+        const res = await bound('qa_assist', { action: 'consume_brief' })
+        if (res.prompt) await deliverToChat(res.prompt, { allowClipboardFallback: true })
         current.qa = await bound('qa_assist', { action: 'status' })
         renderQaPanels(current.qa)
-        renderDesignGoals(current.modules)
-        return res
-      }
-      // Esc / close (cancel) = dismiss this specific alert so it does not reappear repeatedly
-      dlg.onclose = () => {
-        if (dlg.returnValue === 'confirm' || dlg.returnValue === 'dismissed-by-action') return
-        if (alert.id === lastDriftAlertId) {
-          bound('qa_assist', { action: 'resolve_drift', alertId: alert.id, resolution: 'dismiss_one' })
-            .then(() => bound('qa_assist', { action: 'status' }))
-            .then(status => { current.qa = status; renderQaPanels(status); renderDesignGoals(current.modules) })
-            .catch(() => {})
-        }
-      }
-      $('driftSendMain').onclick = () => {
-        const body = '将作为用户消息直接发送给当前对话的主模型：\n' + promptText.slice(0, 420)
-        confirmSendToChat(promptText, { actionLabel: '发送目标偏离核实请求', bodyOverride: body }).then(ok => {
-          if (!ok) return
-          dlg.returnValue = 'dismissed-by-action'
-          perform(async () => {
-            const res = await dismissDialog('send_to_main')
-            await deliverToChat(res.prompt || promptText)
-            notify('已发到当前对话核实（按 ZCode 偏好排队处理）', 'ok')
-          })
-        })
-      }
-      $('driftCopyMain').onclick = () => {
-        dlg.returnValue = 'dismissed-by-action'
-        copyText(promptText, '已复制核实内容，请粘贴到当前对话输入框后自行发送', $('driftCopyMain'))
-        dismissDialog('start_review')
-      }
-      $('driftUpdateGoal').onclick = () => { dlg.returnValue = 'dismissed-by-action'; perform(() => dismissDialog('update_goal')) }
-      $('driftIgnore').onclick = () => { dlg.returnValue = 'dismissed-by-action'; perform(() => dismissDialog('ignore')) }
-      if (typeof dlg.showModal === 'function') dlg.showModal()
-      else dlg.open = true
+      })
     }
+    $('dismissBlindSpot').onclick = () => perform(async () => {
+      await bound('qa_assist', { action: 'dismiss_brief' })
+      current.qa = await bound('qa_assist', { action: 'status' })
+      renderQaPanels(current.qa)
+    })
   }
 
   function renderFamily(family) {
@@ -4310,17 +3525,17 @@
   wireSkillImport()
 
   async function runModelAnalysis(params, container) {
-    if (current?.modules?.toolPacks?.gateModel === false) return notify('分析模型模块已在「功能模块」中关闭，请先在设置中开启。', true)
     if (gateModelDrafts.project || (gateModelScope === 'global' && gateModelDrafts.global)) {
       return notify('请先保存或放弃当前生效的模型设置草稿。', true)
     }
     const cfg = current.gateModel
-    if (!cfg?.enabled || cfg.remainingCallsToday <= 0) return notify('请检查「分析模型」开关和今日剩余次数。',true)
+    if (!cfg?.enabled || (cfg.maxCallsPerDay > 0 && cfg.remainingCallsToday <= 0)) {
+      return notify('请检查「分析模型」开关和今日剩余次数。', true)
+    }
     let origin = ''
     try { origin = new URL(cfg.baseUrl).origin }
     catch { return notify('模型 Base URL 无效，请先在设置中检查并保存。', true) }
-    const data = params.prompt ? '输入的问题' : params.defectId ? '缺陷摘要与预期行为' :
-      cfg.dataScope === 'diff-and-errors' ? ['运行摘要、变更统计及可用的错误尾部',cfg.allowReviewDiff !== false && '代码差异',cfg.allowReviewTests !== false && '相关测试源码'].filter(Boolean).join('、') : '运行摘要'
+    const data = params.prompt ? '输入的问题' : '强制脱敏后的报错尾部、代码差异与失败测试片段'
     if (!await confirmAction({title:'发送给分析模型？',body:'将把' + data + '发送至 ' + origin +
       '，使用模型 ' + (cfg.model || '默认模型') + '。本次请求可能产生费用。',confirmLabel:'发送分析'})) return
     perform(async () => {
@@ -4340,7 +3555,7 @@
       current.gateModel = gm
       if (!modelDirty) renderGateModel(gm)
       for (const button of document.querySelectorAll('[data-analysis]')) {
-        button.disabled = gm.remainingCallsToday <= 0
+        button.disabled = gm.maxCallsPerDay > 0 && gm.remainingCallsToday <= 0
         button.textContent = button.dataset.analysis + '（' + quotaText(gm) + '）'
       }
     })
@@ -4350,26 +3565,23 @@
     const box = opts.container || $('gateModelPanel')
     const sum = opts.summaryEl || $('gateModelSummary')
     if (!box) return
+    const mySeq = String(++gateModelRenderSeq)
+    box.dataset.renderSeq = mySeq
     box.replaceChildren()
-    if (!cfg) { sum.textContent = '分析模型'; snapshotGateModelDraft = null; return }
     const isGlobal = opts.isGlobal || opts.scope === 'global'
+    if (!cfg) { sum.textContent = '分析模型'; if (!isGlobal) snapshotGateModelDraft = null; return }
     const call = (name, args, o) => opts.ctxBinding ? boundWith(opts.ctxBinding, name, args, o) : bound(name, args, o)
-    const packEnabled = opts.packEnabled !== undefined ? opts.packEnabled : (current?.modules?.toolPacks?.gateModel !== false)
     const applyModelResult = (nextCfg) => {
       if (current) current.gateModel = nextCfg
+      if (typeof opts.onMutated === 'function') opts.onMutated()
       renderGateModel(nextCfg, opts)
-      if (!isGlobal) {
-        if (current) renderL5(current.l5)
-        if (current && selectedRunId && !$('detail').querySelector('.review-box input')?.value) {
-          bound('run_detail', { id: selectedRunId }).then(renderRunDetail).catch(() => {})
-        }
+      if (!isGlobal && current && selectedRunId && !$('detail').querySelector('.review-box input')?.value) {
+        bound('run_detail', { id: selectedRunId }).then(renderRunDetail).catch(() => {})
       }
     }
-    sum.textContent = !packEnabled
-      ? '分析模型 · 模块已关闭'
-      : cfg.enabled
-        ? `分析模型 · 已启用（${quotaText(cfg)}）`
-        : '分析模型 · 未启用'
+    sum.textContent = cfg.enabled
+      ? `分析模型 · 已启用（${quotaText(cfg)}）`
+      : '分析模型 · 未启用'
 
     const providerHints = {
       'openai-compatible': 'https://api.openai.com/v1',
@@ -4378,47 +3590,21 @@
       'custom-bearer': 'https://your-endpoint.example.com/analyze',
     }
     const renderedScope = opts.scope || (isGlobal ? 'global' : gateModelScope)
-    const scopeLabel = renderedScope === 'global' ? '个人全局默认' : '本机当前项目'
+    const scopeLabel = renderedScope === 'global' ? '个人全局默认' : '当前项目'
     const otherScope = renderedScope === 'global' ? 'project' : 'global'
-    const otherScopeLabel = otherScope === 'global' ? '个人全局默认' : '本机当前项目'
+    const otherScopeLabel = otherScope === 'global' ? '个人全局默认' : '当前项目'
     const layer = cfg.layers?.[renderedScope] || {}
     const scopeSecret = cfg.secrets?.[renderedScope] || { hasApiKey: false, apiKeyPreview: null }
     const draft = gateModelDrafts[renderedScope]
     let draftCopySecretFrom = draft?.copySecretFrom || null
-    let draftInheritTriggers = Boolean(draft?.inheritTriggers)
     const inherited = { ...cfg.layers?.defaults, ...(renderedScope === 'project' ? cfg.layers?.global : {}) }
     const fallbackPrefix = key => (renderedScope === 'project' && cfg.layers?.global?.[key] !== undefined ? '跟随全局' : '默认')
     const fallbackText = (key, val) => fallbackPrefix(key) + '（' + val + '）'
 
-    if (!packEnabled) {
-      const warn = el('div'); warn.className = 'banner banner-warn'
-      const msg = el('span', '分析模型模块已在「功能模块」中关闭，当前无法保存配置或测试连接。')
-      const enableBtn = el('button', '立即开启'); enableBtn.type = 'button'; enableBtn.className = 'sm primary'
-      enableBtn.onclick = () => perform(async () => {
-        if (typeof snapshotGateModelDraft === 'function') snapshotGateModelDraft()
-        const next = await call('modules_manage', { action: 'set_packs', scope: isGlobal ? 'global' : 'project', toolPacks: { gateModel: true } })
-        if (current) current.modules = next
-        if (!isGlobal) renderToolPacks(next)
-        opts.packEnabled = true
-        const fresh = opts.reloadModel ? await opts.reloadModel() : current.gateModel
-        renderGateModel(fresh, opts)
-        notify('已开启「分析模型」模块', 'ok')
-      })
-      warn.append(msg, enableBtn)
-      box.append(warn)
-    }
-
-    const scopeSel = el('select')
-    scopeSel.innerHTML = '<option value="project">本机当前项目</option><option value="global">个人全局默认</option>'
-    scopeSel.value = renderedScope
-    const scopeRow = el('div')
-    scopeRow.append(scopeSel)
-    scopeRow.hidden = true
-
     const enabled = el('select')
-    enabled.add(new Option(fallbackText('enabled', inherited.enabled ? '启用' : '关闭'), ''))
+    enabled.add(new Option(fallbackText('enabled', inherited.enabled ? '开启' : '关闭'), ''))
     enabled.add(new Option('关闭', 'false'))
-    enabled.add(new Option('启用', 'true'))
+    enabled.add(new Option('开启', 'true'))
     enabled.value = draft ? draft.enabled : (layer.enabled === undefined ? '' : String(!!layer.enabled))
 
     const providerLabels = {
@@ -4428,36 +3614,15 @@
       'custom-bearer': '自定义 Bearer 接口',
     }
     const provider = el('select')
-    provider.add(new Option(fallbackText('provider', providerLabels[inherited.provider || 'openai-compatible'] || inherited.provider || 'OpenAI 兼容接口'), ''))
-    for (const p of ['openai-compatible', 'anthropic', 'gemini', 'custom-bearer']) provider.add(new Option(providerLabels[p], p))
+    provider.add(new Option(fallbackText('provider', providerLabels[inherited.provider || 'openai-compatible'] || 'OpenAI 兼容接口'), ''))
+    for (const pr of ['openai-compatible', 'anthropic', 'gemini', 'custom-bearer']) provider.add(new Option(providerLabels[pr], pr))
     provider.value = draft ? draft.provider : (layer.provider ?? '')
 
-    const authLabels = { 'api-key':'API Key（本机明文保存）', env:'环境变量（推荐）', 'authorized-host':'服务端自动授权' }
+    const authLabels = { 'api-key': 'API Key（本机保存）', env: '环境变量（推荐）', 'authorized-host': '服务端自动授权' }
     const authMode = el('select')
-    authMode.add(new Option(fallbackText('authMode', authLabels[inherited.authMode || 'api-key'] || inherited.authMode || 'API Key（本机明文保存）'), ''))
+    authMode.add(new Option(fallbackText('authMode', authLabels[inherited.authMode || 'api-key'] || 'API Key（本机保存）'), ''))
     for (const [val, lbl] of Object.entries(authLabels)) authMode.add(new Option(lbl, val))
     authMode.value = draft ? draft.authMode : (layer.authMode ?? '')
-
-    const dataScopeLabels = { 'summary-only':'仅发送运行摘要', 'diff-and-errors':'发送代码差异、相关测试片段与错误尾部' }
-    const dataScope = el('select')
-    dataScope.add(new Option(fallbackText('dataScope', dataScopeLabels[inherited.dataScope || 'summary-only'] || inherited.dataScope || '仅发送运行摘要'), ''))
-    for (const [val, lbl] of Object.entries(dataScopeLabels)) dataScope.add(new Option(lbl, val))
-    dataScope.value = draft ? draft.dataScope : (layer.dataScope ?? '')
-    const reviewConsent = {}
-    for (const key of ['allowReviewDiff','allowReviewTests']) {
-      const select = el('select')
-      select.add(new Option(fallbackText(key, inherited[key] ? '允许' : '关闭'), ''))
-      select.add(new Option('关闭','false'))
-      select.add(new Option('允许','true'))
-      select.value = draft?.[key] ?? (layer[key] === undefined ? '' : String(layer[key]))
-      reviewConsent[key] = select
-    }
-
-    const skillContent = el('select')
-    skillContent.add(new Option(fallbackText('allowSkillContent', inherited.allowSkillContent ? '允许' : '关闭'), ''))
-    skillContent.add(new Option('关闭，仅本地审查', 'false'))
-    skillContent.add(new Option('允许审查时发送技能正文', 'true'))
-    skillContent.value = draft ? draft.allowSkillContent : (layer.allowSkillContent === undefined ? '' : String(layer.allowSkillContent))
 
     const baseUrl = el('input'); baseUrl.value = draft ? draft.baseUrl : (layer.baseUrl ?? '')
     const model = el('input'); model.value = draft ? draft.model : (layer.model ?? '')
@@ -4471,6 +3636,21 @@
       return scopeSecret.hasApiKey ? `当前${scopeLabel}已保存（留空保留）` : 'API Key（只写不回显）'
     }
     apiKey.placeholder = defaultKeyPlaceholder()
+    apiKey.autocomplete = 'new-password'
+
+    const parseExclude = str => [...new Set(String(str || '').split(/[\n,;]+/).map(s => s.trim()).filter(Boolean))].slice(0, 50)
+    const excludeInput = el('textarea'); excludeInput.rows = 2
+    excludeInput.value = draft ? draft.excludePaths : (Array.isArray(layer.excludePaths) ? layer.excludePaths.join('\n') : '')
+    excludeInput.placeholder = '每行或逗号分隔，如：config/internal/**\nsecrets/*'
+
+    const reasoningSel = el('select')
+    reasoningSel.add(new Option('自动', ''))
+    reasoningSel.add(new Option('低', 'low'))
+    reasoningSel.add(new Option('中', 'medium'))
+    reasoningSel.add(new Option('高', 'high'))
+    reasoningSel.value = draft ? (draft.reasoningEffort ?? '') : (layer.reasoningEffort || '')
+    reasoningSel.title = '控制模型推理强度，选「自动」时不附带该参数'
+
     const line = (label, node, desc = '') => {
       const w = el('label'); w.className = 'field row'
       const left = el('span', label)
@@ -4481,52 +3661,89 @@
 
     const maxCalls = el('input'); maxCalls.type = 'number'; maxCalls.min = '1'; maxCalls.max = '500'
     const maxCallsVal = draft ? draft.maxCallsPerDay : (layer.maxCallsPerDay !== undefined ? String(layer.maxCallsPerDay) : '')
+    const effMaxCalls = inherited.maxCallsPerDay ?? 0
     maxCalls.value = maxCallsVal === '0' ? '' : maxCallsVal
-    maxCalls.placeholder = `${fallbackPrefix('maxCallsPerDay')}：${(inherited.maxCallsPerDay ?? 20) === 0 ? '不限次数' : (inherited.maxCallsPerDay ?? 20)}`
-    const unlimitedChk = el('input'); unlimitedChk.type = 'checkbox'; unlimitedChk.className = 'switch'; unlimitedChk.id = 'unlimitedCallsChk'
-    unlimitedChk.checked = maxCallsVal === '0' || (maxCallsVal === '' && layer.maxCallsPerDay === 0)
-    unlimitedChk.addEventListener('change', () => { if (unlimitedChk.checked) maxCalls.value = ''; syncModelDirty() })
+    maxCalls.placeholder = `${fallbackPrefix('maxCallsPerDay')}：${effMaxCalls === 0 ? '不限次' : effMaxCalls}`
+    let maxCallsResetToInherit = Boolean(draft?.maxCallsResetToInherit)
+    const unlimitedChk = el('input'); unlimitedChk.type = 'checkbox'; unlimitedChk.className = 'switch'; unlimitedChk.dataset.role = 'unlimited-calls'
+    unlimitedChk.checked = draft ? Boolean(draft.unlimitedCalls) : (layer.maxCallsPerDay === 0 || (layer.maxCallsPerDay === undefined && effMaxCalls === 0))
+    unlimitedChk.addEventListener('change', () => { maxCallsResetToInherit = false; if (unlimitedChk.checked) maxCalls.value = ''; syncModelDirty() })
+    maxCalls.addEventListener('input', () => { maxCallsResetToInherit = false; if (maxCalls.value.trim()) unlimitedChk.checked = false })
     const unlimitedWrap = el('label'); unlimitedWrap.className = 'inline'; unlimitedWrap.style.gap = '6px'
-    unlimitedWrap.title = '不限制每日请求次数；关闭后按设定次数限额'
-    unlimitedWrap.append(unlimitedChk, el('span', '不限次数'))
-    const maxCallsField = line('每日上限（含连接测试及失败请求）', maxCalls)
+    unlimitedWrap.title = '默认不限制每日调用次数；关闭后按设定次数限额'
+    unlimitedWrap.append(unlimitedChk, el('span', '不限次'))
+    const maxCallsField = line('每日调用上限', maxCalls)
     maxCallsField.append(unlimitedWrap)
 
     const msToSecStr = v => v !== undefined && Number.isFinite(Number(v)) ? String(Math.max(1, Math.round(Number(v) / 1000))) : ''
     const secToMs = v => Math.round(Number(v) * 1000)
     const timeoutSec = el('input'); timeoutSec.type = 'number'; timeoutSec.min = '1'; timeoutSec.max = '3600'; timeoutSec.step = '1'
     timeoutSec.value = draft ? (draft.timeoutSec ?? '') : msToSecStr(layer.timeoutMs)
-    timeoutSec.placeholder = `${fallbackPrefix('timeoutMs')}：${Math.round((inherited.timeoutMs ?? 300000) / 1000)} 秒`
+    timeoutSec.placeholder = `${fallbackPrefix('timeoutMs')}：${Math.round((inherited.timeoutMs ?? 900000) / 1000)} 秒`
     const maxOutputTokens = el('input'); maxOutputTokens.type = 'number'; maxOutputTokens.min = '64'; maxOutputTokens.max = '8192'
     maxOutputTokens.value = draft ? draft.maxOutputTokens : (layer.maxOutputTokens !== undefined ? String(layer.maxOutputTokens) : '')
     maxOutputTokens.placeholder = `${fallbackPrefix('maxOutputTokens')}：${inherited.maxOutputTokens ?? 2048}`
     const maxInputChars = el('input'); maxInputChars.type = 'number'; maxInputChars.min = '500'; maxInputChars.max = '128000'
     maxInputChars.value = draft ? (draft.maxInputChars ?? '') : (layer.maxInputChars !== undefined ? String(layer.maxInputChars) : '')
     maxInputChars.placeholder = `${fallbackPrefix('maxInputChars')}：${inherited.maxInputChars ?? 24000} 字`
-    maxInputChars.title = '单次发送的最大字符数（上限 128000），超出部分自动截断'
-    const reasoningSel = el('select')
-    reasoningSel.add(new Option('默认', ''))
-    reasoningSel.add(new Option('低', 'low'))
-    reasoningSel.add(new Option('中', 'medium'))
-    reasoningSel.add(new Option('高', 'high'))
-    reasoningSel.value = draft ? (draft.reasoningEffort ?? '') : (layer.reasoningEffort || '')
-    reasoningSel.title = '控制模型推理深度，选「默认」时不附带该参数'
 
     const envRow = line('环境变量', apiKeyEnv)
-    const keyRow = line('API Key', apiKey, '密钥将保存于本机配置；推荐改用环境变量')
-    apiKey.autocomplete = 'new-password'
+    const keyRow = line('API Key', apiKey, '密钥仅保存于本机配置；推荐改用环境变量')
     const hostAuthNote = el('small', '请求不附带本机密钥，仅适用于已提供授权的服务端。')
     const otherSecret = !scopeSecret.hasApiKey && !draftCopySecretFrom && cfg.hasApiKey && cfg.apiKeySource && !cfg.apiKeySource.startsWith('env:')
     const otherSecretNote = el('small', otherSecret
-      ? `当前生效密钥来自${cfg.apiKeySource === 'global' ? '个人全局默认' : '本机当前项目'}，切换作用域后可查看或清除。`
+      ? `当前生效密钥来自${cfg.apiKeySource === 'global' ? '个人全局默认' : '当前项目'}，切换作用域后可查看或清除。`
       : '')
     otherSecretNote.hidden = !otherSecret
     const clearWrap = el('div'); clearWrap.className = 'actions row start'
     const clearKeyBtn = el('button', `清除${renderedScope === 'global' ? '全局' : '当前项目'}密钥`)
     clearKeyBtn.type = 'button'; clearKeyBtn.className = 'sm danger-btn'
-    clearKeyBtn.disabled = !packEnabled
     clearWrap.append(clearKeyBtn)
     clearWrap.hidden = !scopeSecret.hasApiKey
+
+    const buildModelPatch = () => {
+      const patch = { action: 'configure', scope: renderedScope }
+      const inherit = []
+      let changed = 0
+      const setIfChanged = (key, rawVal, prevVal, convert = v => v, emptyMeansUnset = false) => {
+        if (rawVal === '') {
+          if (emptyMeansUnset ? (prevVal !== undefined && prevVal !== '') : prevVal !== undefined) {
+            inherit.push(key); changed++
+          }
+          return
+        }
+        const nextVal = convert(rawVal)
+        if (prevVal !== nextVal) { patch[key] = nextVal; changed++ }
+      }
+      setIfChanged('enabled', enabled.value, layer.enabled, v => v === 'true')
+      setIfChanged('provider', provider.value, layer.provider)
+      setIfChanged('authMode', authMode.value, layer.authMode)
+      setIfChanged('baseUrl', baseUrl.value.trim(), layer.baseUrl, v => v, true)
+      setIfChanged('model', model.value.trim(), layer.model, v => v, true)
+      if (!envRow.hidden) setIfChanged('apiKeyEnv', apiKeyEnv.value.trim(), layer.apiKeyEnv, v => v, true)
+      const nextExclude = parseExclude(excludeInput.value)
+      const prevExclude = Array.isArray(layer.excludePaths) ? layer.excludePaths : undefined
+      if (JSON.stringify(nextExclude) !== JSON.stringify(prevExclude || [])) {
+        if (nextExclude.length) { patch.excludePaths = nextExclude; changed++ }
+        else if (prevExclude !== undefined) { inherit.push('excludePaths'); changed++ }
+      }
+      let maxCallsRaw
+      if (unlimitedChk.checked) {
+        maxCallsRaw = (maxCallsResetToInherit || (layer.maxCallsPerDay === undefined && effMaxCalls === 0)) ? '' : '0'
+      } else {
+        maxCallsRaw = maxCalls.value.trim()
+      }
+      setIfChanged('maxCallsPerDay', maxCallsRaw, layer.maxCallsPerDay, Number)
+      setIfChanged('timeoutMs', timeoutSec.value.trim(), layer.timeoutMs, secToMs)
+      setIfChanged('maxOutputTokens', maxOutputTokens.value.trim(), layer.maxOutputTokens, Number)
+      setIfChanged('maxInputChars', maxInputChars.value.trim(), layer.maxInputChars, Number)
+      setIfChanged('reasoningEffort', reasoningSel.value, layer.reasoningEffort)
+      if (!keyRow.hidden && apiKey.value.trim()) { patch.apiKey = apiKey.value.trim(); changed++ }
+      else if (!keyRow.hidden && draftCopySecretFrom) { patch.copySecretFrom = draftCopySecretFrom; changed++ }
+      if (inherit.length) patch.inherit = inherit
+      return { patch, changed }
+    }
+
     clearKeyBtn.onclick = async () => {
       const ok = await confirmAction({
         title: `清除${scopeLabel}的 API Key？`,
@@ -4545,34 +3762,6 @@
     }
 
     const health = cfg.health || {}
-    const layerTriggers = layer.autoTriggers && typeof layer.autoTriggers === 'object' ? layer.autoTriggers : {}
-    const baseTriggers = { failureDiagnosis: true, blindSpotScan: true, l5AutoDraft: false, goalDrift: true, ...(inherited.autoTriggers || {}) }
-    const baseTriggersAll = { autoReview: false, ...baseTriggers }
-    const triggers = { ...baseTriggersAll, ...layerTriggers }
-    const triggerBox = el('div')
-    triggerBox.append(el('div', '自动辅助'))
-    triggerBox.firstChild.className = 'sub-heading'
-    const trigNote = el('p', '未配置模型时自动使用本地规则，不影响门禁判定。')
-    trigNote.className = 'section-sub'
-    triggerBox.append(trigNote)
-    const triggerMeta = [
-      ['failureDiagnosis', '失败归因'],
-      ['blindSpotScan', '补测分析'],
-      ['l5AutoDraft', '资产起草'],
-      ['goalDrift', '目标偏离提醒'],
-      ['autoReview', '自动复核未处理拦截'],
-    ]
-    const triggerChecks = {}
-    for (const [k, labelText] of triggerMeta) {
-      const lbl = el('label'); lbl.className = 'row field'
-      if (k === 'autoReview') lbl.title = '仅处理有失败证据的拦截。需要扩展数据范围，模型结论可由人工确认或修改'
-      const chk = el('input'); chk.type = 'checkbox'; chk.className = 'switch'
-      chk.checked = draft?.autoTriggers?.[k] ?? triggers[k] ?? false
-      chk.addEventListener('change', () => { draftInheritTriggers = false })
-      triggerChecks[k] = chk
-      lbl.append(el('span', labelText), chk)
-      triggerBox.append(lbl)
-    }
     const healthRow = el('div'); healthRow.className = 'health-strip'
     const schemaRate = health.totalCalls ? Math.round((health.validSchemaCalls || 0) * 100 / health.totalCalls) + '%' : '暂无样本'
     const metricsWrap = el('div'); metricsWrap.className = 'inline'
@@ -4592,84 +3781,30 @@
       })
       healthRow.append(resetH)
     }
-    triggerBox.append(healthRow)
-
-    const buildModelPatch = () => {
-      const patch = { action: 'configure', scope: renderedScope }
-      const inherit = []
-      let changed = 0
-      const setIfChanged = (key, rawVal, prevVal, convert = v => v, emptyMeansUnset = false) => {
-        if (rawVal === '') {
-          if (emptyMeansUnset ? (prevVal !== undefined && prevVal !== '') : prevVal !== undefined) {
-            inherit.push(key); changed++
-          }
-          return
-        }
-        const nextVal = convert(rawVal)
-        if (prevVal !== nextVal) { patch[key] = nextVal; changed++ }
-      }
-      setIfChanged('enabled', enabled.value, layer.enabled, v => v === 'true')
-      setIfChanged('provider', provider.value, layer.provider)
-      setIfChanged('authMode', authMode.value, layer.authMode)
-      setIfChanged('dataScope', dataScope.value, layer.dataScope)
-      for (const [key,select] of Object.entries(reviewConsent)) setIfChanged(key,select.value,layer[key],v=>v==='true')
-      setIfChanged('allowSkillContent', skillContent.value, layer.allowSkillContent, v => v === 'true')
-      setIfChanged('baseUrl', baseUrl.value.trim(), layer.baseUrl, v => v, true)
-      setIfChanged('model', model.value.trim(), layer.model, v => v, true)
-      if (!envRow.hidden) setIfChanged('apiKeyEnv', apiKeyEnv.value.trim(), layer.apiKeyEnv, v => v, true)
-      const maxCallsRaw = unlimitedChk.checked ? '0' : maxCalls.value.trim()
-      setIfChanged('maxCallsPerDay', maxCallsRaw, layer.maxCallsPerDay, Number)
-      setIfChanged('timeoutMs', timeoutSec.value.trim(), layer.timeoutMs, secToMs)
-      setIfChanged('maxOutputTokens', maxOutputTokens.value.trim(), layer.maxOutputTokens, Number)
-      setIfChanged('maxInputChars', maxInputChars.value.trim(), layer.maxInputChars, Number)
-      setIfChanged('reasoningEffort', reasoningSel.value, layer.reasoningEffort)
-      if (!keyRow.hidden && apiKey.value.trim()) { patch.apiKey = apiKey.value.trim(); changed++ }
-      else if (!keyRow.hidden && draftCopySecretFrom) { patch.copySecretFrom = draftCopySecretFrom; changed++ }
-      if (draftInheritTriggers && layer.autoTriggers !== undefined) {
-        inherit.push('autoTriggers'); changed++
-      } else {
-        const nextTriggers = {}
-        let trigChanged = false
-        for (const [k, chk] of Object.entries(triggerChecks)) {
-          const prev = k === 'autoReview' ? triggers[k] === true : triggers[k] !== false
-          if (chk.checked !== prev) { nextTriggers[k] = chk.checked; trigChanged = true }
-        }
-        if (trigChanged) { patch.autoTriggers = nextTriggers; changed++ }
-      }
-      if (inherit.length) patch.inherit = inherit
-      return { patch, changed }
-    }
 
     const captureDraft = () => ({
       enabled: enabled.value,
       provider: provider.value,
       authMode: authMode.value,
-      dataScope: dataScope.value,
-      ...Object.fromEntries(Object.entries(reviewConsent).map(([k,s])=>[k,s.value])),
-      allowSkillContent: skillContent.value,
       baseUrl: baseUrl.value,
       model: model.value,
       apiKeyEnv: apiKeyEnv.value,
       apiKey: apiKey.value,
+      excludePaths: excludeInput.value,
       maxCallsPerDay: maxCalls.value,
       unlimitedCalls: unlimitedChk.checked,
+      maxCallsResetToInherit,
       timeoutSec: timeoutSec.value,
       maxOutputTokens: maxOutputTokens.value,
       maxInputChars: maxInputChars.value,
       reasoningEffort: reasoningSel.value,
-      autoTriggers: Object.fromEntries(Object.entries(triggerChecks).map(([k, chk]) => [k, chk.checked])),
       copySecretFrom: draftCopySecretFrom,
-      inheritTriggers: draftInheritTriggers,
     })
-    snapshotGateModelDraft = () => {
-      if (!scopeSel.isConnected || gateModelScope !== renderedScope) return
-      gateModelDrafts[renderedScope] = buildModelPatch().changed > 0 ? captureDraft() : null
-    }
-    scopeSel.onchange = () => {
-      if (!scopeSel.isConnected || gateModelScope !== renderedScope) return
-      snapshotGateModelDraft()
-      gateModelScope = scopeSel.value
-      renderGateModel(current.gateModel)
+    if (!isGlobal) {
+      snapshotGateModelDraft = () => {
+        if (box.dataset.renderSeq !== mySeq || !box.isConnected) return
+        gateModelDrafts[renderedScope] = buildModelPatch().changed > 0 ? captureDraft() : null
+      }
     }
 
     let syncModelDirty = () => {}
@@ -4702,12 +3837,12 @@
     syncAuth(); syncProvider()
 
     const adv = el('details')
-    adv.append(el('summary', '高级参数（超时 / Token / 上下文 / 推理强度）'),
-      line('超时时间（秒）', timeoutSec), line('最大输出 Token', maxOutputTokens),
-      line('单次上下文上限（字符，500–128000）', maxInputChars), line('推理强度', reasoningSel))
+    adv.append(el('summary', '高级参数（配额 / 超时 / Token / 上下文）'),
+      maxCallsField, line('单次超时（秒，默认 900）', timeoutSec),
+      line('最大输出 Token', maxOutputTokens), line('单次上下文上限（字符，500–128000）', maxInputChars))
     const keySourceText = !cfg.apiKeySource ? ''
       : cfg.apiKeySource === 'global' ? '个人全局默认'
-      : cfg.apiKeySource === 'project' ? '本机当前项目'
+      : cfg.apiKeySource === 'project' ? '当前项目'
       : cfg.apiKeySource.startsWith('env:') ? '环境变量 ' + cfg.apiKeySource.slice(4)
       : cfg.apiKeySource
 
@@ -4717,65 +3852,27 @@
     helperLeft.className = 'dirty-note'
     helperLeft.hidden = !gateModelDrafts[otherScope]
     const helperBtns = el('div'); helperBtns.className = 'inline'
-    const projLayer = cfg.layers?.project || {}
-    if (renderedScope === 'global' && (Object.keys(projLayer).length > 0 || cfg.secrets?.project?.hasApiKey)) {
-      const copyBtn = el('button', '从当前项目填入'); copyBtn.type = 'button'; copyBtn.className = 'sm'
-      copyBtn.onclick = () => {
-        if (projLayer.enabled !== undefined) enabled.value = String(!!projLayer.enabled)
-        if (projLayer.provider !== undefined) provider.value = projLayer.provider
-        if (projLayer.authMode !== undefined) authMode.value = projLayer.authMode
-        if (projLayer.dataScope !== undefined) dataScope.value = projLayer.dataScope
-        for (const [key,select] of Object.entries(reviewConsent)) if (projLayer[key] !== undefined) select.value = String(projLayer[key])
-        if (projLayer.allowSkillContent !== undefined) skillContent.value = String(projLayer.allowSkillContent)
-        if (projLayer.baseUrl !== undefined) baseUrl.value = projLayer.baseUrl
-        if (projLayer.model !== undefined) model.value = projLayer.model
-        if (projLayer.apiKeyEnv !== undefined) apiKeyEnv.value = projLayer.apiKeyEnv
-        if (projLayer.maxCallsPerDay !== undefined) { maxCalls.value = projLayer.maxCallsPerDay === 0 ? '' : String(projLayer.maxCallsPerDay); unlimitedChk.checked = projLayer.maxCallsPerDay === 0 }
-        if (projLayer.timeoutMs !== undefined) timeoutSec.value = msToSecStr(projLayer.timeoutMs)
-        if (projLayer.maxOutputTokens !== undefined) maxOutputTokens.value = String(projLayer.maxOutputTokens)
-        if (projLayer.maxInputChars !== undefined) maxInputChars.value = String(projLayer.maxInputChars)
-        if (projLayer.reasoningEffort !== undefined) reasoningSel.value = projLayer.reasoningEffort || ''
-        if (projLayer.autoTriggers && typeof projLayer.autoTriggers === 'object') {
-          for (const [k, chk] of Object.entries(triggerChecks)) {
-            if (projLayer.autoTriggers[k] !== undefined) chk.checked = projLayer.autoTriggers[k] !== false
-          }
-        }
-        const targetAuth = authMode.value || 'api-key'
-        if (targetAuth === 'api-key' && !apiKey.value.trim() && cfg.secrets?.project?.hasApiKey) {
-          draftCopySecretFrom = 'project'
-        } else {
-          draftCopySecretFrom = null
-        }
-        apiKey.placeholder = defaultKeyPlaceholder()
-        syncAuth(); syncProvider()
-        notify('已从当前项目填入全局表单，点击「保存到个人全局默认」生效', 'ok')
-      }
-      helperBtns.append(copyBtn)
-    }
     let resetScopeBtn = null
     if (renderedScope === 'project' && Object.keys(layer).length > 0) {
-      resetScopeBtn = el('button', '重置为全局默认'); resetScopeBtn.type = 'button'; resetScopeBtn.className = 'sm'
+      resetScopeBtn = el('button', '恢复跟随全局'); resetScopeBtn.type = 'button'; resetScopeBtn.className = 'sm'
       resetScopeBtn.onclick = () => {
         enabled.value = ''
         provider.value = ''
         authMode.value = ''
-        dataScope.value = ''
-        for (const select of Object.values(reviewConsent)) select.value = ''
-        skillContent.value = ''
         baseUrl.value = ''
         model.value = ''
         apiKeyEnv.value = ''
         apiKey.value = ''
+        excludeInput.value = ''
         maxCalls.value = ''
-        unlimitedChk.checked = layer.maxCallsPerDay === 0
+        maxCallsResetToInherit = true
+        unlimitedChk.checked = (inherited.maxCallsPerDay ?? 0) === 0
         timeoutSec.value = ''
         maxOutputTokens.value = ''
         maxInputChars.value = ''
         reasoningSel.value = ''
         draftCopySecretFrom = null
-        draftInheritTriggers = layer.autoTriggers !== undefined
         apiKey.placeholder = defaultKeyPlaceholder()
-        for (const [k, chk] of Object.entries(triggerChecks)) chk.checked = k === 'autoReview' ? baseTriggersAll[k] === true : baseTriggersAll[k] !== false
         syncAuth(); syncProvider()
         notify('已恢复为全局默认，点击保存后生效')
       }
@@ -4783,15 +3880,18 @@
     helperRow.append(helperLeft, helperBtns)
     helperRow.hidden = helperLeft.hidden && !helperBtns.childElementCount
 
+    const modeTip = el('p', '启用后默认发送强制脱敏后的报错尾部、代码差异与失败测试片段。自动触发跟随门禁模式（智能：失败与高危盲区；标准：仅手动；严格：全部自动）。')
+    modeTip.className = 'section-sub'
+
     const nodes = [
       usageStat,
       stat('生效凭据', cfg.hasApiKey ? (cfg.apiKeyPreview || '已配置') + (keySourceText ? `（${keySourceText}）` : '') : '未配置'),
-      helperRow, line('启用', enabled), line('提供商', provider), line('认证方式', authMode),
+      helperRow, modeTip,
+      line('启用分析模型', enabled), line('接口类型', provider), line('认证方式', authMode),
       line('Base URL', baseUrl), line('模型', model), keyRow, clearWrap, otherSecretNote, envRow, hostAuthNote,
-      line('运行数据范围', dataScope),
-      line('复核时发送代码差异', reviewConsent.allowReviewDiff, '仅扩展范围生效，含手动、批量及自动复核'),
-      line('复核时发送失败测试源码', reviewConsent.allowReviewTests, '仅扩展范围生效，只发送能核对来源的测试片段'),
-      line('单独授权技能正文', skillContent), maxCallsField, triggerBox, adv,
+      line('推理强度', reasoningSel),
+      line('排除敏感路径', excludeInput, '内置已屏蔽 .env*、*secret*、*.key、*.pem 等敏感文件，且强制脱敏'),
+      healthRow, adv,
     ]
     if (!isGlobal) {
       const subRow = el('div'); subRow.className = 'section-sub-row'
@@ -4801,11 +3901,10 @@
       subRow.append(subText, jumpBtn)
       nodes.unshift(subRow)
     }
-    box.append(scopeRow, ...nodes)
+    box.append(...nodes)
 
     const actions = el('div'); actions.className = 'actions row'
     const saveBtn = el('button', `保存到${scopeLabel}`); saveBtn.type = 'button'; saveBtn.className = 'primary'
-    saveBtn.disabled = !packEnabled
     saveBtn.onclick = () => {
       for (const input of [maxCalls, timeoutSec, maxOutputTokens, maxInputChars]) {
         if (!input.validity.valid) { adv.open = true; input.reportValidity(); return }
@@ -4868,29 +3967,22 @@
       const liveModel = effectiveVal('model', model.value.trim(), '')
       const liveApiKeyEnv = effectiveVal('apiKeyEnv', apiKeyEnv.value.trim(), '')
       const typedKey = !keyRow.hidden ? apiKey.value.trim() : ''
-      const sameSavedBaseUrl = effectiveVal('baseUrl', baseUrl.value.trim(), '') === (layer.baseUrl || inherited.baseUrl || '')
+      const sameSavedBaseUrl = liveBaseUrl === (layer.baseUrl || inherited.baseUrl || '')
       const inheritedKeyAvailable = renderedScope === 'project' && cfg.secrets?.global?.hasApiKey && sameSavedBaseUrl
       const copiedKeyAvailable = !keyRow.hidden && draftCopySecretFrom && cfg.secrets?.[draftCopySecretFrom]?.hasApiKey
-      const storedKeyAvailable = scopeSecret.hasApiKey && sameSavedBaseUrl || inheritedKeyAvailable || copiedKeyAvailable
-      const liveHasCred = liveAuthMode === 'authorized-host'
-        ? true
-        : liveAuthMode === 'env'
-          ? Boolean(liveApiKeyEnv)
-          : Boolean(typedKey || storedKeyAvailable)
+      const storedKeyAvailable = (scopeSecret.hasApiKey && sameSavedBaseUrl) || inheritedKeyAvailable || copiedKeyAvailable
+      const liveHasCred = liveAuthMode === 'authorized-host' ? true : liveAuthMode === 'env' ? Boolean(liveApiKeyEnv) : Boolean(typedKey || storedKeyAvailable)
       const currentChanged = buildModelPatch().changed > 0
-      const canTestLive = Boolean(packEnabled && liveBaseUrl && liveModel && liveHasCred && cfg.remainingCallsToday > 0)
+      const hasQuota = (cfg.maxCallsPerDay || 0) === 0 || cfg.remainingCallsToday > 0
+      const canTestLive = Boolean(liveBaseUrl && liveModel && liveHasCred && hasQuota)
       testBtn.disabled = !canTestLive
-      const reason = !packEnabled
-        ? '请先开启「分析模型」功能模块'
-        : cfg.remainingCallsToday <= 0
-          ? '今日模型请求次数已用完（可调大每日上限并保存）'
-          : !liveBaseUrl || !liveModel
-            ? '请填写 Base URL 与模型后即可测试连接'
-            : !liveHasCred
-              ? '请填写 API Key 或环境变量后即可测试连接'
-              : currentChanged
-                ? '将使用当前填写参数测试连接（不会自动保存）'
-                : ''
+      const reason = !hasQuota
+        ? '今日模型请求次数已用完（可调大每日上限并保存）'
+        : !liveBaseUrl || !liveModel
+          ? '请填写 Base URL 与模型后即可测试连接'
+          : !liveHasCred
+            ? '请填写 API Key 或环境变量后即可测试连接'
+            : currentChanged ? '将使用当前填写参数测试连接（不会自动保存）' : ''
       testBtn.title = reason || '测试当前连接（无需先启用）'
       testHint.textContent = reason
       testHint.hidden = !reason
@@ -4930,9 +4022,9 @@
       lastModelTestResult = null
       renderGateModel(current.gateModel, opts)
     }
-    const controls = [...box.querySelectorAll('input,select')].filter(n => n !== scopeSel)
+    const controls = [...box.querySelectorAll('input,select,textarea')]
     syncModelDirty = () => {
-      if (!scopeSel.isConnected || gateModelScope !== renderedScope) return
+      if (box.dataset.renderSeq !== mySeq || !box.isConnected) return
       const currentChanged = buildModelPatch().changed > 0
       gateModelDrafts[renderedScope] = currentChanged ? captureDraft() : null
       modelDirty = !opts.isGlobal && (currentChanged || Boolean(gateModelDrafts[otherScope]))
@@ -5260,6 +4352,56 @@
       }
     }
 
+    // Advisory test hygiene, redundancy & coupling hints (never counted in red alertCount)
+    const nsList = Array.isArray(run.nsWarnings) ? run.nsWarnings : []
+    const hygList = Array.isArray(run.hygieneWarnings) ? run.hygieneWarnings : []
+    const dupList = Array.isArray(run.redundancyWarnings) ? run.redundancyWarnings : []
+    const fanInList = Array.isArray(run.couplingMetrics?.testFanIn) ? run.couplingMetrics.testFanIn : []
+    const blastList = Array.isArray(run.couplingMetrics?.sourceBlast) ? run.couplingMetrics.sourceBlast : []
+    const hygTotal = nsList.length + hygList.length + dupList.length + fanInList.length + blastList.length
+    if (hygTotal > 0) {
+      const highSmellCodes = new Set(['assertionless-test', 'tautological-assertion', 'focused-test'])
+      const hasHighSignal = nsList.length > 0 || hygList.some(w => highSmellCodes.has(w?.code))
+      const hBox = el('details'); hBox.className = 'fold-sub'; hBox.open = hasHighSignal
+      const hSum = el('summary')
+      const hHead = el('span'); hHead.className = 'fail-group-head'
+      hHead.append(el('span', '测试卫生与耦合建议'), pill(hygTotal + ' 项 · 仅建议', hasHighSignal ? 'warn' : ''))
+      hSum.append(hHead)
+      hBox.append(hSum)
+
+      const hList = el('div'); hList.className = 'scroll-list'
+      const addAdvisoryRow = (codeLabel, tone, relPath, msg, fix) => {
+        const row = el('div'); row.className = 'fail-row'
+        const meta = el('div'); meta.style.display = 'flex'; meta.style.flexDirection = 'column'; meta.style.gap = '2px'; meta.style.minWidth = '0'; meta.style.flex = '1'
+        const top = el('div'); top.className = 'row'; top.style.gap = '6px'; top.style.flexWrap = 'wrap'
+        top.append(pill(codeLabel, tone))
+        if (relPath) top.append(fileLink(relPath))
+        meta.append(top)
+        if (msg) meta.append(el('span', msg))
+        if (fix) {
+          const fx = el('small', fix); fx.className = 'muted'
+          meta.append(fx)
+        }
+        row.append(meta)
+        hList.append(row)
+      }
+      for (const w of nsList) addAdvisoryRow(w?.code || 'namespace', 'warn', w?.file, w?.msg, w?.fix)
+      for (const w of hygList) addAdvisoryRow(w?.code || 'hygiene', highSmellCodes.has(w?.code) ? 'warn' : '', w?.file, w?.msg, w?.fix)
+      for (const w of dupList) addAdvisoryRow(w?.code || 'duplicate-test-overlap', '', w?.file, w?.msg, w?.fix)
+      for (const item of fanInList) {
+        addAdvisoryRow(item?.high ? '高耦合' : '依赖扇入', item?.high ? 'warn' : '', item?.file,
+          `运行时依赖 ${item?.depCount ?? '?'} 个文件（${item?.layer || 'other'} 层）`,
+          item?.high ? '建议拆分无关依赖，使单元测试聚焦单一模块。' : '')
+      }
+      for (const item of blastList) {
+        addAdvisoryRow(item?.high ? '大爆炸半径' : '影响面', item?.high ? 'warn' : '', item?.file,
+          `改动波及 ${item?.affectedTests ?? '?'}/${item?.totalTests ?? '?'} 个测试（${Math.round((item?.blastRatio || 0) * 100)}%）`,
+          item?.high ? '共享依赖影响范围较大，建议评估是否需要拆分接口或缩减耦合夹具。' : '')
+      }
+      hBox.append(hList)
+      panel.append(hBox)
+    }
+
     // Review section near top for immediate triage
     const canReviseModelReview = Boolean(run.review?.source === 'gate-model')
     if (run.review && !canReviseModelReview) {
@@ -5293,7 +4435,7 @@
       noteRow.append(el('small', canReviseModelReview ? '此条为分析模型自动给出，你可以确认或修改后保存；人工提交后将锁定。' : '提交后将保留本次结论，不能重复修改。'), count)
 
       // Model suggestion prefill button
-      if (current?.gateModel?.enabled && current?.modules?.toolPacks?.gateModel !== false) {
+      if (current?.gateModel?.enabled) {
         const suggestBtn = el('button', '让分析模型建议结论'); suggestBtn.type = 'button'; suggestBtn.className = 'sm'
         suggestBtn.title = '调用分析模型给出建议结论并预填到下拉框，仍需你点击提交才生效'
         suggestBtn.onclick = () => {
@@ -5317,7 +4459,7 @@
                   : s.reason === 'reasoning-token-exhausted'
                     ? '模型输出达到上限，请在设置调高最大输出 Token'
                     : s.reason === 'request-timeout'
-                      ? `分析模型请求超时（${s.timeoutSec || Math.round((current?.gateModel?.timeoutMs || 300000) / 1000)} 秒），可在设置调大超时`
+                      ? `分析模型请求超时（${s.timeoutSec || Math.round((current?.gateModel?.timeoutMs || 900000) / 1000)} 秒），可在设置调大超时`
                       : s.reason === 'request-failed'
                         ? `分析模型请求失败${s.error ? '：' + String(s.error).slice(0, 80) : ''}`
                         : '未能获取模型建议，请手动选择结论',
@@ -5332,10 +4474,9 @@
       review.append(el('summary', '复核本次运行'), box)
       submit.onclick = async () => {
         if (!verdict.value) return notify('请选择复核结论', true)
-        const registersDefect = !run.review && ['missed','false-green'].includes(verdict.value)
         const lockNote = canReviseModelReview ? '将以此结论覆盖模型先前的判断，保存后锁定不可再改。' : '本次结论提交后无法更改。'
         if (!await confirmAction({ title:'提交「' + verdictLabel(verdict.value, run) + '」复核？',
-          body:lockNote + (registersDefect ? '同时会登记项目缺陷。' : '') + (note.value ? '\n备注 · ' + note.value : ''),
+          body:lockNote + (note.value ? '\n备注 · ' + note.value : ''),
           confirmLabel:'确认提交' })) return
         perform(async () => {
           const res = await bound('run_review', { id: run.id, verdict: verdict.value, note: note.value })
@@ -5347,14 +4488,6 @@
             renderRunDetail({...run, review:res})
             notify('已记录复核，刷新列表失败，请手动刷新。',true)
             return
-          }
-          if (res.defectId) {
-            const notice = el('div'); notice.className = 'banner banner-ok'
-            const go = el('button', '前往查看')
-            go.type = 'button'; go.className = 'sm primary'
-            go.onclick = () => tab('assetsTab')
-            notice.append(el('span', '已自动登记为 L5 缺陷：' + res.defectId), go)
-            panel.append(notice)
           }
           notify('复核已记录', 'ok')
         })
@@ -5553,7 +4686,7 @@
         delete btn.dataset.wasDisabled
       }
     }
-    for (const btn of document.querySelectorAll('.candidate-actions button,.defect-card button[type=button],#gateModelPanel button[type=button],#globalSettings button[type=button],.review-box button[type=button],#levelUnlockBox button[type=button]')) {
+    for (const btn of document.querySelectorAll('#gateModelPanel button[type=button],#globalSettings button[type=button],.review-box button[type=button]')) {
       if (btn.dataset.analysis) continue
       if (locked) {
         if (btn.dataset.wasDisabled === undefined) btn.dataset.wasDisabled = String(btn.disabled)
@@ -5566,16 +4699,7 @@
     if (!locked && current) {
       const noRunner = !current.runner
       $('run').disabled = $('runDelivery').disabled = $('runFeedback').disabled = runInFlight || noRunner
-      if ($('custom')) $('custom').disabled = noRunner
-      const once = $('scope').value === 'once'
-      $('save').disabled = (once && noRunner) || !$('reloadSettings').hidden
-      const taskEnabled = current.modules?.toolPacks?.taskL3 !== false
-      for (const id of ['newTask', 'recentTasks', 'verifyTask', 'characterize', 'searchAssets', 'moreAssets', 'createTask']) {
-        if ($(id)) $(id).disabled = !taskEnabled
-      }
-      const l5Enabled = current.modules?.toolPacks?.l5Assets !== false
-      
-      if ($('saveProposal')) $('saveProposal').disabled = !l5Enabled
+      $('save').disabled = !$('reloadSettings').hidden
     }
   }
   async function perform(action, opts = false) {
@@ -5659,7 +4783,6 @@
       if (!ownsRun(run) || page.project?.binding !== run.binding) return
       if (singleUse) {
         settingsDirty = false
-        $('scope').value = 'project'
       }
       tab('overview')
       populate(page)
@@ -5800,176 +4923,10 @@
       }
     })
   }
-  function closeTaskForm() {
-    if ($('taskForm')) {
-      $('taskForm').hidden = true
-      $('taskForm').reset()
-    }
-    if ($('taskChecks')) $('taskChecks').replaceChildren()
-    if ($('newTask')) {
-      $('newTask').setAttribute('aria-expanded','false')
-      $('newTask').textContent = '＋ 新建任务'
-    }
-    taskDirty = false
-  }
-  function formField(label, name, placeholder, maxLength, multiline = false) {
-    const wrap = el('label', label)
-    const field = el(multiline ? 'textarea' : 'input')
-    field.name = name
-    field.required = true
-    field.placeholder = placeholder
-    if (maxLength) field.maxLength = maxLength
-    wrap.append(field)
-    return wrap
-  }
-  function syncChecks() {
-    const checksEl = $('taskChecks')
-    if (!checksEl) return
-    const rows = [...checksEl.children]
-    rows.forEach((row,i) => {
-      row.querySelector('strong').textContent = '验收条件 ' + (i+1)
-      row.querySelector('button').hidden = rows.length < 2
-    })
-    if ($('addCheck')) $('addCheck').disabled = rows.length >= 50
-    if ($('pureCheck')) {
-      $('pureCheck').disabled = rows.length !== 1
-      if (rows.length !== 1) $('pureCheck').checked = false
-    }
-  }
-  function addCheck() {
-    const checksEl = $('taskChecks')
-    if (!checksEl) return
-    const row = el('div'), head = el('div'), remove = el('button','移除')
-    row.className = 'form-grid check-entry'
-    head.className = 'row'
-    remove.type = 'button'
-    remove.className = 'sm plain link'
-    remove.onclick = () => { row.remove(); taskDirty = true; syncChecks() }
-    head.append(el('strong'), remove)
-    row.append(head, formField('预期行为','behavior','例如，折扣金额不得超过订单总价',300),
-      formField('测试用例名','test','与测试代码中的用例名一致',500))
-    checksEl.append(row)
-    syncChecks()
-    row.querySelector('input').focus()
-  }
-  if ($('newTask')) $('newTask').onclick = async () => {
-    const form = $('taskForm')
-    if (!form) return
-    if (!form.hidden) {
-      if (!taskDirty || await discard('任务')) closeTaskForm()
-      return
-    }
-    form.hidden = false
-    $('newTask')?.setAttribute('aria-expanded','true')
-    if ($('newTask')) $('newTask').textContent = '收起表单'
-    addCheck()
-    $('taskTitle')?.focus()
-  }
-  if ($('taskForm')) $('taskForm').oninput = () => { taskDirty = true }
-  if ($('addCheck')) $('addCheck').onclick = addCheck
-  if ($('cancelTask')) $('cancelTask').onclick = () => $('newTask')?.click()
-  if ($('taskForm')) $('taskForm').onsubmit = e => e.preventDefault()
-  if ($('createTask')) $('createTask').onclick = () => {
-    if (!$('taskForm')?.reportValidity()) return
-    const checks = [...($('taskChecks')?.children || [])].map(row => ({
-      behavior: row.querySelector('[name=behavior]').value.trim(),
-      test: row.querySelector('[name=test]').value.trim()
-    }))
-    if (new Set(checks.map(c => c.test)).size !== checks.length) return notify('每项验收条件需要不同的用例名。',true)
-    const files = paths($('taskFiles')?.value || '')
-    if (files.length > 50) return notify('授权文件最多 50 个。',true)
-    if ($('pureCheck')?.checked) {
-      if (!files.length) return notify('声明纯函数时请填写目标实现文件。',true)
-      checks[0].pure = true
-    }
-    perform(async () => {
-      await bound('task_start', {title:$('taskTitle')?.value.trim() || '',files,checks})
-      closeTaskForm()
-      pinnedTask = null
-      hideTaskList()
-      await refreshOverview()
-      notify('任务已创建，请按验收条件开发并验证。','ok')
-    })
-  }
-
-  function closeProposal() {
-    $('proposal').hidden = true
-    $('proposalFields').replaceChildren()
-    proposalDefect = null
-    proposalDirty = false
-  }
-  function proposalFields() {
-    const kind = $('proposalKind').value, box = $('proposalFields')
-    box.replaceChildren()
-    const field = (key,label,hint,value = '',multi = false) => {
-      const wrap = formField(label,key,hint,key === 'testName' ? 200 : null,multi)
-      wrap.lastChild.value = value
-      box.append(wrap)
-    }
-    if (kind === 'selection-rule') {
-      field('module','模块相对路径','. 表示项目根目录',proposalDefect.module || '.')
-      field('targets','选测目标（每行一个）','tests/price.test.mjs','',true)
-      field('dirtyFiles','历史样本 · 改动文件（每行一个）','src/price.js','',true)
-      field('expectedTargets','历史样本 · 应执行的测试（每行一个）','tests/price.test.mjs','',true)
-    } else {
-      field('file','目标文件相对路径',kind === 'regression-test' ? 'tests/price.test.mjs' : 'src/price.js')
-      if (kind === 'regression-test') {
-        field('testName','测试用例名','与下方代码中的用例名一致')
-        field('bugCommit','缺陷提交','Git 提交 ID',proposalDefect.bugCommit)
-        field('fixedCommit','修复提交','Git 提交 ID',proposalDefect.fixedCommit)
-      } else field('symbol','共享方法名','calculatePrice')
-      field('content','完整文件内容（应用时写入整个文件）','输入已检查的源代码','',true)
-      box.lastChild.lastChild.className = 'mono'
-    }
-  }
-  async function openProposal(defect) {
-    if (proposalDefect && !await discard('候选')) return
-    proposalDefect = defect
-    if ($('l5PipelineBox')) { $('l5PipelineBox').hidden = false; $('l5PipelineBox').open = true }
-    $('proposalHeading').textContent = '为缺陷登记候选 · ' + (defect.summary || defect.id)
-    $('proposal').hidden = false
-    $('proposalKind').value = 'regression-test'
-    proposalFields()
-    proposalDirty = false
-    $('proposal').scrollIntoView({block:'start'})
-    $('proposalKind').focus()
-  }
-  $('proposal').addEventListener('input', () => { proposalDirty = true })
-  $('proposal').addEventListener('change', () => { proposalDirty = true })
-  $('proposalKind').onchange = proposalFields
-  $('cancelProposal').onclick = async () => {
-    if (!proposalDirty || await discard('候选')) closeProposal()
-  }
-  $('proposal').onsubmit = e => e.preventDefault()
-  $('saveProposal').onclick = () => {
-    if (!$('proposal').reportValidity()) return
-    const args = {action:'propose',kind:$('proposalKind').value,defectId:proposalDefect.id}
-    for (const [name,value] of new FormData($('proposal'))) {
-      args[name] = name === 'content' ? value : value.trim()
-    }
-    if (args.kind === 'selection-rule') {
-      args.targets = paths(args.targets)
-      args.historyCases = [{dirtyFiles:paths(args.dirtyFiles),expectedTargets:paths(args.expectedTargets)}]
-      delete args.dirtyFiles
-      delete args.expectedTargets
-    }
-    perform(async () => {
-      const res = await bound('l5_assets',args)
-      closeProposal()
-      current.l5 = await bound('l5_assets',{action:'summary'})
-      renderL5(current.l5)
-      updateTabIndicators()
-      notify(res.duplicate ? '已存在相同候选。' : '候选已登记，等待重放验证。','ok')
-    })
-  }
-
   function discard(label) {
     return confirmAction({title:'放弃未保存的' + label + '？',body:'继续后将清除当前输入。',confirmLabel:'放弃修改',danger:true})
   }
-  async function editScope(scope) {
-    $('scope').value = editorScope
-    if (scope !== editorScope && settingsDirty && !await discard('检查策略')) return
-    $('scope').value = scope
+  async function editScope() {
     editor()
     tab('settings')
   }
@@ -5979,7 +4936,7 @@
     return !!(sel?.value || inp?.value)
   }
   function hasDraft() {
-    return settingsDirty || modelDirty || taskDirty || proposalDirty || reviewHasDraft()
+    return settingsDirty || modelDirty || taskDirty || reviewHasDraft()
   }
 
   // Event bindings
@@ -6110,7 +5067,7 @@
   $('lookInside').onclick = async () => {
     if (!hasDraft() || await discard('内容')) browse(current.project)
   }
-  $('run').onclick = () => runTests({ once: {} })
+  $('run').onclick = () => runTests({})
   $('runDelivery').onclick = () => runTests({ delivery: true })
   $('runFeedback').onclick = () => runTests({ feedbackOnly: true })
   $('askFailure').onclick = () => {
@@ -6123,11 +5080,6 @@
     await bound('task_verify', { id, revision })
     await refreshOverview()
     notify('任务验证结束，请核对各项验收结果。')
-  })
-  if ($('characterize')) $('characterize').onclick = () => perform(async () => {
-    const { id, revision } = pinnedTask || current.task
-    await bound('task_characterize', { id, revision })
-    await refreshOverview()
   })
   if ($('startTaskChat')) $('startTaskChat').onclick = () => sendToChat(`请在项目「${current.project.name}」中创建一个开发任务：我会说明要实现的功能、允许修改的文件和验收条件，请先调用 task_start。`, { actionLabel: '发送创建任务指令' })
   if ($('searchAssets')) $('searchAssets').onclick = () => searchAssetsPage(false)
@@ -6197,7 +5149,7 @@
     if (!ok) return
     await perform(async () => {
       await bound('project_reset', {})
-      const res = await bound('project_run', { once: undefined })
+      const res = await bound('project_run', {})
       populate(await bound('project_overview', { view: 'full' }), { preserveFilters: true })
       notify(res?.decision === 'pass' ? '保护基线已按当前入口重建并运行通过' : '已重新运行，请查看结果详情', res?.decision === 'pass' ? 'ok' : true)
     })
@@ -6211,8 +5163,7 @@
     notify('')
     $('pending').textContent = '完成后将自动刷新结果'
   })
-  $('configure').onclick = () => { editScope('project'); tab('settings'); highlightElement($('policySection')) }
-  if ($('custom')) $('custom').onclick = () => editScope('once')
+  $('configure').onclick = () => { editScope(); tab('settings'); highlightElement($('policySection')) }
   function syncHistoryPager() {
     const info = $('historyPageInfo'), prev = $('historyPrev'), nxt = $('historyNext')
     if (!info || !prev || !nxt) return
@@ -6412,10 +5363,9 @@ $('checkUpdate').onclick = () => openUpdateChannelPicker()
     const sum = e.target.closest('summary')
     if (!sum) return
     const card = sum.parentElement
-    const map = { toolPacksBox: 'packs', designGoalsBox: 'goals', gateModelBox: 'model' }
+    const map = { gateModelBox: 'model' }
     if (map[card.id]) card.dataset.globalKey = map[card.id]
   })
-  $('scope').onchange = () => editScope($('scope').value)
   $('refresh').onclick = () => current
     ? perform(refreshOverview)
     : loadProjects(true)
@@ -6424,26 +5374,20 @@ $('checkUpdate').onclick = () => openUpdateChannelPicker()
     for (const input of $('fields').querySelectorAll('select,input:enabled')) input.value = ''
     draftId = operationId()
     preview()
-    notify(settingsDirty ? '保存后将使用上一级设置。' : '当前作用域已全部跟随上一级/默认设置', settingsDirty ? false : 'ok')
+    notify(settingsDirty ? '保存后将恢复跟随全局默认设置。' : '当前项目已全部跟随全局/默认设置', settingsDirty ? false : 'ok')
   }
   $('save').onclick = () => {
     const patch = {}
-    const once = $('scope').value === 'once'
     for (const input of $('fields').querySelectorAll('select,input:enabled')) {
       if (!input.reportValidity()) return
       const key = input.id
-      if (input.value === '') {
-        if (!once) patch[key] = null
-      } else if (key === 'foregroundBudgetMs') patch[key] = Number(input.value)
-      else if (key === 'level' || key === 'repairLimit') patch[key] = Number(input.value)
-      else if (key === 'namespaceWarnings' || key === 'autoBaseline' || key === 'taskRepair') patch[key] = input.value === 'true'
+      if (input.value === '') patch[key] = null
+      else if (key === 'foregroundBudgetMs') patch[key] = Number(input.value)
+      else if (key === 'namespaceWarnings' || key === 'autoBaseline') patch[key] = input.value === 'true'
       else patch[key] = input.value
     }
-    if (once) runTests({ once: patch }, true)
-    else {
-      if (!settingsDirty) return notify('当前检查策略没有变化', 'ok')
-      change('settings_update', { patch }, draftId)
-    }
+    if (!settingsDirty) return notify('当前门禁策略没有变化', 'ok')
+    change('settings_update', { patch }, draftId)
   }
 
   $('statusBar').addEventListener('pointerenter', () => { toastPaused = true; if (toastTimer) { clearTimeout(toastTimer); toastTimer = null } })

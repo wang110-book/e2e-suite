@@ -1,6 +1,6 @@
 {
   "name": "e2e-suite",
-  "version": "1.4.9",
+  "version": "1.5.0",
   "description": "Contract-based e2e testing skill family and automated test gate with MCP console for Codex, ChatGPT Apps, Antigravity, and ZCode.",
   "author": {
     "name": "e2e-suite contributors"
@@ -22,7 +22,7 @@
   "interface": {
     "displayName": "测试门禁",
     "composerIcon": "./assets/project-tests.svg",
-    "shortDescription": "自动测试门禁、L3-L5 任务验收与按需测试技能家族",
+    "shortDescription": "自动测试门禁、三模式策略、只读任务验收与按需测试技能家族",
     "longDescription": "一体化测试套件：3 个常驻入口技能 + 19 个按需加载专业测试技能 + 确定性测试门禁与 MCP 控制台，支持 Codex 本地 stdio 与 ChatGPT Apps Streamable HTTP。",
     "developerName": "e2e-suite contributors",
     "category": "Developer Tools",

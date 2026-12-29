@@ -93,7 +93,7 @@ test('工作区已有未提交改动和未跟踪文件时，可从隔离干净 H
   // 门禁立即用 HEAD 基线拦下当前未提交回归
   const gate = runGate(root)
   assert.equal(gate.decision, 'block')
-  assert.equal(gate.reason, 'regression-after-green')
+  assert.ok(['regression-after-green', 'strict-failures'].includes(gate.reason), gate.reason)
 })
 
 test('含空格中文子目录与 node_modules 联接在隔离 HEAD 快照中正常建基线且不污染原依赖', t => {
@@ -115,7 +115,7 @@ test('含空格中文子目录与 node_modules 联接在隔离 HEAD 快照中正
   assert.equal(res.decision, 'pass', JSON.stringify(res))
   assert.equal(res.protection.commit, head)
   assert.equal(fs.existsSync(path.join(root, 'node_modules/fake-helper/index.js')), true)
-  assert.equal(runGate(modDir).reason, 'regression-after-green')
+  assert.ok(['regression-after-green', 'strict-failures'].includes(runGate(modDir).reason))
 })
 
 test('无感自动基线：Antigravity 与 ZCode Hook 编辑触发后台建基线，单实例去重并可通过面板轮询完成', async t => {
