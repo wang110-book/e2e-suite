@@ -110,6 +110,7 @@ test('检查更新：基于最新 tag + 清单计算增量差异（新增/更新
   assert.equal(res.hasUpdate, true)
   assert.equal(res.notes, '修复若干问题')
   assert.ok(res.totalBytes > 0, '应返回待下载总字节数')
+  assert.ok(res.installedBytes > 0, '应返回当前已安装总字节数')
   assert.match(res.tagUrl, /\/tree\/v1\.5\.0$/)
   assert.deepEqual(res.diff.added.map(x => x.path).sort(), ['lib/new.mjs'])
   assert.deepEqual(res.diff.updated.map(x => x.path).sort(), ['.zcode-plugin/plugin.json', 'lib/a.mjs'])
@@ -118,6 +119,7 @@ test('检查更新：基于最新 tag + 清单计算增量差异（新增/更新
   const same = await UPD.checkForPluginUpdate({ pluginRoot: root, fetchImpl: makeFetch({ tags: [{ name: 'v1.4.0' }], manifests: {}, files: {} }) })
   assert.equal(same.ok, true)
   assert.equal(same.hasUpdate, false)
+  assert.ok(same.installedBytes > 0, '已是最新版本时也应返回当前已安装总字节数')
 })
 
 test('增量更新：只写入变化文件、删除旧托管文件、保护用户文件并更新本地清单', async t => {
@@ -233,6 +235,7 @@ test('增量更新：Antigravity 布局把 .antigravity-plugin/plugin.json 映�
   assert.equal(check.hasUpdate, true)
   const res = await UPD.applyPluginUpdate({ pluginRoot: root, tag: 'v1.5.0', fetchImpl })
   assert.equal(res.ok, true, JSON.stringify(res))
+  assert.ok(res.totalBytes > 0, '应用更新结果应返回已同步总字节数')
   assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'plugin.json'), 'utf8')).version, '1.5.0')
   assert.equal(fs.readFileSync(path.join(root, 'lib/a.mjs'), 'utf8'), 'new a')
   assert.equal(fs.existsSync(path.join(root, '.antigravity-plugin')), false)

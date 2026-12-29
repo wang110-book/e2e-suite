@@ -159,8 +159,6 @@ details.fold-sub.failure-group > summary .fail-group-head { display:inline-flex;
 .upd-badge { position:absolute; top:2px; right:2px; width:7px; height:7px; border-radius:var(--radius-full); background:var(--accent); box-shadow:0 0 0 2px var(--paper) }
 #updateDialog { padding:20px 22px 18px; gap:14px }
 #updateDialog .dialog-head { padding-block-end:12px }
-.upd-head-row { display:flex; align-items:center; gap:8px; flex-wrap:wrap }
-.upd-channel-pill { display:inline-flex; align-items:center; gap:5px; font-size:11.5px; font-weight:600; color:var(--accent); background:var(--accent-bg); border:1px solid var(--accent-border); padding:2px 9px; border-radius:var(--radius-full); line-height:1.5 }
 .upd-body { display:flex; flex-direction:column; gap:12px; min-height:120px; max-height:min(68vh,540px); overflow:auto }
 .upd-body > * { flex:none }
 .upd-footer { display:flex; align-items:center; justify-content:space-between; gap:12px; padding-top:12px; border-top:1px solid var(--line); flex-wrap:wrap }
@@ -182,6 +180,9 @@ details.fold-sub.failure-group > summary .fail-group-head { display:inline-flex;
 /* Change stat pills */
 .upd-stats { display:flex; align-items:center; gap:8px; flex-wrap:wrap }
 .upd-stat { display:inline-flex; align-items:center; gap:5px; font-size:12px; font-weight:600; padding:3px 10px; border-radius:var(--radius-full); font-variant-numeric:tabular-nums; border:1px solid var(--line) }
+.upd-stat svg { width:13px; height:13px; flex:none }
+.upd-stat.is-size { color:var(--ink); background:var(--paper); border-color:var(--line-strong) }
+.upd-stat.is-size svg { color:var(--accent) }
 .upd-stat.is-add { color:var(--ok); background:var(--ok-bg); border-color:color-mix(in oklab,var(--ok) 28%,var(--line)) }
 .upd-stat.is-mod { color:var(--accent); background:var(--accent-bg); border-color:var(--accent-border) }
 .upd-stat.is-del { color:var(--danger); background:var(--danger-bg); border-color:color-mix(in oklab,var(--danger) 28%,var(--line)) }
@@ -230,6 +231,10 @@ details.fold-sub.upd-files > summary { font-size:12.5px; font-weight:600; color:
 .upd-state-icon.is-info { background:var(--accent-bg); color:var(--accent); border:1px solid var(--accent-border) }
 .upd-state-icon.is-danger { background:var(--danger-bg); color:var(--danger); border:1px solid color-mix(in oklab,var(--danger) 25%,var(--line)) }
 .upd-state-card h2 { margin:0; font-size:16px; font-weight:700; color:var(--ink); line-height:1.35 }
+.upd-size-row { display:flex; align-items:center; justify-content:center; gap:8px; flex-wrap:wrap; margin-top:2px }
+.upd-size-chip { display:inline-flex; align-items:center; gap:6px; padding:4px 11px; border-radius:var(--radius-full); background:var(--paper); border:1px solid var(--line); font-size:12px; color:var(--muted); font-variant-numeric:tabular-nums }
+.upd-size-chip svg { width:13px; height:13px; color:var(--accent); flex:none }
+.upd-size-chip strong { color:var(--ink); font-weight:600 }
 .upd-state-card p { margin:0; font-size:13px; color:var(--muted); max-width:56ch; line-height:1.6 }
 .upd-state-actions { display:flex; align-items:center; justify-content:center; gap:8px; margin-top:6px; flex-wrap:wrap }
 .upd-hint-code { display:inline-flex; align-items:center; gap:6px; font-size:12px; font-family:ui-monospace,SFMono-Regular,"Cascadia Code",Consolas,monospace; color:var(--ink); background:var(--paper); border:1px solid var(--line); padding:5px 10px; border-radius:var(--radius-xs); margin-top:2px; overflow-wrap:anywhere }

@@ -281,6 +281,25 @@ export function planUpdate(pluginRoot, layout, manifest) {
   return { added, updated, deleted, keptLocal, unchanged, totalBytes }
 }
 
+function measureInstalledBytes(pluginRoot) {
+  let total = 0
+  const walk = dir => {
+    let entries
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }) } catch { return }
+    for (const e of entries) {
+      if (e.name === '.git' || e.name === 'node_modules') continue
+      const abs = path.join(dir, e.name)
+      let st
+      try { st = fs.lstatSync(abs) } catch { continue }
+      if (st.isSymbolicLink()) continue
+      if (st.isDirectory()) walk(abs)
+      else if (st.isFile()) total += st.size
+    }
+  }
+  try { walk(pluginRoot) } catch { return 0 }
+  return total
+}
+
 async function fetchLatestTag(fetchImpl, repo) {
   let nextUrl = `https://api.github.com/repos/${repo}/tags?per_page=${TAGS_PER_PAGE}`
   const seenTags = []
@@ -316,9 +335,10 @@ async function fetchManifest(fetchImpl, repo, tag) {
 export async function checkForPluginUpdate({ pluginRoot = DEFAULT_PLUGIN_ROOT, fetchImpl = globalThis.fetch, repo = DEFAULT_REPO } = {}) {
   const layout = detectPluginLayout(pluginRoot)
   const currentVersion = readInstalledVersion(pluginRoot, layout)
+  const installedBytes = measureInstalledBytes(pluginRoot)
   const repoUrl = `https://github.com/${repo}`
   if (layout === 'source' || layout === 'unknown') {
-    return { ok: true, updatable: false, reason: 'source-repo', layout, currentVersion, hasUpdate: false, repoUrl }
+    return { ok: true, updatable: false, reason: 'source-repo', layout, currentVersion, installedBytes, hasUpdate: false, repoUrl }
   }
   let latestTag
   try { latestTag = await fetchLatestTag(fetchImpl, repo) } catch (e) {
@@ -330,7 +350,7 @@ export async function checkForPluginUpdate({ pluginRoot = DEFAULT_PLUGIN_ROOT, f
   const latestVersion = latestTag.slice(1)
   const tagUrl = `${repoUrl}/tree/${latestTag}`
   if (compareSemver(latestVersion, currentVersion) <= 0) {
-    return { ok: true, updatable: true, layout, currentVersion, latestVersion, latestTag, hasUpdate: false, repoUrl, tagUrl }
+    return { ok: true, updatable: true, layout, currentVersion, installedBytes, latestVersion, latestTag, hasUpdate: false, repoUrl, tagUrl }
   }
   let manifest
   try { manifest = await fetchManifest(fetchImpl, repo, latestTag) } catch (e) {
@@ -353,6 +373,7 @@ export async function checkForPluginUpdate({ pluginRoot = DEFAULT_PLUGIN_ROOT, f
     updatable: true,
     layout,
     currentVersion,
+    installedBytes,
     latestVersion,
     latestTag,
     hasUpdate: true,
@@ -466,7 +487,7 @@ export async function applyPluginUpdate({ pluginRoot = DEFAULT_PLUGIN_ROOT, tag,
       return {
         ok: true, applied: false, reason: 'up-to-date', layout, currentVersion,
         latestVersion: manifest.version, added: 0, updated: 0, deleted: 0, keptLocal: diff.keptLocal.length,
-        restartRequired: false,
+        totalBytes: 0, restartRequired: false,
       }
     }
     try {
@@ -484,6 +505,7 @@ export async function applyPluginUpdate({ pluginRoot = DEFAULT_PLUGIN_ROOT, tag,
       }
       return {
         layout, currentVersion, latestVersion: manifest.version, version: manifest.version, tag,
+        totalBytes: diff.totalBytes || 0,
         ...installFiles(pluginRoot, diff, pendingWrites, {
           schemaVersion: 1, version: manifest.version, tag, layout,
           updatedAt: new Date().toISOString(), files,

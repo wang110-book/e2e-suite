@@ -162,7 +162,6 @@
 
   function renderUpdateChecking() {
     const body = $('updateBody')
-    $('updateTitle').textContent = '检查更新'
     body.replaceChildren()
     const wrap = el('div'); wrap.className = 'upd-skel-wrap'
     const status = el('div'); status.className = 'upd-skel-status'
@@ -177,11 +176,22 @@
     setUpdateFooter({ note: '来源：github.com/wang110-book/e2e-suite', laterText: '取消', apply: null })
   }
 
-  function renderStateCard({ tone, icon, title, desc, code = '', callout = null, actions = [] }) {
+  function makeSizeChip(label, valueText) {
+    const chip = el('span'); chip.className = 'upd-size-chip'
+    chip.append(UPD_ICONS.box(), el('span', label), el('strong', valueText))
+    return chip
+  }
+
+  function renderStateCard({ tone, icon, title, chips = [], desc, code = '', callout = null, actions = [] }) {
     const card = el('div'); card.className = 'upd-state-card'
     const ic = el('div'); ic.className = 'upd-state-icon is-' + tone
     ic.append(icon)
     card.append(ic, el('h2', title))
+    if (chips.length) {
+      const row = el('div'); row.className = 'upd-size-row'
+      for (const chip of chips) row.append(chip)
+      card.append(row)
+    }
     if (desc) card.append(el('p', desc))
     if (code) { const c = el('code', code); c.className = 'upd-hint-code'; card.append(c) }
     if (callout) {
@@ -207,7 +217,6 @@
 
   function renderUpdateError(message, repoUrl) {
     const body = $('updateBody')
-    $('updateTitle').textContent = '检查更新失败'
     const retry = makeActionBtn('重新检查', { primary: true, onClick: () => runCheckUpdate() })
     body.replaceChildren(renderStateCard({
       tone: 'danger',
@@ -224,17 +233,23 @@
     const body = $('updateBody')
     setUpdateBadge(false)
     const isSource = res.updatable === false && res.reason === 'source-repo'
-    $('updateTitle').textContent = isSource ? '源码仓库模式' : '已是最新版本'
     const curVer = res.currentVersion ? 'v' + res.currentVersion : '未知版本'
-    const checked = formatDateShort(res.checkedAt)
     const recheck = makeActionBtn('重新检查', { onClick: () => runCheckUpdate() })
+    const chips = []
+    if (!isSource) {
+      chips.push(makeSizeChip('更新大小', formatBytesCompact(res.counts?.totalBytes || 0)))
+      if (res.installedBytes > 0) chips.push(makeSizeChip('当前版本', formatBytesCompact(res.installedBytes)))
+    } else if (res.installedBytes > 0) {
+      chips.push(makeSizeChip('当前目录', formatBytesCompact(res.installedBytes)))
+    }
     body.replaceChildren(renderStateCard({
       tone: isSource ? 'info' : 'ok',
       icon: isSource ? UPD_ICONS.info() : UPD_ICONS.check(),
       title: isSource ? `当前从源码目录运行（${curVer}）` : `当前已是最新正式版 ${curVer}`,
+      chips,
       desc: isSource
         ? (res.message || '为避免覆盖开发工作区，插件不会原地修改源码目录；请使用 Git 拉取更新。')
-        : (checked ? `已与 GitHub 正式发布核对一致（检查时间：${checked}）。` : '已与 GitHub 正式发布核对一致，无需更新。'),
+        : '',
       actions: isSource ? [] : [recheck],
     }))
     setUpdateFooter({ note: '来源：github.com/wang110-book/e2e-suite', laterText: '完成', apply: null })
@@ -243,7 +258,6 @@
   function renderUpdateAvailable(res, binding) {
     const body = $('updateBody')
     setUpdateBadge(true)
-    $('updateTitle').textContent = '发现新版本'
     body.replaceChildren()
 
     const c = res.counts || { added: 0, updated: 0, deleted: 0, keptLocal: 0, totalBytes: 0 }
@@ -256,6 +270,9 @@
     pair.append(oldV, arrow, newV)
 
     const stats = el('div'); stats.className = 'upd-stats'
+    const sizePill = el('span'); sizePill.className = 'upd-stat is-size'
+    sizePill.append(UPD_ICONS.box(), el('span', '更新大小 ' + formatBytesCompact(c.totalBytes || 0)))
+    stats.append(sizePill)
     const pushStat = (cls, label) => { const s = el('span', label); s.className = 'upd-stat ' + cls; stats.append(s) }
     if (c.added) pushStat('is-add', `+${c.added} 新增`)
     if (c.updated) pushStat('is-mod', `~${c.updated} 更新`)
@@ -269,11 +286,6 @@
       const m1 = el('span'); m1.className = 'upd-meta-item'
       m1.append(UPD_ICONS.clock(), el('span', '发布于 ' + pubDate))
       meta.append(m1)
-    }
-    if (c.totalBytes > 0) {
-      const m2 = el('span'); m2.className = 'upd-meta-item'
-      m2.append(UPD_ICONS.box(), el('span', '需同步 ' + formatBytesCompact(c.totalBytes)))
-      meta.append(m2)
     }
     const m3 = el('span'); m3.className = 'upd-meta-item'
     m3.append(UPD_ICONS.shield(), el('span', '逐文件 SHA-256 校验 · 失败自动回滚'))
@@ -341,7 +353,6 @@
     updatingPlugin = true
     const closeBtn = $('closeUpdateDialog')
     if (closeBtn) closeBtn.disabled = true
-    $('updateTitle').textContent = `正在更新至 v${res.latestVersion}`
     const body = $('updateBody')
     const paint = idx => body.replaceChildren(renderApplyProgress(idx))
     paint(0)
@@ -357,7 +368,6 @@
         return
       }
       setUpdateBadge(false)
-      $('updateTitle').textContent = result.applied ? '更新完成' : '已是最新'
       const c = result.counts || { added: 0, updated: 0, deleted: 0, keptLocal: 0 }
       const summary = result.applied
         ? `已同步至 v${result.version || res.latestVersion}：更新 ${c.updated} 个 · 新增 ${c.added} 个 · 移除 ${c.deleted} 个${c.keptLocal ? ` · 保留本地修改 ${c.keptLocal} 个` : ''}。`
@@ -380,6 +390,9 @@
         tone: 'ok',
         icon: UPD_ICONS.check(),
         title: result.applied ? `已成功更新至 v${result.version || res.latestVersion}` : '当前已是最新',
+        chips: result.applied && c.totalBytes > 0
+          ? [makeSizeChip('已同步大小', formatBytesCompact(c.totalBytes))]
+          : [],
         desc: summary,
         callout: result.restartPolicy === 'host-restart'
           ? { title: `需要重启 ${result.hostName || '宿主平台'} 以生效`, text: '面板界面数据可立即刷新；后端门禁逻辑与自动检查钩子将在重启后加载新版。' }
