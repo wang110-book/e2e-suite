@@ -3,8 +3,8 @@
     <strong class="inline" id="brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 12 5 5L18 6M12 16l2 2 7-8"/></svg></span>e2e-suite<span>测试门禁</span></strong>
     <div class="inline">
       <small id="hostName"></small>
-      <button type="button" class="sm" id="checkUpdate" title="检查 GitHub 最新正式版更新">检查更新<span id="updateBadge" class="upd-badge" hidden aria-hidden="true"></span></button>
-      <button type="button" class="sm" id="openGlobalSettings" title="配置所有项目共用的默认规则和分析模型">全局设置</button>
+      <button type="button" class="sm" id="checkUpdate" title="检查 GitHub 最新正式版更新"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>检查更新<span id="updateBadge" class="upd-badge" hidden aria-hidden="true"></span></button>
+      <button type="button" class="sm" id="openGlobalSettings" title="配置所有项目共用的默认规则和分析模型"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10m4 0h2M4 12h4m4 0h8M4 17h12"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="17" r="2"/></svg>全局设置</button>
       <button type="button" class="plain" id="refresh" title="刷新" aria-label="刷新" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-2 8M20 4v6h-6"/></svg></button>
     </div>
   </header>
@@ -15,37 +15,54 @@
     <button type="button" id="dismissMsg" aria-label="关闭提示" hidden>关闭</button>
   </div>
 
-  <div id="connectError" class="empty-state" hidden>
-    <p id="connectErrorText" class="muted"></p>
-    <button type="button" id="retry" class="primary">重新连接</button>
+  <div id="connectError" hidden>
+    <div class="state-card">
+      <div class="state-icon is-danger is-lg" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3 2.5 20h19L12 3ZM12 9v4M12 17h.01"/></svg></div>
+      <h2>连接项目服务失败</h2>
+      <p id="connectErrorText"></p>
+      <div class="state-card-actions">
+        <button type="button" id="retry" class="primary">重新连接</button>
+      </div>
+    </div>
   </div>
 
   <section id="connectingShell" class="connecting-shell" aria-labelledby="connectingTitle">
     <div class="connecting-head">
       <h1 id="connectingTitle">测试门禁</h1>
-      <span class="connecting-sub">正在载入工作区与运行状态…</span>
+      <span class="connecting-sub">工作区控制台</span>
     </div>
-    <div class="skeleton-bar" aria-hidden="true"></div>
-    <div class="skeleton-list" aria-hidden="true">
-      <div class="skeleton-row"><div class="skeleton-icon"></div><div class="skeleton-lines"><div class="skeleton-line is-title"></div><div class="skeleton-line is-sub"></div></div></div>
-      <div class="skeleton-row"><div class="skeleton-icon"></div><div class="skeleton-lines"><div class="skeleton-line is-short"></div><div class="skeleton-line is-sub"></div></div></div>
-      <div class="skeleton-row"><div class="skeleton-icon"></div><div class="skeleton-lines"><div class="skeleton-line is-title"></div><div class="skeleton-line is-short"></div></div></div>
+    <div class="skel-wrap" aria-hidden="true">
+      <div class="skel-status">
+        <span class="ui-spinner"></span>
+        <span>正在同步项目目录与门禁状态…</span>
+      </div>
+      <div class="skel-box">
+        <div class="skel-line h-lg"></div>
+        <div class="skel-line w-75"></div>
+      </div>
+      <div class="skel-box">
+        <div class="skel-line w-90"></div>
+        <div class="skel-line w-75"></div>
+        <div class="skel-line w-60"></div>
+      </div>
     </div>
   </section>
 
   <section id="chooser" hidden aria-labelledby="chooseTitle">
-    <div class="row">
-      <h1 id="chooseTitle" tabindex="-1">选择项目</h1>
+    <div class="row chooser-head">
+      <div class="chooser-head-left">
+        <h1 id="chooseTitle" tabindex="-1">选择项目</h1>
+        <p id="guide" class="muted"></p>
+      </div>
       <div class="inline">
         <button type="button" id="returnProject" hidden>返回当前项目</button>
         <button type="button" class="primary" id="add"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>添加项目</button>
       </div>
     </div>
-    <p id="guide" class="muted"></p>
     <div id="breadcrumbs" aria-label="目录层级" hidden></div>
-    <div class="row start">
-      <button type="button" class="plain link" id="back" hidden>返回</button>
-      <button type="button" id="useFolder" hidden>选择此目录</button>
+    <div class="row start chooser-nav-actions">
+      <button type="button" class="ghost-btn sm" id="back" hidden>返回</button>
+      <button type="button" class="sm primary" id="useFolder" hidden>选择此目录</button>
     </div>
     <label id="searchBox" class="inline"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/></svg><input type="search" id="search" aria-label="搜索项目名或路径" placeholder="搜索项目名或路径"></label>
     <small id="searchMeta" hidden></small>
@@ -56,9 +73,10 @@
   <div id="console" hidden>
     <aside class="console-rail">
       <div class="workspace-card">
+        <div class="workspace-eyebrow">当前工作区</div>
         <div id="projectHead" class="row">
           <h1 id="title" tabindex="-1"></h1>
-          <button type="button" id="switch">切换项目</button>
+          <button type="button" id="switch"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6Z"/></svg>切换项目</button>
         </div>
         <div class="inline project-path">
           <p id="path" class="muted"></p>
@@ -67,41 +85,32 @@
       </div>
       <div class="tablist-wrap">
         <nav role="tablist" aria-label="测试门禁">
-          <button type="button" role="tab" id="tab-overview" data-tab="overview" aria-controls="overview" aria-selected="true" tabindex="0">总览</button>
-          <button type="button" role="tab" id="tab-history" data-tab="history" aria-controls="history" aria-selected="false" tabindex="-1">运行记录<span id="badge-history" class="badge badge-danger" hidden></span></button>
-          <button type="button" role="tab" id="tab-assetsTab" data-tab="assetsTab" aria-controls="assetsTab" aria-selected="false" tabindex="-1">资产与技能<span id="badge-assets" class="badge" hidden></span></button>
-          <button type="button" role="tab" id="tab-settings" data-tab="settings" aria-controls="settings" aria-selected="false" tabindex="-1">设置<span id="dot-settings" class="dot dot-warn" hidden aria-hidden="true"></span></button>
+          <button type="button" role="tab" id="tab-overview" data-tab="overview" aria-controls="overview" aria-selected="true" tabindex="0"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg><span>总览</span></button>
+          <button type="button" role="tab" id="tab-history" data-tab="history" aria-controls="history" aria-selected="false" tabindex="-1"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>运行记录</span><span id="badge-history" class="badge badge-danger" hidden></span></button>
+          <button type="button" role="tab" id="tab-assetsTab" data-tab="assetsTab" aria-controls="assetsTab" aria-selected="false" tabindex="-1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Zm-8 4.5 8 4.5 8-4.5M12 12v9"/></svg><span>资产与技能</span><span id="badge-assets" class="badge" hidden></span></button>
+          <button type="button" role="tab" id="tab-settings" data-tab="settings" aria-controls="settings" aria-selected="false" tabindex="-1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10m4 0h2M4 12h4m4 0h8M4 17h12"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="17" r="2"/></svg><span>设置</span><span id="dot-settings" class="dot dot-warn" hidden aria-hidden="true"></span></button>
         </nav>
       </div>
     </aside>
 
     <div class="console-content">
-      <section id="globalSettingsView" role="tabpanel" aria-labelledby="tab-settings" hidden></section>
-
       <section id="overview" role="tabpanel" aria-labelledby="tab-overview">
-        <!-- Band 1: Full-width Command Hero -->
+        <!-- Band 1: Updater-aligned Command Hero -->
         <article id="runCard" class="hero-card">
-          <div class="hero-top">
-            <small id="lastLabel">最近一次测试</small>
-            <span id="statusPill" class="pill" hidden></span>
-          </div>
-          <div class="hero-body">
-            <div class="hero-info">
-              <div class="inline result-line">
-                <span id="resultIcon"></span>
-                <p id="result"></p>
-                <button type="button" class="plain link sm" id="latestDetail" hidden>查看详情</button>
-              </div>
-              <p class="muted" id="details"></p>
+          <div class="hero-surface">
+            <div class="hero-top">
+              <small id="lastLabel">最近一次测试</small>
+              <span id="statusPill" class="pill" hidden></span>
             </div>
-            <div class="actions row start" id="runActions">
-              <button type="button" class="primary" id="run"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 4 12 8-12 8Z"/></svg>运行全部测试</button>
-              <button type="button" id="runDelivery" title="按当前 Git 改动运行轻量交付检查">交付检查</button>
-              <button type="button" id="runFeedback" title="快速局部反馈测试">局部反馈</button>
-              <button type="button" id="rebuildBaseline" class="sm primary" hidden>重建保护基线并运行</button>
-              <button type="button" id="lookInside" hidden>浏览子目录</button>
-              <button type="button" id="askFailure" class="plain link" hidden>发到当前对话排查</button>
-              <button type="button" id="explainModes" class="plain link sm" aria-expanded="false" aria-controls="modeHelp">模式说明</button>
+            <div class="hero-main">
+              <span id="resultIcon" class="state-icon is-accent" aria-hidden="true"></span>
+              <div class="hero-copy">
+                <div class="inline result-line">
+                  <p id="result"></p>
+                  <button type="button" class="ghost-btn sm" id="latestDetail" hidden>查看详情</button>
+                </div>
+                <p class="muted" id="details"></p>
+              </div>
             </div>
           </div>
           <div id="runProgress" class="run-progress" hidden>
@@ -129,19 +138,39 @@
           </div>
           <p id="pending" role="status"></p>
           <button type="button" id="resume" hidden>在后台重新运行</button>
-          <div id="modeHelp" class="muted" hidden>
-            <p><b>全部测试</b>：执行项目默认测试入口。</p>
-            <p><b>交付检查</b>：核对当前 Git 改动、新增用例与回归结果。</p>
-            <p><b>局部反馈</b>：优先运行关联测试，无法定位时执行完整入口。</p>
+          <div class="hero-footer">
+            <div class="actions row start" id="runActions">
+              <button type="button" class="primary" id="run"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 4 12 8-12 8Z"/></svg>运行全部测试</button>
+              <button type="button" id="runDelivery" title="按当前 Git 改动运行轻量交付检查">交付检查</button>
+              <button type="button" id="runFeedback" title="快速局部反馈测试">局部反馈</button>
+              <button type="button" id="rebuildBaseline" class="sm primary" hidden>重建保护基线并运行</button>
+              <button type="button" id="lookInside" hidden>浏览子目录</button>
+              <button type="button" id="askFailure" class="plain link" hidden>发到当前对话排查</button>
+            </div>
+            <button type="button" id="explainModes" class="plain link sm" aria-expanded="false" aria-controls="modeHelp">模式说明</button>
+          </div>
+          <div id="modeHelp" class="callout" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>
+            <div>
+              <p><strong>全部测试</strong>：执行项目默认测试入口。</p>
+              <p><strong>交付检查</strong>：核对当前 Git 改动、新增用例与回归结果。</p>
+              <p><strong>局部反馈</strong>：优先运行关联测试，无法定位时执行完整入口。</p>
+            </div>
           </div>
         </article>
 
         <section id="blindSpotCard" class="card blindspot-callout" hidden>
-          <div class="row heading"><strong id="blindSpotTitle">覆盖盲区提示</strong><small id="blindSpotCount"></small></div>
+          <div class="row heading">
+            <span class="inline"><span class="state-icon is-warn is-sm" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3 2.5 20h19L12 3ZM12 9v4M12 17h.01"/></svg></span><strong id="blindSpotTitle">覆盖盲区提示</strong></span>
+            <span id="blindSpotCount" class="pill pill-warn"></span>
+          </div>
           <div id="blindSpotList"></div>
-          <div class="actions row start">
-            <button type="button" id="sendBlindSpot" class="primary sm">发到当前对话补测</button>
-            <button type="button" id="dismissBlindSpot" class="sm">忽略</button>
+          <div class="panel-footer">
+            <span class="panel-foot-note is-accent">补齐高价值盲区可提升拦截稳定性</span>
+            <div class="panel-foot-actions">
+              <button type="button" id="dismissBlindSpot" class="sm">忽略</button>
+              <button type="button" id="sendBlindSpot" class="primary sm">发到当前对话补测</button>
+            </div>
           </div>
         </section>
 
@@ -168,7 +197,7 @@
             <section id="recent" class="card">
               <div class="card-head">
                 <h2>最近运行</h2>
-                <button type="button" class="plain link sm" id="allRuns">查看全部</button>
+                <button type="button" class="ghost-btn sm" id="allRuns">查看全部</button>
               </div>
               <div id="recentRuns"></div>
             </section>
@@ -178,7 +207,7 @@
             <div class="card strategy-card">
               <div class="card-head">
                 <h2>检查策略</h2>
-                <button type="button" class="plain link sm" id="configure">修改</button>
+                <button type="button" class="ghost-btn sm" id="configure">修改</button>
               </div>
               <div id="modeBar" class="mode-bar" aria-label="运行模式：智能 / 标准 / 严格"></div>
               <p id="modeDesc" class="muted"></p>
@@ -223,7 +252,7 @@
                 </div>
               </details>
               <details><summary>最近 50 次检查统计</summary><div id="quality"></div></details>
-              <details id="envStatusBox" class="fold-main"><summary>运行环境与连接状态</summary><div id="hostInfo"></div></details>
+              <details id="envStatusBox"><summary>运行环境与连接状态</summary><div id="hostInfo"></div></details>
             </div>
           </div>
         </div>
@@ -236,7 +265,7 @@
             <label id="sessionFilter" class="inline muted"><input type="checkbox" id="sessionOnly"> 仅本次会话</label>
             <button type="button" id="bulkReviewHistory" class="sm" hidden>模型批量复核</button>
           </div>
-          <button type="button" id="clearFilters" class="plain link sm" hidden>清除筛选</button>
+          <button type="button" id="clearFilters" class="ghost-btn sm" hidden>清除筛选</button>
         </div>
         <details id="range" class="fold-sub">
           <summary>按日期和模块筛选</summary>
@@ -263,7 +292,7 @@
         </details>
         <details id="skillsLibBox" class="fold-main">
           <summary>测试技能库</summary>
-          <div class="row heading actions-end"><button type="button" class="plain link sm" id="sendFamilyChat" hidden>在对话中按序执行</button></div>
+          <div class="row heading actions-end"><button type="button" class="ghost-btn sm" id="sendFamilyChat" hidden>在对话中按序执行</button></div>
           <details id="importSkillBox" class="fold-sub mt-md">
             <summary>导入自定义技能</summary>
             <div class="form-grid">
@@ -274,9 +303,12 @@
               <label>选择 .md 文件（可选）<input id="importSkillFile" type="file" accept=".md,.markdown,text/markdown,text/plain"></label>
               <label>技能内容<textarea id="importSkillContent" rows="5" placeholder="粘贴或上传 SKILL.md 内容…"></textarea></label>
             </div>
-            <div class="actions row start mt-sm">
-              <button type="button" id="reviewImportSkill">审查并生成契约</button>
-              <button type="button" id="confirmImportSkill" class="primary" hidden>确认复制入库</button>
+            <div class="panel-footer mt-md">
+              <span class="panel-foot-note">复制入库前将执行本地安全审查与环依赖校验</span>
+              <div class="panel-foot-actions">
+                <button type="button" id="reviewImportSkill">审查并生成契约</button>
+                <button type="button" id="confirmImportSkill" class="primary" hidden>确认复制入库</button>
+              </div>
             </div>
             <div id="importSkillReport" class="block" hidden></div>
           </details>
@@ -290,16 +322,19 @@
             <span>门禁策略（当前项目）</span>
             <span class="inline"><button type="button" class="settings-jump sm" id="jumpPolicyGlobal">全局设置</button></span>
           </summary>
-          <p class="muted" id="hint"></p>
+          <p class="muted section-sub" id="hint"></p>
           <div id="fields"></div>
           <p id="preview" class="muted" aria-live="polite"></p>
-          <div class="actions row" id="saveBar">
+          <div class="panel-footer" id="saveBar">
             <div class="inline">
               <button type="button" id="reset" title="清除本项目的单独设置，恢复跟随全局默认">恢复跟随全局</button>
               <button id="discardPolicy" type="button" hidden>放弃修改</button>
-              <button id="reloadSettings" type="button" hidden>重新载入</button><span id="dirtyBadge" class="dirty-note" hidden>有未保存修改</span>
+              <button id="reloadSettings" type="button" hidden>重新载入</button>
+              <span id="dirtyBadge" class="dirty-note" hidden>有未保存修改</span>
             </div>
-            <button type="button" class="primary" id="save">保存设置</button>
+            <div class="panel-foot-actions">
+              <button type="button" class="primary" id="save">保存设置</button>
+            </div>
           </div>
           <div id="changes"></div>
         </details>
@@ -313,7 +348,9 @@
 </main>
 
 <dialog id="confirmDialog" closedby="closerequest" aria-labelledby="confirmTitle">
-  <h1 id="confirmTitle"></h1>
+  <div class="dialog-head">
+    <h1 id="confirmTitle"></h1>
+  </div>
   <p id="confirmBody"></p>
   <form method="dialog">
     <button type="button" value="cancel" autofocus>取消</button>

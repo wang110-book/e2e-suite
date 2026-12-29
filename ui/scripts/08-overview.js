@@ -253,7 +253,8 @@
       try { tcCache = (await bound('modules_manage', { action: 'test_cases' })).items || [] } catch { tcCache = [] }
     }
     box.replaceChildren()
-    const search = el('input'); search.placeholder = '搜索用例名或文件…'; search.value = tcQuery; search.style.flex = '1'
+    const toolbar = el('div'); toolbar.className = 'tc-toolbar'
+    const search = el('input'); search.placeholder = '搜索用例名或文件…'; search.value = tcQuery; search.style.width = '100%'
     const chips = el('div'); chips.className = 'chip-row'
     for (const [key, label] of [['all', '全部'], ['protected', '保护基线内']]) {
       const b = el('button', label); b.type = 'button'; b.className = 'sm'
@@ -261,16 +262,18 @@
       b.onclick = () => { tcFilter = key; tcPage = 1; renderTestCasesPanel() }
       chips.append(b)
     }
-    const filterBar = el('div'); filterBar.className = 'row'; filterBar.style.margin = '6px 0'
-    filterBar.append(chips)
-    box.append(search, filterBar)
+    const protCount = tcCache.filter(x => x.protected).length
+    const filterBar = el('div'); filterBar.className = 'row'
+    const countChip = el('span'); countChip.className = 'info-chip'
+    countChip.append(UI_ICONS.box(), el('span', '共 ' + tcCache.length + ' 个用例'), el('strong', '基线 ' + protCount))
+    filterBar.append(chips, countChip)
+    toolbar.append(search, filterBar)
+    box.append(toolbar)
     const filtered = tcCache.filter(x => {
       if (tcFilter === 'protected' && !x.protected) return false
       if (tcQuery && !(x.name + ' ' + x.file).toLowerCase().includes(tcQuery.toLowerCase())) return false
       return true
     })
-    const protCount = tcCache.filter(x => x.protected).length
-    box.append((() => { const p = el('p', `共 ${tcCache.length} 个用例 · 保护基线 ${protCount} 个`); p.className = 'muted'; return p })())
 
     const PAGE = 10
     const pages = Math.max(1, Math.ceil(filtered.length / PAGE))
@@ -284,7 +287,11 @@
       row.onclick = () => openTestCaseDetail(item)
       rows.append(row)
     }
-    if (!rows.children.length) rows.append((() => { const p = el('p', '没有匹配的用例'); p.className = 'muted'; return p })())
+    if (!rows.children.length) {
+      const empty = el('p', '没有匹配的用例'); empty.className = 'muted'
+      empty.style.padding = '18px'; empty.style.textAlign = 'center'
+      rows.append(empty)
+    }
     box.append(rows)
     const pager = el('div'); pager.className = 'pager-bar'
     const prev = el('button', '上一页'); prev.type = 'button'; prev.className = 'sm'; prev.disabled = tcPage <= 1
@@ -298,30 +305,62 @@
 
   async function openTestCaseDetail(item) {
     const body = $('testCaseBody')
-    body.replaceChildren((() => { const p = el('p', '正在加载用例源码…'); p.className = 'muted'; return p })())
+    const skel = el('div'); skel.className = 'skel-wrap'
+    const st = el('div'); st.className = 'skel-status'
+    const sp = el('span'); sp.className = 'ui-spinner'; sp.setAttribute('aria-hidden', 'true')
+    st.append(sp, el('span', '正在加载用例源码…'))
+    const sb = el('div'); sb.className = 'skel-box'
+    for (const cls of ['w-90', 'w-75', 'w-60']) { const l = el('div'); l.className = 'skel-line ' + cls; sb.append(l) }
+    skel.append(st, sb)
+    body.replaceChildren(skel)
     $('testCaseTitle').textContent = item.name.slice(0, 60)
     $('testCaseDialog').showModal?.() || ($('testCaseDialog').open = true)
     try {
       const d = await bound('modules_manage', { action: 'test_case_detail', file: item.file, name: item.name })
-      body.replaceChildren(
-        stat('所在文件', d.file),
-        stat('保护状态', d.protected ? (d.failing ? '保护基线内（历史失败）' : '保护基线保护中') : '未加入保护基线'),
-        stat('测试运行器', d.runner || 'node-test'),
-      )
+      const hero = el('div'); hero.className = 'modal-hero'
+      const hHead = el('div'); hHead.className = 'modal-hero-head'
+      const hIcon = el('span'); hIcon.className = 'state-icon is-sm ' + (d.protected ? (d.failing ? 'is-warn' : 'is-ok') : 'is-info')
+      hIcon.append(UI_ICONS.fileCode())
+      const hCopy = el('div'); hCopy.style.minWidth = '0'; hCopy.style.flex = '1'
+      hCopy.append(el('h3', item.name), el('small', d.file || '路径未知'))
+      hHead.append(hIcon, hCopy)
+      const chips = el('div'); chips.className = 'info-chip-row'
+      chips.append(pill(d.protected ? (d.failing ? '保护基线内（历史失败）' : '保护基线保护中') : '未加入保护基线', d.protected ? (d.failing ? 'warn' : 'ok') : ''))
+      const rChip = el('span'); rChip.className = 'info-chip'
+      rChip.append(UI_ICONS.box(), el('span', '运行器'), el('strong', d.runner || 'node-test'))
+      chips.append(rChip)
+      hero.append(hHead, chips)
+
       const pre = el('pre'); pre.className = 'mono code-block'; pre.style.maxHeight = '360px'; pre.style.overflow = 'auto'
       pre.textContent = d.snippet || ''
-      const cp = el('button', '复制文件路径'); cp.type = 'button'; cp.className = 'sm plain link'
+      const foot = el('div'); foot.className = 'panel-footer mt-md'
+      const note = el('span'); note.className = 'panel-foot-note is-accent'
+      note.append(UI_ICONS.shield(), el('span', '仅只读预览源码，不会修改项目文件'))
+      const acts = el('div'); acts.className = 'panel-foot-actions'
+      const cp = el('button', '复制文件路径'); cp.type = 'button'; cp.className = 'sm'
       cp.onclick = () => copyText(d.file, '已复制文件路径', cp)
-      body.append(pre, cp)
+      acts.append(cp)
+      foot.append(note, acts)
+      body.replaceChildren(hero, pre, foot)
     } catch (e) {
-      const p = el('p', '无法读取用例源码：' + e.message); p.className = 'muted'
-      body.replaceChildren(p)
+      const card = el('div'); card.className = 'state-card'
+      const ic = el('div'); ic.className = 'state-icon is-danger'
+      ic.append(UI_ICONS.alert())
+      card.append(ic, el('h2', '无法读取用例源码'), el('p', e.message || '请稍后重试。'))
+      body.replaceChildren(card)
     }
   }
 
   async function openBaselineDetailModal() {
     const body = $('baselineBody')
-    body.replaceChildren((() => { const p = el('p', '正在加载基线信息…'); p.className = 'muted'; return p })())
+    const skel = el('div'); skel.className = 'skel-wrap'
+    const st = el('div'); st.className = 'skel-status'
+    const sp = el('span'); sp.className = 'ui-spinner'; sp.setAttribute('aria-hidden', 'true')
+    st.append(sp, el('span', '正在加载基线信息…'))
+    const sb = el('div'); sb.className = 'skel-box'
+    for (const cls of ['h-lg', 'w-75', 'w-60']) { const l = el('div'); l.className = 'skel-line ' + cls; sb.append(l) }
+    skel.append(st, sb)
+    body.replaceChildren(skel)
     $('baselineDialog').showModal?.() || ($('baselineDialog').open = true)
     try {
       const [{ detail: cur }, { history }] = await Promise.all([
@@ -330,14 +369,36 @@
       ])
       body.replaceChildren()
       if (!cur) {
-        const p = el('p', '当前尚未建立保护基线。'); p.className = 'muted'
-        body.append(p)
+        const card = el('div'); card.className = 'state-card'
+        const ic = el('div'); ic.className = 'state-icon is-info'
+        ic.append(UI_ICONS.shield())
+        card.append(ic, el('h2', '尚未建立保护基线'), el('p', '开启自动基线或手动点击「运行并建立基线」后，将在此记录受保护用例与历史变更。'))
+        body.append(card)
       } else {
-        body.append(el('h3', '当前使用中的保护基线'),
-          stat('来源提交', String(cur.commit || '').slice(0, 12) + (cur.at ? ' · ' + when(cur.at) : '')),
-          stat('运行器 / 范围', (cur.runner || '') + ' · ' + cur.total + ' 项 · 跳过 ' + (cur.skipped || 0)),
-          stat('保护失败 / 已恢复', `${cur.failing.length} 项历史失败未恢复 · 已恢复 ${cur.recoveredCount || 0} 项`),
-          cur.requirement ? stat('保护说明', cur.requirement) : el('span'))
+        const hero = el('div'); hero.className = 'modal-hero'
+        const hHead = el('div'); hHead.className = 'modal-hero-head'
+        const hIcon = el('span'); hIcon.className = 'state-icon is-sm is-ok'
+        hIcon.append(UI_ICONS.shield())
+        const hCopy = el('div')
+        hCopy.append(el('h3', '当前使用中的保护基线'),
+          el('small', String(cur.commit || '').slice(0, 12) + (cur.at ? ' · ' + when(cur.at) : '')))
+        hHead.append(hIcon, hCopy)
+        const chips = el('div'); chips.className = 'info-chip-row'
+        const mkChip = (label, val) => {
+          const c = el('span'); c.className = 'info-chip'
+          c.append(UI_ICONS.box(), el('span', label), el('strong', val))
+          return c
+        }
+        chips.append(
+          mkChip('运行器', cur.runner || '未知'),
+          mkChip('总计', cur.total + ' 项'),
+          mkChip('跳过', (cur.skipped || 0) + ' 项'),
+        )
+        chips.append(pill(`${cur.failing.length} 项历史失败`, cur.failing.length ? 'warn' : 'ok'))
+        if (cur.recoveredCount) chips.append(pill(`已恢复 ${cur.recoveredCount} 项`, 'ok'))
+        hero.append(hHead, chips)
+        if (cur.requirement) hero.append(stat('保护说明', cur.requirement))
+        body.append(hero)
         renderCaseList(body, cur.caseDetails || [])
       }
       const hFold = el('details'); hFold.className = 'fold-sub'
@@ -350,13 +411,23 @@
           try {
             const { detail: old } = await bound('modules_manage', { action: 'baseline_detail', id: h.historyId })
             if (old) {
-              body.replaceChildren(el('h3', '历史保护基线（已归档，仅供参考）'),
-                stat('来源提交', String(old.commit || '').slice(0, 12) + ' · 建立于 ' + when(old.at)),
-                stat('运行器 / 规模', `${old.runner} · ${old.total} 项`))
-              renderCaseList(body, old.caseDetails || [])
-              const back = el('button', '返回当前基线'); back.type = 'button'; back.className = 'sm'
+              const hero = el('div'); hero.className = 'modal-hero'
+              const hHead = el('div'); hHead.className = 'modal-hero-head'
+              const hIcon = el('span'); hIcon.className = 'state-icon is-sm is-info'
+              hIcon.append(UI_ICONS.clock())
+              const hCopy = el('div')
+              hCopy.append(el('h3', '历史保护基线（已归档，仅供参考）'),
+                el('small', String(old.commit || '').slice(0, 12) + ' · 建立于 ' + when(old.at)))
+              hHead.append(hIcon, hCopy)
+              const chips = el('div'); chips.className = 'info-chip-row'
+              const mkChip = (label, val) => { const c = el('span'); c.className = 'info-chip'; c.append(UI_ICONS.box(), el('span', label), el('strong', val)); return c }
+              chips.append(mkChip('运行器', old.runner || '未知'), mkChip('规模', old.total + ' 项'))
+              hero.append(hHead, chips)
+              const back = el('button', '返回当前基线'); back.type = 'button'; back.className = 'sm ghost-btn mb-sm'
+              back.style.marginBottom = '10px'
               back.onclick = () => openBaselineDetailModal()
-              body.prepend(back)
+              body.replaceChildren(back, hero)
+              renderCaseList(body, old.caseDetails || [])
             }
           } catch (e) {
             notify('读取历史基线失败：' + e.message, true)
@@ -366,25 +437,29 @@
       }
       body.append(hFold)
     } catch (e) {
-      const p = el('p', '读取基线信息失败：' + e.message); p.className = 'muted'
-      body.replaceChildren(p)
+      const card = el('div'); card.className = 'state-card'
+      const ic = el('div'); ic.className = 'state-icon is-danger'
+      ic.append(UI_ICONS.alert())
+      card.append(ic, el('h2', '读取基线信息失败'), el('p', e.message || '请稍后重试。'))
+      body.replaceChildren(card)
     }
   }
 
   function renderCaseList(container, caseDetails) {
     const wrap = el('details'); wrap.className = 'fold-sub'
     wrap.append(el('summary', `基线用例列表（${caseDetails.length}）`))
-    const listBox = el('div')
+    const listBox = el('div'); listBox.className = 'scroll-list'
     const renderRows = q => {
       listBox.replaceChildren()
       const list = caseDetails.filter(x => !q || x.name.toLowerCase().includes(q.toLowerCase()))
       for (const x of list.slice(0, 200)) {
-        const row = el('div'); row.className = 'row'; row.style.padding = '4px 0'; row.style.fontSize = '12px'
-        row.append(el('span', x.name.slice(0, 80)), pill(x.status === 'failing' ? '历史失败' : x.status === 'recovered' ? '已恢复' : '通过', x.status === 'failing' ? 'warn' : 'ok'))
+        const row = el('div'); row.className = 'modal-case-row'
+        const name = el('span', x.name.slice(0, 80)); name.className = 'modal-case-name'
+        row.append(name, pill(x.status === 'failing' ? '历史失败' : x.status === 'recovered' ? '已恢复' : '通过', x.status === 'failing' ? 'warn' : 'ok'))
         listBox.append(row)
       }
     }
-    const search = el('input'); search.placeholder = '搜索基线用例…'; search.style.width = '100%'; search.style.marginBottom = '6px'
+    const search = el('input'); search.placeholder = '搜索基线用例…'; search.style.width = '100%'; search.style.marginBottom = '6px'; search.style.background = 'var(--paper)'
     search.oninput = () => renderRows(search.value)
     wrap.append(search, listBox)
     renderRows('')
@@ -448,8 +523,9 @@
       polFields.append(wrap)
       gInputs[key] = input
     }
-    const polBar = el('div'); polBar.className = 'actions row'
-    const polMsg = el('small', ''); polMsg.style.flex = '1'; polMsg.className = 'muted'
+    const polBar = el('div'); polBar.className = 'panel-footer mt-md'
+    const polMsg = el('span', '修改后立即作为新项目及继承项目的默认策略'); polMsg.className = 'panel-foot-note is-accent'
+    const polActions = el('div'); polActions.className = 'panel-foot-actions'
     const polSave = el('button', '保存全局检查策略'); polSave.type = 'button'; polSave.className = 'primary'
     polSave.onclick = () => {
       const patch = {}
@@ -486,7 +562,8 @@
         notify('全局门禁策略已保存', 'ok')
       })
     }
-    polBar.append(polMsg, polSave)
+    polActions.append(polSave)
+    polBar.append(polMsg, polActions)
     policyCard.append(polFields, polBar)
     body.append(policyCard)
 
@@ -603,11 +680,13 @@
     $('result').dataset.state = r?.decision === 'block' ? 'failed' : r?.testResult || ''
     const tone = runTone(r)
     $('runCard').dataset.tone = tone || 'accent'
-    const signs = {ok:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM8 12l3 3 5-6',
-      danger:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM9 9l6 6m0-6-6 6',
-      warn:'M12 3 2 21h20ZM12 10v4m0 3v.2'}
-    $('resultIcon').className = tone
-    $('resultIcon').replaceChildren(icon(signs[tone] || 'M6 4v16l13-8Z'))
+    $('resultIcon').className = 'state-icon ' + (tone ? 'is-' + tone : 'is-accent')
+    $('resultIcon').replaceChildren(
+      tone === 'ok' ? UI_ICONS.check() :
+      tone === 'danger' ? UI_ICONS.xCircle() :
+      tone === 'warn' ? UI_ICONS.alert() :
+      UI_ICONS.play()
+    )
     $('latestDetail').hidden = !r?.id
     $('lastLabel').title = r?.id || ''
     renderActivity(value)

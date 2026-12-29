@@ -61,11 +61,16 @@
 
     const head = el('div'); head.className = 'detail-header'
     const headLeft = el('div'); headLeft.className = 'detail-header-left'
+    const rTone = runTone(run)
+    const dIcon = el('span'); dIcon.className = 'state-icon is-sm ' + (rTone ? 'is-' + rTone : 'is-info')
+    dIcon.append(rTone === 'ok' ? UI_ICONS.check() : rTone === 'danger' ? UI_ICONS.xCircle() : rTone === 'warn' ? UI_ICONS.alert() : UI_ICONS.info())
+    const headCopy = el('div'); headCopy.className = 'detail-header-copy'
     const titleWrap = el('div'); titleWrap.className = 'detail-title-row'
     const h2 = el('strong', '运行详情'); h2.className = 'detail-title'
-    titleWrap.append(h2, pill(outcome(run), runTone(run)))
+    titleWrap.append(h2, pill(outcome(run), rTone))
     const subInfo = el('small', info(run)); subInfo.className = 'muted'
-    headLeft.append(titleWrap, subInfo)
+    headCopy.append(titleWrap, subInfo)
+    headLeft.append(dIcon, headCopy)
     const toolBtns = el('div'); toolBtns.className = 'detail-toolbar'
     if (run.decision === 'block' || run.testResult === 'failed') {
       const diagBtn = el('button', '失败归因诊断'); diagBtn.type = 'button'; diagBtn.className = 'ghost-btn sm'
@@ -128,7 +133,10 @@
 
     if (run.messages?.length) {
       const fullMsg = run.messages.join(' ')
-      const callout = el('div'); callout.className = 'detail-callout' + (runTone(run) === 'ok' ? ' is-ok' : '')
+      const isOk = runTone(run) === 'ok'
+      const callout = el('div'); callout.className = 'detail-callout' + (isOk ? ' is-ok' : '')
+      callout.append(isOk ? UI_ICONS.check() : UI_ICONS.info())
+      const cBody = el('div'); cBody.className = 'detail-callout-body'
       if (fullMsg.length > 160) {
         const p = el('p', fullMsg.slice(0, 150) + '…')
         const toggle = el('button', '展开完整说明'); toggle.type = 'button'; toggle.className = 'ghost-btn sm'
@@ -138,15 +146,19 @@
           p.textContent = expanded ? fullMsg : fullMsg.slice(0, 150) + '…'
           toggle.textContent = expanded ? '收起说明' : '展开完整说明'
         }
-        callout.append(p, toggle)
+        cBody.append(p, toggle)
       } else {
-        callout.append(el('p', fullMsg))
+        cBody.append(el('p', fullMsg))
       }
+      callout.append(cBody)
       panel.append(callout)
     }
     if (run.referenceOnly) {
       const callout = el('div'); callout.className = 'detail-callout'
-      callout.append(el('p', '注意：本次运行入口与保护基线不一致，结果仅供参考，未修改保护基线。'))
+      callout.append(UI_ICONS.alert())
+      const cBody = el('div'); cBody.className = 'detail-callout-body'
+      cBody.append(el('p', '注意：本次运行入口与保护基线不一致，结果仅供参考，未修改保护基线。'))
+      callout.append(cBody)
       panel.append(callout)
     }
     const diagnostic = current?.qa?.recentDiagnoses?.find(item=>item.runId === run.id)

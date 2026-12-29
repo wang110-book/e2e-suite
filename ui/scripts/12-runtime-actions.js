@@ -346,7 +346,6 @@
   $('dismissMsg').onclick = () => notify('')
   for (const button of document.querySelectorAll('[data-tab]')) {
     button.removeAttribute('aria-pressed')
-    button.prepend(icon(navIcons[button.dataset.tab]))
     button.onclick = () => tab(button.dataset.tab)
   }
   const tablist = document.querySelector('nav[role=tablist]')

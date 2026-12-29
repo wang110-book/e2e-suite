@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
   "root": "e2e-suite",
-  "version": "1.5.2",
-  "tag": "v1.5.2",
-  "generatedAt": "2026-12-29T08:42:07.341Z",
-  "notes": "### 更新弹窗优化\n- **精简「已是最新」状态信息**：当无可用更新时隐藏 `更新大小 0 B` 标签，仅保留当前已安装版本大小（`当前版本`）；「发现新版本」与「更新完成」页继续展示真实更新大小 / 已同步大小。",
+  "version": "1.5.3",
+  "tag": "v1.5.3",
+  "generatedAt": "2026-12-29T09:33:23.575Z",
+  "notes": "### 控制面板全面视觉重构\n- **统一对齐检查更新弹窗设计语言**：抽离并复用双层表层节奏（外层 `var(--paper)` + 内嵌 `var(--surface)`）、圆形语义图标徽章（`.state-icon`）、细边语义标签与信息芯片（`.pill` / `.info-chip`）、图标引导提示条（`.callout`）、统一底栏（`.panel-footer`）与骨架/状态卡（`.skel-*` / `.state-card`），共享统一 Lucide 风格 SVG 图标库。\n- **全视图一致性升级**：重构主状态卡（移除左侧粗彩条改为内嵌状态块与底栏）、总览 KPI 与趋势图、项目选择器、运行记录详情卡头、测试用例与保护基线详情弹窗、项目设置及全局设置页；修复侧栏导航重复图标与 390px 移动分段导航栏间距。\n- **兼容性与无障碍优化**：补充旧版 WebView 的 `prefers-color-scheme: dark` 回退变量并保留宿主动态主题覆盖；将 `<= 768px` 顶栏按钮触控高度提升至 `44px`（`design.py verify` 0 错误、0 建议性警告）。",
   "files": {
     ".antigravity-plugin/plugin.json": {
-      "sha256": "dba9b53e71cd3136a73fb1bcfd72fb19b661a8cbb49ba8b762c41eaa950d7a23",
+      "sha256": "cd229df301805c738e04be8433ab5d8964c9107e9ff9fc8124bf87b94e1b9127",
       "size": 701
     },
     ".codex-plugin/mcp.json": {
@@ -15,7 +15,7 @@
       "size": 187
     },
     ".codex-plugin/plugin.json": {
-      "sha256": "409dbd068ccba163e04cced770077195cc54dddbbd44c303849aa0e04f20188d",
+      "sha256": "0917801d19c899cbff178b958b3c7f3e48ca28476035608e8420e5904e236d6e",
       "size": 1364
     },
     ".mcp.json": {
@@ -23,7 +23,7 @@
       "size": 324
     },
     ".zcode-plugin/plugin.json": {
-      "sha256": "7e691340672792065e96eca4a0c6a7b50a60b62707ca46664d2bc0c8da20e466",
+      "sha256": "f98513dd1dc9caf7e1d3ccb095f635a1b4928ff11578b833db96fef2f7562307",
       "size": 2366
     },
     "assets/project-tests.svg": {
@@ -431,15 +431,15 @@
       "size": 19073
     },
     "mcp/project.html": {
-      "sha256": "13b72526e3b90914115fd8ac99758a290a47b67bacabc99600fc7a51bef22385",
-      "size": 323492
+      "sha256": "351903a1ebc452da3de31ab14e5f48310cbf24c49464ddbea7cac0c8c4923fd3",
+      "size": 345812
     },
     "mcp/project.mjs": {
-      "sha256": "e7448e8ee6658623318818b2bf4d6aa2dce64bd0334beae9402914a6db7c70ea",
+      "sha256": "090059fd856b49bd0a40d5fa700a11cc34150fc422cee42ff28d03a19ba33969",
       "size": 41405
     },
     "mcp/runtime.mjs": {
-      "sha256": "b0ce14bd6001e193a85bd96baa534689c7fe6595611e2e69af7b1506dd696b32",
+      "sha256": "3cc38239c76b250d2bf1bcd1e9a81570f43961bbf302a7fdf06f35c6657f4241",
       "size": 24473
     },
     "mcp/server.mjs": {

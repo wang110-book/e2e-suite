@@ -340,7 +340,9 @@
     }
     box.append(...nodes)
 
-    const actions = el('div'); actions.className = 'actions row'
+    const actions = el('div'); actions.className = 'panel-footer mt-md'
+    const actionLeft = el('div'); actionLeft.className = 'inline'
+    const actionRight = el('div'); actionRight.className = 'panel-foot-actions'
     const saveBtn = el('button', `保存到${scopeLabel}`); saveBtn.type = 'button'; saveBtn.className = 'primary'
     saveBtn.onclick = () => {
       for (const input of [maxCalls, timeoutSec, maxOutputTokens, maxInputChars]) {
@@ -475,8 +477,9 @@
       control.addEventListener('input', syncModelDirty)
       control.addEventListener('change', syncModelDirty)
     }
-    actions.append(testBtn, discardModel)
-    if (resetScopeBtn) actions.append(resetScopeBtn)
-    actions.append(saveBtn)
+    actionLeft.append(testBtn, discardModel)
+    if (resetScopeBtn) actionLeft.append(resetScopeBtn)
+    actionRight.append(saveBtn)
+    actions.append(actionLeft, actionRight)
     box.append(actions, testHint, testResultBox)
   }

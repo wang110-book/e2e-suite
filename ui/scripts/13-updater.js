@@ -33,34 +33,7 @@
     updateApplyTimers = []
   }
 
-  function svgIcon(paths, viewBox = '0 0 24 24') {
-    const ns = 'http://www.w3.org/2000/svg'
-    const s = document.createElementNS(ns, 'svg')
-    s.setAttribute('viewBox', viewBox)
-    s.setAttribute('fill', 'none')
-    s.setAttribute('stroke', 'currentColor')
-    s.setAttribute('stroke-width', '2')
-    s.setAttribute('stroke-linecap', 'round')
-    s.setAttribute('stroke-linejoin', 'round')
-    s.setAttribute('aria-hidden', 'true')
-    for (const d of paths) {
-      const p = document.createElementNS(ns, 'path')
-      p.setAttribute('d', d)
-      s.append(p)
-    }
-    return s
-  }
-
-  const UPD_ICONS = {
-    arrowRight: () => svgIcon(['M5 12h14', 'm13 6 6 6-6 6']),
-    check: () => svgIcon(['m5 12 5 5L20 7']),
-    shield: () => svgIcon(['M12 3 5 6v6c0 5 3.5 8 7 9 3.5-1 7-4 7-9V6l-7-3Z', 'm9.5 12 1.8 1.8 3.7-3.8']),
-    info: () => svgIcon(['M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20Z', 'M12 16v-4', 'M12 8h.01']),
-    alert: () => svgIcon(['M12 3 2.5 20h19L12 3Z', 'M12 9v4', 'M12 17h.01']),
-    clock: () => svgIcon(['M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20Z', 'M12 6v6l4 2']),
-    box: () => svgIcon(['M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z', 'm4 7.5 8 4.5 8-4.5', 'M12 12v9']),
-    refresh: () => svgIcon(['M20 11a8 8 0 1 0 2 5.3', 'M20 4v7h-7']),
-  }
+  const UPD_ICONS = UI_ICONS
 
   function formatBytesCompact(bytes) {
     const n = Number(bytes) || 0

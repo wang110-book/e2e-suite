@@ -77,8 +77,12 @@
     $('searchMeta').hidden = !query
     if (query) $('searchMeta').textContent = '匹配 ' + totalShown + ' 个目录'
     if (!box.childElementCount && (query || browsing)) {
-      const empty = el('p', query ? '没有匹配的目录，请换个关键词。' : '没有可继续浏览的子目录。')
-      empty.className = 'empty-state'
+      const empty = el('div')
+      empty.className = 'state-card mt-sm'
+      const ic = el('div'); ic.className = 'state-icon is-info'
+      ic.append(query ? UI_ICONS.search() : UI_ICONS.folder())
+      empty.append(ic, el('h2', query ? '没有匹配的目录' : '暂无可继续浏览的子目录'),
+        el('p', query ? '换个关键词试试，或清除搜索条件查看完整目录。' : '当前目录下未发现子文件夹。'))
       box.append(empty)
     }
   }
