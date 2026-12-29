@@ -265,9 +265,13 @@ function start(root, session, args) {
   if (!baseline) {
     initialRun = runGate(root, { prepare: true, session, requirement: title, bootstrap: true })
     baseline = protectionFor(root)
-    const empty = !baseline && initialRun.reason === 'no-tests-executed' && initialRun.evidence?.total === 0 &&
-      !assets.tests.length && ['node-test', 'pytest'].includes(initialRun.runner)
-    if (!initialRun.runId || (!empty && (!baseline || initialRun.decision !== 'pass'))) throw Error('无法准备保护基线：' + initialRun.reason)
+    if (['prepare-conflict', 'already-prepared'].includes(initialRun.reason) && baseline && baseline.commit === before.head) {
+      initialRun = null
+    } else {
+      const empty = !baseline && initialRun.reason === 'no-tests-executed' && initialRun.evidence?.total === 0 &&
+        !assets.tests.length && ['node-test', 'pytest'].includes(initialRun.runner)
+      if (!initialRun.runId || (!empty && (!baseline || initialRun.decision !== 'pass'))) throw Error('无法准备保护基线：' + initialRun.reason)
+    }
   }
   const id = Date.now() + '-' + randomUUID()
   const recovered={hashes:assets.hashes,files:new Set()}

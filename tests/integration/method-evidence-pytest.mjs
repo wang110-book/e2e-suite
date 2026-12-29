@@ -108,26 +108,27 @@ test('pytest method evidence belongs to this run; test-only edits do not consume
   assert.equal(next.asset.verifiedRun, first.run.id)
 })
 
-test('pytest invoked-but-failing method stays repairable and the existing repair budget is preserved', t => {
+test('pytest invoked-but-failing method stays repairable and verifies after workspace fix', t => {
   const f = fixture(t, 'pytest', 'direct', { failing: true })
   f.step('verify')
   const red = observe(f, 'failing-invocation')
   assertFullRun(f, red)
-  assert.equal(f.task.state, 'repairable', JSON.stringify(red))
+  assert.equal(f.task.state, 'pending', JSON.stringify(red))
+  assert.equal(f.task.reason, 'manual-repair')
   assert.equal(f.task.used, 0)
   assert.deepEqual(f.task.history.at(-1).missing, [])
   assert.deepEqual(red.run.failing, [f.language.check])
   assert.equal(red.registered.length, 0)
   const testBytes = f.read(f.language.testFile)
-  f.step('repair', { failure: f.language.check, file: f.language.file,
-    before: 'n * 35', after: 'n * 25', reason: 'Restore the required bulk price' })
-  assertVerified(f, observe(f, 'limited-repair'), 1)
-  assert.equal(f.task.attempts, 1)
+  f.write(f.read(f.language.file).replace('n * 35', 'n * 25'), f.language.file)
+  f.step('verify')
+  assertVerified(f, observe(f, 'workspace-fix'), 0)
+  assert.equal(f.task.attempts, 0)
   assert.equal(f.task.externalAttempts, 0)
-  assert.equal(f.task.limit, 2)
+  assert.equal(f.task.limit, 0)
   assert.equal(f.read(f.language.testFile), testBytes)
   f.step('verify')
-  assertVerified(f, observe(f, 'unchanged-reverify'), 1)
+  assertVerified(f, observe(f, 'unchanged-reverify'), 0)
 })
 
 // python -m pytest puts the working directory before PYTHONPATH. A predictable

@@ -248,3 +248,32 @@ test('零测试项目冷却不重复启动，关闭 autoBaseline 禁用自动触
   assert.equal(bigLaunch.budgetMs, 1_200_000)
   for (let i = 0; i < 150 && readAutoBaselineState(bigBudgetRoot)?.state === 'running'; i++) await wait(100)
 })
+
+test('project_overview 触发后台自动基线后立即调用 task_start 不因并发写入冲突报错', async t => {
+  const prev = process.env.E2E_SUITE_AUTO_BASELINE
+  process.env.E2E_SUITE_AUTO_BASELINE = '1'
+  t.after(() => {
+    if (prev === undefined) delete process.env.E2E_SUITE_AUTO_BASELINE
+    else process.env.E2E_SUITE_AUTO_BASELINE = prev
+  })
+
+  const root = tmpProject({
+    'package.json': pkg,
+    'calc.mjs': 'export function add(a, b) { return a + b }\n',
+    'tests/calc.test.mjs': "import test from 'node:test'\nimport assert from 'node:assert/strict'\nimport { add } from '../calc.mjs'\ntest('add', () => assert.equal(add(1, 2), 3))\n",
+  })
+  t.after(() => cleanup(root))
+  const head = commitFixture(root)
+
+  const { call } = connect(root, 'race-check')
+  const ov = call('project_overview')
+  const task = call('task_start', {
+    binding: ov.project.binding,
+    title: '并发基线与开工验证',
+    files: ['calc.mjs'],
+    checks: [{ test: 'add', behavior: '两数相加返回正确和' }],
+  })
+  for (let i = 0; i < 200 && readAutoBaselineState(root)?.state === 'running'; i++) await wait(100)
+  assert.ok(task.protectedCases.includes('add'), JSON.stringify(task.protectedCases))
+  assert.equal(protectionFor(root)?.commit, head)
+})

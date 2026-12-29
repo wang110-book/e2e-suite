@@ -139,10 +139,10 @@ if (DEPLOY_ZCODE) {
     console.log('      → 走正式发布：提交推送后客户端跑 zcode plugins update e2e-suite@e2e-suite');
   } else {
     console.log(`（门禁部署目标：${inst.dir}）`);
-    for (const sub of ['assets', 'lib', 'hooks', 'mcp', 'skills', 'catalog', '.codex-plugin']) {
+    for (const sub of ['assets', 'lib', 'hooks', 'mcp', 'rules', 'skills', 'catalog', '.codex-plugin']) {
       const src = path.join(PKG, sub);
       if (!fs.existsSync(src)) continue;
-      const n = copyTree(src, path.join(inst.dir, sub), { prune: ['lib', 'mcp', 'hooks', 'catalog'].includes(sub) });
+      const n = copyTree(src, path.join(inst.dir, sub), { prune: ['lib', 'mcp', 'hooks', 'rules', 'catalog'].includes(sub) });
       if (n) { console.log(`INSTALL  ${path.relative(ZCODE, path.join(inst.dir, sub))}（${n}）`); changed += n; }
     }
     const prunedZcode = pruneObsoleteDirs(path.join(PKG, 'skills'), path.join(inst.dir, 'skills'));
@@ -165,10 +165,10 @@ if (DEPLOY_AG) {
     console.log(`SKIP  Antigravity 插件（版本不一致：仓库 ${repoVersion} ≠ 已安装 ${installedVer}；确认覆盖请加 --force）`);
   } else {
     console.log(`（Antigravity 部署目标：${AG_DIR}）`);
-    for (const sub of ['assets', 'lib', 'mcp', 'skills', 'catalog']) {
+    for (const sub of ['assets', 'lib', 'mcp', 'rules', 'skills', 'catalog']) {
       const src = path.join(PKG, sub);
       if (!fs.existsSync(src)) continue;
-      const n = copyTree(src, path.join(AG_DIR, sub), { prune: ['lib', 'mcp', 'catalog'].includes(sub) });
+      const n = copyTree(src, path.join(AG_DIR, sub), { prune: ['lib', 'mcp', 'rules', 'catalog'].includes(sub) });
       if (n) { console.log(`INSTALL  antigravity:${sub}（${n}）`); agChanged += n; }
     }
     const pruned = pruneObsoleteDirs(path.join(PKG, 'skills'), path.join(AG_DIR, 'skills'));

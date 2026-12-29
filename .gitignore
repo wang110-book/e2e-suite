@@ -5,3 +5,5 @@ node_modules/
 Thumbs.db
 # 本地隐私覆盖件（如有）永不入库
 private/
+__pycache__/
+design-system/**/.generation
