@@ -1511,7 +1511,7 @@ details.fold-sub.upd-files > summary { font-size:12.5px; font-weight:600; color:
 <script>
   const $ = id => document.getElementById(id)
   const requests = new Map()
-  const app = { appInfo: { name: 'e2e-suite', version: '1.5.1' } }
+  const app = { appInfo: { name: 'e2e-suite', version: '1.5.2' } }
   let sequence = 0, current, ready = false, busy = false, polling = false
   let hostCapabilities = {}, canToggleAuxPane = true
   let selectedTab = 'overview', selectedRunId = null, pollTimer = null, pollCount = 0
@@ -5735,7 +5735,6 @@ details.fold-sub.upd-files > summary { font-size:12.5px; font-weight:600; color:
     const recheck = makeActionBtn('重新检查', { onClick: () => runCheckUpdate() })
     const chips = []
     if (!isSource) {
-      chips.push(makeSizeChip('更新大小', formatBytesCompact(res.counts?.totalBytes || 0)))
       if (res.installedBytes > 0) chips.push(makeSizeChip('当前版本', formatBytesCompact(res.installedBytes)))
     } else if (res.installedBytes > 0) {
       chips.push(makeSizeChip('当前目录', formatBytesCompact(res.installedBytes)))

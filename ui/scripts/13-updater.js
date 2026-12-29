@@ -237,7 +237,6 @@
     const recheck = makeActionBtn('重新检查', { onClick: () => runCheckUpdate() })
     const chips = []
     if (!isSource) {
-      chips.push(makeSizeChip('更新大小', formatBytesCompact(res.counts?.totalBytes || 0)))
       if (res.installedBytes > 0) chips.push(makeSizeChip('当前版本', formatBytesCompact(res.installedBytes)))
     } else if (res.installedBytes > 0) {
       chips.push(makeSizeChip('当前目录', formatBytesCompact(res.installedBytes)))

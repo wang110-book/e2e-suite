@@ -1,6 +1,6 @@
   const $ = id => document.getElementById(id)
   const requests = new Map()
-  const app = { appInfo: { name: 'e2e-suite', version: '1.5.1' } }
+  const app = { appInfo: { name: 'e2e-suite', version: '1.5.2' } }
   let sequence = 0, current, ready = false, busy = false, polling = false
   let hostCapabilities = {}, canToggleAuxPane = true
   let selectedTab = 'overview', selectedRunId = null, pollTimer = null, pollCount = 0

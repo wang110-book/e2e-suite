@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
   "root": "e2e-suite",
-  "version": "1.5.1",
-  "tag": "v1.5.1",
-  "generatedAt": "2026-12-29T08:38:00.404Z",
-  "notes": "### 更新弹窗优化\n- **更新弹窗视觉与信息优化**：弹窗标题统一显示项目名称 `e2e-suite`，移除冗余通道标签与核对时间文案。\n- **更新大小实时展示**：在「已是最新」「发现新版本」「更新完成」页面直接展示本次更新大小 / 已同步大小与当前已安装版本占用大小（`installedBytes` / `totalBytes`）。",
+  "version": "1.5.2",
+  "tag": "v1.5.2",
+  "generatedAt": "2026-12-29T08:42:07.341Z",
+  "notes": "### 更新弹窗优化\n- **精简「已是最新」状态信息**：当无可用更新时隐藏 `更新大小 0 B` 标签，仅保留当前已安装版本大小（`当前版本`）；「发现新版本」与「更新完成」页继续展示真实更新大小 / 已同步大小。",
   "files": {
     ".antigravity-plugin/plugin.json": {
-      "sha256": "eeea89bb4b0775a64e4ba3e2d943d249cfb58259ce20d8ff3322829982c90c51",
+      "sha256": "dba9b53e71cd3136a73fb1bcfd72fb19b661a8cbb49ba8b762c41eaa950d7a23",
       "size": 701
     },
     ".codex-plugin/mcp.json": {
@@ -15,7 +15,7 @@
       "size": 187
     },
     ".codex-plugin/plugin.json": {
-      "sha256": "aa875ed653ee477fe3eb2d769c16a2cc1a420e62b58629fe5cf3e805622b3415",
+      "sha256": "409dbd068ccba163e04cced770077195cc54dddbbd44c303849aa0e04f20188d",
       "size": 1364
     },
     ".mcp.json": {
@@ -23,7 +23,7 @@
       "size": 324
     },
     ".zcode-plugin/plugin.json": {
-      "sha256": "a014cf92763e58788550c680b0bc32c4d706b3e02cca1da24d41de81ca527a2a",
+      "sha256": "7e691340672792065e96eca4a0c6a7b50a60b62707ca46664d2bc0c8da20e466",
       "size": 2366
     },
     "assets/project-tests.svg": {
@@ -431,15 +431,15 @@
       "size": 19073
     },
     "mcp/project.html": {
-      "sha256": "d15b829a940c871db23dd85dd8921c5d0ae485b12610ebf9a7fb8c62373c4973",
-      "size": 323588
+      "sha256": "13b72526e3b90914115fd8ac99758a290a47b67bacabc99600fc7a51bef22385",
+      "size": 323492
     },
     "mcp/project.mjs": {
-      "sha256": "ed86579ea5a52a38524cda0aaf95a4b018ff602a9a4a0bf218d22c1f659c6e62",
+      "sha256": "e7448e8ee6658623318818b2bf4d6aa2dce64bd0334beae9402914a6db7c70ea",
       "size": 41405
     },
     "mcp/runtime.mjs": {
-      "sha256": "69902b2f7e8ccde1288fa9435e38706d6d5feeeb404cae3616af844d90fa57b1",
+      "sha256": "b0ce14bd6001e193a85bd96baa534689c7fe6595611e2e69af7b1506dd696b32",
       "size": 24473
     },
     "mcp/server.mjs": {
