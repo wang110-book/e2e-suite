@@ -199,6 +199,10 @@ async function check(root, session) {
     return result
   }
   if (result.decision === 'unevaluated' && shouldBlockFakeGreen(result.reason, values)) {
+    if (result.duplicate && !hadMarker) {
+      warn('上次检查仍存在未解决项（' + result.reason + '），本轮无新改动，已跳过重复阻塞。')
+      return
+    }
     log(st,'Antigravity 收工检查拦截假绿 '+result.reason)
     return result
   }

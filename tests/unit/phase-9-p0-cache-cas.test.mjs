@@ -4,7 +4,9 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { runGate, stateFor } from '../../e2e-suite/lib/gate-core.mjs'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import { runGate, stateFor, markEdit, checkNamespace, explicitSuiteFiles } from '../../e2e-suite/lib/gate-core.mjs'
 import { FULL_PASSED_DELIVERY_ESCALATIONS, computeTreeDigest, isIgnorableUntrackedFile, workspaceEnvKey } from '../../e2e-suite/lib/smart-schedule.mjs'
 import { semanticPackageJsonHash, computeTrackedConfigHash, updateFileCache, planFromFileCache, discoverTestFiles } from '../../e2e-suite/lib/test-cache.mjs'
 import { changeSettings, settingsFor } from '../../e2e-suite/lib/project-store.mjs'
@@ -196,4 +198,127 @@ test('discoverTestFiles uses git ls-files and respects .gitignore', () => {
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('explicit sibling package.json test scripts (parsed via shell-quote) exempt custom-named test files', () => {
+  withIsolatedHome(() => {
+    const dir = makeRepo({
+      'package.json': JSON.stringify({
+        type: 'module',
+        scripts: {
+          test: 'node --test',
+          'test:pytest': 'node --test tests/integration/custom_py.mjs',
+        },
+      }),
+      'tests/real.test.mjs': "import test from 'node:test'; test('real', () => {})\n",
+      'tests/integration/custom_py.mjs': "import test from 'node:test'; test('custom', () => {})\n",
+    })
+    try {
+      const explicit = explicitSuiteFiles(dir)
+      assert.ok(explicit.has('tests/integration/custom_py.mjs'))
+      assert.equal(checkNamespace('tests/integration/custom_py.mjs', {
+        content: "import test from 'node:test'; test('custom', () => {})\n",
+        explicitFiles: explicit,
+      }), null)
+
+      markEdit(dir, 'tests/integration/custom_py.mjs')
+      const clean = runGate(dir, { force: true, full: true })
+      assert.equal(clean.decision, 'pass', JSON.stringify(clean))
+      assert.equal(clean.reason, 'green')
+      assert.deepEqual(clean.nsWarnings || [], [])
+
+      fs.writeFileSync(path.join(dir, 'tests/_tmp_probe.mjs'), "import test from 'node:test'; test('probe', () => {})\n")
+      markEdit(dir, 'tests/_tmp_probe.mjs')
+      const bad = runGate(dir, { force: true, full: true })
+      assert.equal(bad.decision, 'unevaluated', JSON.stringify(bad))
+      assert.equal(bad.reason, 'tests-not-discovered')
+      assert.equal(bad.nextAction?.action, 'remove-or-rename-temp-tests')
+      assert.deepEqual(bad.evidence?.missing, ['tests/_tmp_probe.mjs'])
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+test('deterministic unevaluated (tests-not-discovered) is CAS-memoized and avoids repeated background-handoff', () => {
+  withIsolatedHome(() => {
+    const dir = makeRepo({
+      'package.json': JSON.stringify({ type: 'module', scripts: { test: 'node --test' } }),
+      'tests/real.test.mjs': "import test from 'node:test'; test('real', () => {})\n",
+    })
+    try {
+      fs.writeFileSync(path.join(dir, 'tests/_tmp_probe.mjs'), "import test from 'node:test'; test('probe', () => {})\n")
+      markEdit(dir, 'tests/_tmp_probe.mjs')
+      const first = runGate(dir, { force: true, full: true })
+      assert.equal(first.decision, 'unevaluated', JSON.stringify(first))
+      assert.equal(first.reason, 'tests-not-discovered')
+
+      // Simulate unchanged workspace with no new edits (even with allowBackgroundHandoff enabled)
+      const second = runGate(dir, { allowBackgroundHandoff: true })
+      assert.equal(second.decision, 'unevaluated', JSON.stringify(second))
+      assert.equal(second.reason, 'tests-not-discovered')
+      assert.equal(second.duplicate, true)
+      assert.equal(second.reused, true)
+      assert.equal(second.reuseRunId, first.runId)
+
+      // Removing the undiscoverable file invalidates the memoized key and passes
+      fs.rmSync(path.join(dir, 'tests/_tmp_probe.mjs'))
+      markEdit(dir, 'tests/real.test.mjs')
+      const fixed = runGate(dir, { force: true, full: true })
+      assert.equal(fixed.decision, 'pass', JSON.stringify(fixed))
+      assert.equal(fixed.reason, 'green')
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+test('antigravity Stop hook skips duplicate blocking on unchanged strict fake-green without edit marker', () => {
+  withIsolatedHome((home) => {
+    const dir = makeRepo({
+      'package.json': JSON.stringify({ type: 'module', scripts: { test: 'node --test' } }),
+      'app.mjs': 'export const ok = 1\n',
+    })
+    try {
+      fs.writeFileSync(path.join(dir, 'app.mjs'), 'export const ok = 2\n')
+      const cfg = settingsFor(dir, 's1')
+      changeSettings(dir, 's1', { revision: cfg.revision, operationId: 'strict-1', patch: { gateMode: 'strict', autoBaseline: false } })
+      const hook = fileURLToPath(new URL('../../e2e-suite/hooks/antigravity.mjs', import.meta.url))
+      const convId = 'e3d50d70-90db-4d58-b76a-d30f2809106b'
+      const runStop = () => spawnSync(process.execPath, [hook], {
+        cwd: dir,
+        env: { ...process.env, E2E_SUITE_HOME: home, E2E_SUITE_SESSION_ID: 's1' },
+        input: JSON.stringify({
+          hookEventName: 'Stop',
+          conversationId: convId,
+          rootConversationId: convId,
+          cwd: dir,
+          workspacePaths: [dir],
+          executionNum: 0,
+          continuationActive: false,
+          fullyIdle: true,
+          terminationReason: 'NO_TOOL_CALL',
+        }),
+        encoding: 'utf8',
+        windowsHide: true,
+      })
+
+      // First run with marker blocks strictly (no-tests-executed)
+      markEdit(dir, 'app.mjs')
+      const first = runStop()
+      assert.equal(first.status, 0, first.stderr)
+      const firstJson = JSON.parse(first.stdout)
+      assert.equal(firstJson.decision, 'continue', first.stdout)
+
+      // Clear marker to simulate pure Q&A follow-up turn with zero new edits
+      try { fs.unlinkSync(stateFor(dir).markerPath) } catch {}
+      const second = runStop()
+      assert.equal(second.status, 0, second.stderr)
+      const secondJson = JSON.parse(second.stdout)
+      assert.notEqual(secondJson.decision, 'continue', second.stdout)
+      assert.match(second.stderr, /已跳过重复阻塞/)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })

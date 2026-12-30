@@ -123,6 +123,7 @@ try {
     ])
     const workspace = process.env.ZCODE_PROJECT_DIR || process.env.CLAUDE_PROJECT_DIR || projectRoot
     const session = hostSession() || input.session_id || input.sessionId
+    const hadMarker = fs.existsSync(st.markerPath)
     // 门禁自身崩溃绝不能变成会话阻塞（"门禁坏了不卡人"）：未捕获异常按 unevaluated 处理。
     let r
     try {
@@ -159,6 +160,10 @@ try {
     }
     const fakeGreenBlock = r.decision === 'unevaluated' && shouldBlockFakeGreen(r.reason, policyValues)
     const humanConfirmBlock = r.decision === 'unevaluated' && isCleanHumanDecision(r)
+    if (r.duplicate && !hadMarker && (fakeGreenBlock || humanConfirmBlock)) {
+      process.stderr.write(`[test-gate] 上次检查仍存在未解决项（${r.reason}），本轮无新改动，已跳过重复阻塞。\n`)
+      process.exit(0)
+    }
     if (r.repeatOf) {
       const hardBlock = r.decision === 'block' || fakeGreenBlock || humanConfirmBlock
       process.stderr.write(`[test-gate] 重复问题（${r.reason}）· ${hardBlock ? '仍拦截' : r.pending ? '未通过验证' : '仍有已知失败'}，详见运行记录 ${r.runId}\n`)

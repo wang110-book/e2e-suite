@@ -32,6 +32,7 @@ import {redactDiagnostic} from './diagnostics.mjs'
 import { inheritedCoverage, stageSubsetCoverage } from './continuity.mjs'
 import { testNames } from './task-assets.mjs'
 import { parseJsAst } from './code-ast.mjs'
+import { parse as parseShell } from './vendor/shell-quote.mjs'
 import { getGitStatusSync, invalidateGitStatusCache, readGitHeadFast } from './git-status-cache.mjs'
 import {
   computeTrackedConfigHash,
@@ -89,6 +90,13 @@ import {
 const UNITTEST_RUNNER_PATH = fileURLToPath(new URL('./e2e_unittest_runner.py', import.meta.url))
 const CLI_PATH = fileURLToPath(new URL('./gate-cli.mjs', import.meta.url))
 const REUSABLE_PASSED_BLOCK_REASONS = new Set(['frozen-test', 'assertion-review', 'runner-changed', 'expectation-conflict'])
+const REUSABLE_DETERMINISTIC_UNEVALUATED = new Set([
+  'tests-not-discovered',
+  'no-tests-executed',
+  'missing-test-summary',
+  'coverage-reduced',
+  'runner-changed',
+])
 
 const ANCHORS = ['package.json', 'pyproject.toml', 'setup.py', 'requirements.txt', 'pytest.ini', 'tox.ini', 'setup.cfg', 'Cargo.toml',
   'go.mod', 'CMakeLists.txt', 'Makefile', 'makefile', 'build.ninja', 'meson.build']
@@ -350,6 +358,40 @@ export function planSmartMilestone({
   return { action: 'closure', escalationReason: null, targets: stale }
 }
 
+export function explicitSuiteFiles(projectRoot, opts = {}) {
+  const out = new Set()
+  if (!projectRoot) return out
+  let pkg
+  try {
+    pkg = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf8'))
+  } catch {
+    return out
+  }
+  const scripts = pkg?.scripts
+  if (!scripts || typeof scripts !== 'object') return out
+  const onlyDefault = opts.onlyDefault === true
+  for (const [key, cmd] of Object.entries(scripts)) {
+    if (typeof cmd !== 'string' || !cmd.trim()) continue
+    if (onlyDefault) {
+      if (key !== 'test') continue
+    } else if (key === 'test' || !/^(?:test|e2e|spec|verify)(?:[:_-]|$)/i.test(key)) {
+      continue
+    }
+    let tokens
+    try { tokens = parseShell(cmd) } catch { continue }
+    for (const tok of tokens) {
+      if (typeof tok !== 'string' || !tok || tok.startsWith('-')) continue
+      const norm = tok.replace(/\\/g, '/').replace(/^\.\//, '')
+      if (!norm || norm.startsWith('..') || path.isAbsolute(norm) || path.win32.isAbsolute(norm)) continue
+      try {
+        const full = path.join(projectRoot, norm)
+        if (fs.existsSync(full) && fs.statSync(full).isFile()) out.add(norm)
+      } catch {}
+    }
+  }
+  return out
+}
+
 export function checkNamespace(rel, opts = {}) {
   if (process.env.TEST_GATE_NS === '0') return null
   const r = rel.replace(/\\/g, '/')
@@ -370,6 +412,7 @@ export function checkNamespace(rel, opts = {}) {
       fix: '按 test-namespace 技能（e2e-suite:test-namespace）放置：移到 tests/<层级>/，层级选 unit/api/e2e/ui' }
   }
   if (NS_ROOT.test(r) && !NS_EXEMPT.test(r) && !namedTest && isTest) {
+    if (opts.explicitFiles?.has(r)) return null
     const tempHint = TEMP_PROBE_FILE.test(r)
       ? '若为临时调试/探针脚本请直接删除或移出 tests/；若为正式测试请改名为可发现文件名（如 *.test.* 或 test_*.py）'
       : '按 test-namespace 技能改名：JS 用 *.test.*、Python 用 test_*.py；若它不是测试（mock/工厂/辅助），移到 tests/mocks、tests/factories 或 tests/harness/'
@@ -455,7 +498,8 @@ export function markEdit(projectRoot, filePath) {
   let hygieneWarnings = []
   if (inside) {
     const content = readSampleIfSource(abs)
-    nsWarning = content === null ? checkNamespace(rel) : checkNamespace(rel, { content })
+    const explicitFiles = explicitSuiteFiles(projectRoot)
+    nsWarning = content === null ? checkNamespace(rel, { explicitFiles }) : checkNamespace(rel, { content, explicitFiles })
     if (content !== null && process.env.TEST_GATE_HYGIENE !== '0') {
       try { hygieneWarnings = inspectTestHygiene(projectRoot, rel, content) } catch { hygieneWarnings = [] }
     }
@@ -1313,10 +1357,12 @@ function dirtyPaths(root, st, context) {
 
 function expectedTests(root, files, runner) {
   if (!['node-test', 'pytest', 'unittest', 'vitest', 'jest'].includes(runner)) return []
+  const explicit = explicitSuiteFiles(root)
   return files.filter(f => {
     const name = path.basename(f)
     if (!((runner === 'pytest' || runner === 'unittest') ? name.endsWith('.py') : /\.[cm]?[jt]sx?$/i.test(name))) return false
     if (NS_EXEMPT.test(f) || (!NS_ROOT.test(f) && !NS_TEST_PY.test(name) && !NS_TEST_JS.test(name))) return false
+    if (!NS_TEST_JS.test(name) && !NS_TEST_PY.test(name) && explicit.has(f.replace(/\\/g, '/'))) return false
     const text = readSampleIfSource(path.join(root, f))
     return text !== null && looksLikeTestContent(text, name)
   })
@@ -1518,6 +1564,7 @@ export function runGate(projectRoot, options = {}) {
           (decision === 'unevaluated' && scope === 'full' && (FULL_PASSED_DELIVERY_ESCALATIONS.has(reason) || reason === 'assertion-review')) ||
           (decision === 'block' && scope === 'full' && REUSABLE_PASSED_BLOCK_REASONS.has(reason))
         )) ||
+        (decision === 'unevaluated' && scope === 'full' && REUSABLE_DETERMINISTIC_UNEVALUATED.has(reason)) ||
         (decision === 'block' && reason === 'frozen-test' && (testResult === 'passed' || testResult === 'not-run')))
       if (canPersistVerified) {
         runData.verifiedKey = context.verifiedKey
@@ -1852,10 +1899,13 @@ function evaluateGate(projectRoot, context) {
     context.runnerChangedBypass = true
     context.runnerChangedMessage = rcMsg
   }
-  if (policy.values.namespaceWarnings) nsWarnings = [...new Set(dirtyFiles.map(f => {
-    const content = readSampleIfSource(path.join(projectRoot, f))
-    return content === null ? checkNamespace(f) : checkNamespace(f, { content })
-  }).filter(Boolean))]
+  if (policy.values.namespaceWarnings) {
+    const explicitFiles = explicitSuiteFiles(projectRoot)
+    nsWarnings = [...new Set(dirtyFiles.map(f => {
+      const content = readSampleIfSource(path.join(projectRoot, f))
+      return content === null ? checkNamespace(f, { explicitFiles }) : checkNamespace(f, { content, explicitFiles })
+    }).filter(Boolean))]
+  }
   if (nsWarnings.length) log(st, `命名空间警告 ${nsWarnings.length} 条：${nsWarnings.map(w => w.code).join(',')}`)
   if (!plan) {
     if (!ci) clearMarker()
@@ -2017,6 +2067,7 @@ function evaluateGate(projectRoot, context) {
       (s.decision === 'unevaluated' && s.scope === 'full' && (FULL_PASSED_DELIVERY_ESCALATIONS.has(s.reason) || s.reason === 'assertion-review')) ||
       (s.decision === 'block' && s.scope === 'full' && REUSABLE_PASSED_BLOCK_REASONS.has(s.reason))
     )) ||
+    (s.decision === 'unevaluated' && s.scope === 'full' && REUSABLE_DETERMINISTIC_UNEVALUATED.has(s.reason)) ||
     (s.decision === 'block' && s.reason === 'frozen-test' && (s.testResult === 'passed' || s.testResult === 'not-run'))
   ))
 
@@ -2040,6 +2091,21 @@ function evaluateGate(projectRoot, context) {
         ...(prev.protectedFile ? { protectedFile: prev.protectedFile } : {}),
         ...(prev.nextAction ? { nextAction: prev.nextAction } : {}),
         messages: [...(prev.messages || []), `工作区内容与上次检查完全一致（${prev.reason}，无新增改动），已跳过重复跑测。`],
+      })
+    }
+    if (prev.decision === 'unevaluated' && REUSABLE_DETERMINISTIC_UNEVALUATED.has(prev.reason)) {
+      return R('unevaluated', prev.reason, {
+        duplicate: true,
+        reused: true,
+        repeatOf: prev.id,
+        runId: prev.id,
+        testResult: prev.testResult || 'unknown',
+        runner: plan.runner,
+        reuseRunId: prev.id,
+        ...(prev.evidence ? { evidence: prev.evidence } : {}),
+        ...(prev.missingCases ? { missingCases: prev.missingCases } : {}),
+        ...(prev.nextAction ? { nextAction: prev.nextAction } : {}),
+        messages: [...(prev.messages || []), `工作区内容与上次检查完全一致（${prev.reason}，无新增改动），已跳过重复全量跑测。`],
       })
     }
     return R('unevaluated', 'verified-unchanged', {
@@ -2069,6 +2135,8 @@ function evaluateGate(projectRoot, context) {
   // 快路径：检查最近 5 条运行记录中是否存在匹配内容指纹 / 树摘要且满足当前模式要求的已绿快照
   const staleMarkerAllowed = !canReuseVerified && !requireFull && context.verifiedKey && !force && !ci && !context.prepare &&
     !context.taskId && !context.explicitDelivery && !context.feedbackOnly && !injectedPlan && fs.existsSync(st.markerPath)
+  const allowDeterministicReuse = Boolean(context.verifiedKey && !force && !ci && !context.prepare &&
+    !context.taskId && !context.explicitDelivery && !context.feedbackOnly && !injectedPlan)
   const reuseModeSatisfied = prev => {
     if (!prev) return false
     const prevScope = prev.scope
@@ -2077,14 +2145,15 @@ function evaluateGate(projectRoot, context) {
     if (gateMode === 'standard') return prevScope === 'full'
     return prevScope === 'full' || prev.schedule?.reason === 'smart-milestone-closure' || prev.reason === 'frozen-test'
   }
-  if (canReuseVerified || staleMarkerAllowed || (context.committedEdit && context.treeDigest && !force && !ci && !context.prepare && !context.taskId && !injectedPlan)) {
+  if (canReuseVerified || staleMarkerAllowed || allowDeterministicReuse || (context.committedEdit && context.treeDigest && !force && !ci && !context.prepare && !context.taskId && !injectedPlan)) {
     const recentSummaries = listRuns(context.workspace || projectRoot, { limit: 5 }).items || []
     for (const prevSummary of recentSummaries) {
       const eligibleSummary = canReuseVerified || (context.committedEdit && context.treeDigest)
         ? (isReusablePrevSummary(prevSummary) && (prevSummary.scope === 'full' || prevSummary.reason === 'frozen-test' || (gateMode === 'smart' && prevSummary.schedule?.reason === 'smart-milestone-closure')))
-        : (prevSummary?.decision === 'block' && REUSABLE_PASSED_BLOCK_REASONS.has(prevSummary?.reason) &&
+        : ((staleMarkerAllowed && prevSummary?.decision === 'block' && REUSABLE_PASSED_BLOCK_REASONS.has(prevSummary?.reason) &&
             ((prevSummary.scope === 'full' && prevSummary.testResult === 'passed') ||
-             (prevSummary.reason === 'frozen-test' && (prevSummary.testResult === 'passed' || prevSummary.testResult === 'not-run'))))
+             (prevSummary.reason === 'frozen-test' && (prevSummary.testResult === 'passed' || prevSummary.testResult === 'not-run')))) ||
+           (allowDeterministicReuse && prevSummary?.decision === 'unevaluated' && prevSummary?.scope === 'full' && REUSABLE_DETERMINISTIC_UNEVALUATED.has(prevSummary?.reason)))
       if (!eligibleSummary) continue
       let prev = null
       try { prev = runDetail(context.workspace || projectRoot, prevSummary.id) } catch {}
@@ -2098,7 +2167,9 @@ function evaluateGate(projectRoot, context) {
         reuseModeSatisfied(prev)
       )
       const sameBgCardFiles = (() => {
-        if (!(prev?.trigger === 'background-card' && prev?.scope === 'full' && prev?.testResult === 'passed' &&
+        const bgReusable = prev?.testResult === 'passed' ||
+          (prev?.decision === 'unevaluated' && REUSABLE_DETERMINISTIC_UNEVALUATED.has(prev?.reason))
+        if (!(prev?.trigger === 'background-card' && prev?.scope === 'full' && bgReusable &&
           prev?.commit === context.commit && prev?.runner === plan.runner && prev?.module === moduleRel &&
           prev?.verifiedFiles && fileHashes)) return false
         if ((prev.protection?.id || null) !== (protection?.id || null)) return false
@@ -2517,6 +2588,34 @@ function estimateExpectedTotal(projectRoot, workspace, protection, selection, ex
       testStep = { ...plan.test, ...(frozenSel.cmd ? { cmd: frozenSel.cmd } : {}), args: frozenSel.args }
       context.schedule.reason = 'frozen-test-preflight'
       log(st, `frozen-test 前置快检：仅跑 ${existingFrozen.join(', ')}（跳过无关 ${allForFrozen.length - existingFrozen.length} 个文件）`)
+    }
+  }
+
+  // 静态 Fail-Fast：命名明显不可被默认运行器发现且未被任何脚本引用的测试文件，在拉起全量或后台交接前立即阻断
+  if (!ci && !context.prepare && !context.taskId && !injectedPlan && !context.feedbackOnly &&
+      ['node-test', 'pytest'].includes(plan.runner) && expected.length > 0) {
+    const defaultExplicit = plan.runner === 'node-test' ? explicitSuiteFiles(projectRoot, { onlyDefault: true }) : new Set()
+    const staticUndiscovered = expected.filter(f => {
+      const norm = f.replace(/\\/g, '/')
+      const base = path.posix.basename(norm)
+      return plan.runner === 'node-test'
+        ? (!NS_TEST_JS.test(base) && !defaultExplicit.has(norm))
+        : !NS_TEST_PY.test(base)
+    })
+    if (staticUndiscovered.length > 0) {
+      evidence = { total: null, skipped: 0, missing: staticUndiscovered }
+      const hasTemp = staticUndiscovered.some(f => TEMP_PROBE_FILE.test(f))
+      const hint = hasTemp
+        ? `请删除或移出 tests/ 中的临时探针/调试脚本（${staticUndiscovered.slice(0, 3).join(', ')}），或改名为 *.test.* 后重跑。`
+        : `请将未被发现的文件（${staticUndiscovered.slice(0, 3).join(', ')}）改名为测试框架可识别的文件名或移出 tests/ 后重跑。`
+      return R('unevaluated', 'tests-not-discovered', {
+        runner: plan.runner,
+        scope: 'full',
+        testResult: 'unknown',
+        evidence,
+        messages: [`无法确认测试结果（tests-not-discovered），缺少执行证据：${staticUndiscovered.join(', ')}；${hint}`],
+        nextAction: { action: hasTemp ? 'remove-or-rename-temp-tests' : 'fix-test-discovery', files: staticUndiscovered.slice(0, 10), hint },
+      })
     }
   }
 
