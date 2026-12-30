@@ -3,6 +3,16 @@
 按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 格式，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 记录本插件**对外行为**的变化；内部重构与测试补充不单列。
 
+## 1.6.2 — 2026-12-30
+
+### 核心架构分层解耦
+- **抽离 5 个无环轻量底层模块**：从 `task-assets.mjs`、`project-store.mjs`、`gate-core.mjs` 抽离 `gate-namespace.mjs`（0 依赖）、`fs-utils.mjs`（1 依赖）、`store-primitives.mjs`（1 依赖）、`runner-detect.mjs` 与 `gate-state.mjs`；原入口保持 100% 向后兼容重导出，`gate-core.mjs` 从 3,304 行精简至 2,169 行（-34%），`task-assets.mjs` 源码直接引用方从 30 降至 9（-70%）。
+- **消除循环依赖**：通过 `registerRunGate()` 解除 `gate-core ↔ baseline-advance` 双向引用，全仓静态循环依赖清零。
+
+### 测试解耦与架构守护
+- **单测高扇出清零**：完成全部高扇出单测拆分与集成用例归位，`high-import-fanout` 警告从 16 降至 0（单测最大本地导入数 16 → 4），CI 引用路径全部原位保留。
+- **长期架构守卫**：新增 `tests/unit/decoupled-layers.test.mjs` 守护公开契约、模块层级边界与无环约束；托管清单更新至 132 个文件。
+
 ## 1.6.1 — 2026-12-30
 
 ### 测试卫生与耦合反馈闭环

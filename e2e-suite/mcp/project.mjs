@@ -723,7 +723,7 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
       timeline: window.items.map(({id,at,decision,testResult,pending,durationMs}) => ({id,at,decision,testResult,pending,durationMs})), taskFlow: taskFlow(root),
       gateModel, gateStatus, family, modules, qa,
       channelInfo: { channel: getCurrentChannel() },
-      host: hostInfo(), buildId:runtimeBuild(), serverVersion: '1.6.1', recentFailures:recentFailures(observed,baseline?.id),
+      host: hostInfo(), buildId:runtimeBuild(), serverVersion: '1.6.2', recentFailures:recentFailures(observed,baseline?.id),
       protection, background: activeBackground, liveProgress: readRunningProgress(root), autoBaseline, task,
       lastRun: runs.items[0] || legacy(root, 'last-run.json'),
       message: change ? '设置已保存，下次调度生效。' : warnings.join('；') }
