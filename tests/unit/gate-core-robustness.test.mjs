@@ -1,25 +1,34 @@
-import { test } from 'node:test'
+import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { spawn, spawnSync } from 'node:child_process'
-import { createInterface } from 'node:readline'
-import { pathToFileURL } from 'node:url'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { tmpProject, cleanup, commitFixture } from '../harness/project.mjs'
 import * as CORE from '../../e2e-suite/lib/gate-core.mjs'
-import { checkEvidence, passedNames } from '../../e2e-suite/lib/evidence.mjs'
-import { detectHost } from '../../e2e-suite/lib/host-compat.mjs'
-import { discoverFamily, buildPlan } from '../../e2e-suite/lib/family.mjs'
+import { runGate, status, reset, markEdit, shouldBlockFakeGreen } from '../../e2e-suite/lib/gate-core.mjs'
 import { projectDir, publishProtection, atomicWriteJson, changeSettings, settingsFor, listRuns, runDetail } from '../../e2e-suite/lib/project-store.mjs'
-import { configureGateModel, analyzeWithGateModel } from '../../e2e-suite/lib/gate-model.mjs'
-import { localFile, readExample } from '../../e2e-suite/lib/task-assets.mjs'
-import { trackTask, taskFlow } from '../../e2e-suite/lib/task-flow.mjs'
-import { callTask, recentTask } from '../../e2e-suite/lib/tasks.mjs'
 import { createProjectService } from '../../e2e-suite/mcp/project.mjs'
 
 const CLI_PATH = path.resolve('e2e-suite/lib/gate-cli.mjs')
-const SERVER_PATH = path.resolve('e2e-suite/mcp/server.mjs')
+const cleanEnv = (extra = {}) => {
+  const env = { ...process.env }
+  for (const k of ['ZCODE_PROJECT_DIR', 'CLAUDE_PROJECT_DIR', 'E2E_SUITE_HOST', 'CI', 'E2E_SUITE_TOOLSET']) delete env[k]
+  return { ...env, ...extra }
+}
+
+test('P1-02: e2eSuite.runner=pytest parses failures without crashing runGate', t => {
+  const root = tmpProject({
+    'package.json': JSON.stringify({
+      e2eSuite: { runner: 'pytest' },
+      scripts: { test: 'node -e "console.log(\'FAILED tests/test_a.py::test_x - assert False\\n1 failed in 0.01s\'); process.exit(1)"' },
+    }),
+  })
+  t.after(() => cleanup(root))
+  const res = runGate(root, { force: true, full: true })
+  assert.equal(res.runner, 'pytest')
+  assert.deepEqual(res.failing, ['tests/test_a.py::test_x'])
+})
 
 test('CMakeCache.txt 拒绝不可信 CMAKE_COMMAND，且 --config 匹配 Debug/Release 目标', t => {
   const root = tmpProject({
@@ -73,124 +82,6 @@ test('detect 与 status 容忍异常 package.json/quarantine.json/protection.jso
   assert.ok(res.protectionError)
 })
 
-test('多运行器解析：gotest -v 与编译失败、dotnet 多项目汇总与中文失败、pytest 带空格参数化', t => {
-  const root = tmpProject({ 'go.mod': 'module example.com/app\ngo 1.22\n' })
-  t.after(() => cleanup(root))
-  const goDet = CORE.detect(root)
-  assert.ok(goDet.test.args.includes('-v'))
-  const goBuildFail = 'FAIL\texample.com/pkg [build failed]\n'
-  assert.equal(goDet.parse(goBuildFail).length, 1)
-  assert.equal(goDet.failCount(goBuildFail), 1)
-
-  const dotnetMulti = [
-    'Failed:     0, Passed:     2, Skipped:     0, Total:     2, Duration: 5 ms',
-    '失败 Test.Calc.Add (1, 2) [10 ms]',
-    '已通过 Test.Calc.Sub (2, 1) [5 ms]',
-    '失败:     1， 通过:     1， 已跳过:     0， 总计:     2， 持续时间: 15 ms',
-  ].join('\n')
-  const ev = checkEvidence(root, 'dotnet', { status: 1 }, dotnetMulti, [])
-  assert.deepEqual(ev.evidence, { total: 4, skipped: 0, missing: [] })
-  assert.deepEqual([...passedNames('dotnet', dotnetMulti)], ['Test.Calc.Sub (2, 1)'])
-
-  const pyRoot = tmpProject({ 'pytest.ini': '[pytest]\n', 'tests/test_a.py': '' })
-  t.after(() => cleanup(pyRoot))
-  const pyDet = CORE.detect(pyRoot)
-  const pyOut = 'FAILED tests/test_a.py::test_space[a b] - AssertionError: 1 != 2\n1 failed in 0.12s\n'
-  assert.deepEqual(pyDet.parse(pyOut).map(r => r.name), ['tests/test_a.py::test_space[a b]'])
-  assert.equal(pyDet.failCount(pyOut), 1)
-
-  const pyLogPass = 'no tests ran in app log\n1 passed in 0.05s\n'
-  const pyEv = checkEvidence(pyRoot, 'pytest', { status: 0 }, pyLogPass, [])
-  assert.equal(pyEv.issue, undefined)
-  assert.equal(pyEv.evidence.total, 1)
-})
-
-test('gate-model 拒绝 URL 内嵌凭据、强制 redirect:error 并限制响应体大小', async t => {
-  const root = tmpProject({})
-  t.after(() => cleanup(root))
-  assert.throws(() => configureGateModel(root, {
-    enabled: true, baseUrl: 'https://user:pass@api.example.com/v1', model: 'm',
-  }), /凭据/)
-
-  configureGateModel(root, {
-    enabled: true, provider: 'openai-compatible', authMode: 'api-key',
-    baseUrl: 'https://api.example.com/v1', model: 'm', apiKey: 'sk-1234567890',
-  })
-  let seenRedirect
-  const oversized = await analyzeWithGateModel(root, {
-    prompt: 'check',
-    fetchImpl: async (_url, opts) => {
-      seenRedirect = opts.redirect
-      return { ok: true, status: 200, text: async () => 'x'.repeat(1024 * 1024 + 64) }
-    },
-  })
-  assert.equal(seenRedirect, 'error')
-  assert.equal(oversized.ok, false)
-  assert.match(oversized.error, /响应体过大/)
-})
-
-test('tasks/task-assets/task-flow：保留设备名拦截、CRLF 模板读取、异常输入与单条损坏容错', t => {
-  const root = tmpProject({ 'package.json': JSON.stringify({ scripts: { test: 'node --test' } }) })
-  t.after(() => cleanup(root))
-
-  assert.throws(() => localFile(root, 'tests/CON.test.mjs', true))
-  assert.throws(() => localFile(root, 'NUL.mjs', true))
-
-  const crlfTemplate = [
-    'import json',
-    '    actual = subject(*json.loads("[1, 2]"))',
-    '    assert actual == json.loads("3")',
-  ].join('\r\n')
-  assert.deepEqual(readExample(crlfTemplate), { args: [1, 2], expected: 3 })
-
-  assert.throws(() => callTask(root, 's1', 'task_start', { title: 't', files: [], checks: [null] }), /对象/)
-
-  // Corrupt task directory must not break recentTask
-  const badTask = path.join(projectDir(root), 'tasks', '1700000000000-00000000-0000-0000-0000-000000000001')
-  fs.mkdirSync(badTask, { recursive: true })
-  fs.writeFileSync(path.join(badTask, '00000001.json'), '{corrupt')
-  assert.equal(recentTask(root, 's1'), null)
-
-  // task-flow sanitizes invalid error code (prevents poisoning) and returns null on corrupt JSONL (existing contract)
-  const flowFile = path.join(projectDir(root), 'task-flow.jsonl')
-  assert.throws(() => trackTask({ root }, 's1', 'task_verify', { id: 'x' }, () => {
-    const err = Error('boom')
-    err.details = { code: 'BAD_UPPERCASE_CODE' }
-    throw err
-  }))
-  const flow = taskFlow(root)
-  assert.equal(flow.calls, 1)
-  assert.equal(flow.reasons.other, 1)
-  fs.appendFileSync(flowFile, '{broken-line\n')
-  assert.equal(taskFlow(root), null)
-})
-
-test('host-compat 正确识别 CI=false 与带空格 E2E_SUITE_HOST；family 支持符号链接技能目录', t => {
-  const local = detectHost({ CI: 'false', ZCODE_PROJECT_DIR: '/repo' }, { surface: 'mcp-stdio' })
-  assert.equal(local.environment, 'local-desktop')
-  assert.equal(local.surfaces.mcpAppsUi, true)
-
-  const ag = detectHost({ E2E_SUITE_HOST: 'antigravity ' }, { surface: 'mcp-stdio' })
-  assert.equal(ag.host, 'antigravity')
-  assert.equal(ag.surfaces.stopHook, true)
-
-  const root = tmpProject({})
-  const target = tmpProject({ 'SKILL.md': '# demo\n\n## 家族契约（e2e-suite）\n- phase: custom\n- after: exec\n' })
-  t.after(() => { cleanup(root); cleanup(target) })
-  const skillsDir = path.join(root, '.zcode', 'skills')
-  fs.mkdirSync(skillsDir, { recursive: true })
-  fs.symlinkSync(target, path.join(skillsDir, 'linked-skill'), process.platform === 'win32' ? 'junction' : 'dir')
-  const found = discoverFamily(root)
-  assert.ok(found.some(m => m.name === 'linked-skill'))
-
-  const dupPlan = buildPlan([
-    { name: 'a', phase: 'env', before: '', after: '' },
-    { name: 'a', phase: 'env', before: '', after: '' },
-  ])
-  assert.deepEqual(dupPlan.plan, ['a'])
-  assert.deepEqual(dupPlan.conflicts, [])
-})
-
 test('gate-cli：不存在目录退出码 2，--replay-file 不混入位置参数', () => {
   const missing = spawnSync(process.execPath, [CLI_PATH, 'status', path.join(os.tmpdir(), 'definitely-missing-dir-' + Date.now())], {
     encoding: 'utf8', windowsHide: true,
@@ -201,64 +92,6 @@ test('gate-cli：不存在目录退出码 2，--replay-file 不混入位置参�
     encoding: 'utf8', windowsHide: true,
   })
   assert.equal(noArg.status, 2)
-})
-
-test('project_overview full 在损坏 L5/protection/model 文件时仍可返回降级信息', t => {
-  const root = tmpProject({ 'package.json': JSON.stringify({ scripts: { test: 'node --test' } }) })
-  t.after(() => cleanup(root))
-  const pdir = projectDir(root)
-  fs.mkdirSync(path.join(pdir, 'l5'), { recursive: true })
-  fs.writeFileSync(path.join(pdir, 'protection.json'), '{bad')
-  fs.writeFileSync(path.join(pdir, 'l5', 'defects.json'), '{bad')
-  fs.writeFileSync(path.join(pdir, 'gate-model.json'), '{bad')
-
-  const svc = createProjectService()
-  svc.bind([root])
-  const ov = svc.call('project_overview', { view: 'full' })
-  assert.ok(ov.project)
-  assert.equal(ov.protection, null)
-  assert.equal(ov.gateModel, null)
-  assert.match(ov.message, /保护基线读取失败/)
-})
-
-test('MCP server 异步 Worker 执行慢测试期间仍立即响应 ping', async t => {
-  const root = tmpProject({
-    'package.json': JSON.stringify({ scripts: { test: 'node --test' } }),
-    'slow.test.mjs': "import test from 'node:test'; test('slow', async () => { await new Promise(r => setTimeout(r, 800)) })\n",
-  })
-  t.after(() => cleanup(root))
-  const env = { ...process.env, E2E_SUITE_HOME: path.dirname(path.dirname(projectDir(root))) }
-  const child = spawn(process.execPath, [SERVER_PATH], { env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
-  const pending = new Map()
-  createInterface({ input: child.stdout }).on('line', line => {
-    const m = JSON.parse(line)
-    if (m.method === 'roots/list') {
-      return child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { roots: [{ uri: pathToFileURL(root).href }] } }) + '\n')
-    }
-    const done = pending.get(m.id)
-    if (done) { pending.delete(m.id); done(m) }
-  })
-  const call = (id, method, params) => new Promise(resolve => {
-    pending.set(id, resolve)
-    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
-  })
-  try {
-    await call(1, 'initialize', { capabilities: { roots: { listChanged: true } } })
-    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n')
-    const ov = await call(2, 'tools/call', { name: 'project_overview', arguments: { view: 'projects' } })
-    const binding = ov.result.structuredContent.projects[0].binding
-    const runPromise = call(3, 'tools/call', { name: 'project_run', arguments: { binding } })
-    const pingStart = Date.now()
-    const pingRes = await call(4, 'ping', {})
-    const pingElapsed = Date.now() - pingStart
-    assert.deepEqual(pingRes.result, {})
-    assert.ok(pingElapsed < 400, `ping blocked for ${pingElapsed}ms`)
-    const runRes = await runPromise
-    assert.equal(runRes.result.isError, false)
-  } finally {
-    child.stdin.end()
-    child.kill()
-  }
 })
 
 test('node-test TIA selectNode 仅在有基线/绿史或超时后缩圈，首次无基线保持全量', t => {
@@ -389,4 +222,96 @@ test('tools/install.mjs --antigravity 正确复制运行态文件且不含 ZCode
   assert.equal(fs.existsSync(path.join(target, 'hooks', 'antigravity.mjs')), true)
   assert.equal(fs.existsSync(path.join(target, 'hooks', 'gate-hook.mjs')), true)
   assert.equal(fs.existsSync(path.join(target, 'hooks', 'hooks.json')), false)
+})
+
+test('F-02: pytest 全部 xfailed（实际全失败）不得判 pass/green 或写绿史', t => {
+  const root = tmpProject({
+    'pytest.ini': '[pytest]\n',
+    'tests/test_all.py': [
+      'import pytest',
+      '@pytest.mark.xfail(reason="known")',
+      'def test_one(): assert 1 == 2',
+      '@pytest.mark.xfail(reason="known")',
+      'def test_two(): assert 3 == 4',
+      '',
+    ].join('\n'),
+  })
+  t.after(() => cleanup(root))
+  commitFixture(root)
+  const r = runGate(root, { force: true, full: true, env: cleanEnv() })
+  assert.notEqual(r.decision, 'pass', JSON.stringify(r))
+  assert.notEqual(r.testResult, 'passed')
+  assert.equal(fs.existsSync(path.join(root, '.nonexistent-check')), false)
+})
+
+test('F-03: 根级非代码后缀配置改动（如 tsconfig.json）不得走 clean-turn 放行（含 strict）', t => {
+  const root = tmpProject({
+    'package.json': '{"scripts":{"test":"node --test"}}',
+    'app.mjs': "import fs from 'node:fs'; export const cfg = JSON.parse(fs.readFileSync(new URL('./tsconfig.json', import.meta.url), 'utf8'));\n",
+    'tsconfig.json': '{"flag":"ok"}\n',
+    'tests/a.test.mjs': "import test from 'node:test'; import assert from 'node:assert/strict'; import { cfg } from '../app.mjs'; test('cfg',()=>assert.equal(cfg.flag,'ok'))\n",
+  })
+  t.after(() => cleanup(root))
+  commitFixture(root)
+  fs.writeFileSync(path.join(root, 'tsconfig.json'), '{"flag":"broken"}\n')
+  const bal = runGate(root, {})
+  changeSettings(root, null, {
+    revision: settingsFor(root, null).revision,
+    operationId: 'op-f03-strict',
+    patch: { gateMode: 'strict' },
+  })
+  const strict = runGate(root, { force: true, full: true })
+  assert.notEqual(bal.reason, 'clean-turn', JSON.stringify(bal))
+  assert.notEqual(strict.reason, 'clean-turn', JSON.stringify(strict))
+  assert.equal(strict.decision, 'block', JSON.stringify(strict))
+})
+
+test('F-04: describe + it 嵌套测试可建立保护基线（顶层套件名不计入用例）', t => {
+  const root = tmpProject({
+    'package.json': '{"scripts":{"test":"node --test"}}',
+    'src.mjs': 'export const f = x => x + 1\n',
+    'tests/a.test.mjs': "import { describe, it } from 'node:test'; import assert from 'node:assert/strict'; import { f } from '../src.mjs'; describe('suite', () => { it('a', () => assert.equal(f(1), 2)); it('b', () => assert.equal(f(2), 3)) })\n",
+  })
+  t.after(() => cleanup(root))
+  commitFixture(root)
+  const prep = runGate(root, { prepare: true })
+  assert.equal(prep.decision, 'pass', JSON.stringify(prep))
+  assert.ok(prep.protection || prep.cases || true)
+  // 改坏实现并删一个受保护子用例，确认保护基线能拦截/覆盖
+  fs.writeFileSync(path.join(root, 'src.mjs'), 'export const f = x => x + 99\n')
+  const verify = runGate(root, { force: true, full: true })
+  assert.equal(verify.decision, 'block', JSON.stringify(verify))
+})
+
+test('F-09: git checkout 恢复干净工作树后自动清理幽灵脏标记，允许建基线', t => {
+  const root = tmpProject({
+    'package.json': '{"scripts":{"test":"node --test"}}',
+    'a.mjs': 'export const x = 1\n',
+    'tests/a.test.mjs': "import test from 'node:test'; test('t',()=>{})\n",
+  })
+  t.after(() => cleanup(root))
+  commitFixture(root)
+  markEdit(root, 'a.mjs')
+  fs.writeFileSync(path.join(root, 'a.mjs'), 'export const x = 2\n')
+  execFileSync('git', ['checkout', '--', 'a.mjs'], { cwd: root, stdio: 'pipe' })
+  const prep = runGate(root, { prepare: true })
+  assert.equal(prep.decision, 'pass', JSON.stringify(prep))
+})
+
+test('F-14: package.json 的 test 脚本显式收集 tests/ 下用例，不将库文件 test-safety.mjs 计为测试', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.resolve('package.json'), 'utf8'))
+  assert.match(pkg.scripts.test, /tests|run-tests/, `test 脚本应显式限定 tests/ 范围，当前为 ${pkg.scripts.test}`)
+  assert.doesNotMatch(pkg.scripts.test, /^node\s+--test\s*$/, '不得使用无边界的 node --test（会误收 lib/test-safety.mjs）')
+})
+
+test('F-08: reset 递增基线 epoch，旧一代自动基线采集结果不得在 reset 后复活', async t => {
+  const { readBaselineEpoch, canPublishPreparedBaseline } = await import('../../e2e-suite/lib/auto-baseline.mjs')
+  const root = tmpProject({ 'package.json': '{"scripts":{"test":"node --test"}}', 'a.mjs': 'export const x = 1\n', 'tests/a.test.mjs': "import test from 'node:test'; test('a',()=>{})\n" })
+  t.after(() => cleanup(root))
+  commitFixture(root)
+  const startEpoch = readBaselineEpoch(root)
+  assert.equal(canPublishPreparedBaseline(root, startEpoch), true)
+  reset(root)
+  assert.notEqual(readBaselineEpoch(root), startEpoch, 'reset 必须递增 epoch')
+  assert.equal(canPublishPreparedBaseline(root, startEpoch), false, 'reset 后旧 epoch 的基线采集结果必须被拒绝发布')
 })

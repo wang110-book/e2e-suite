@@ -1,6 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { extractFaultEvidence } from '../../e2e-suite/lib/fault-history.mjs'
+import fs from 'node:fs'
+import path from 'node:path'
+import { execFileSync } from 'node:child_process'
+import { tmpProject, cleanup, commitFixture } from '../harness/project.mjs'
+import { extractFaultEvidence, recordFaultInputs, inheritedFaults } from '../../e2e-suite/lib/fault-history.mjs'
+import { hash } from '../../e2e-suite/lib/task-assets.mjs'
+import { publishProtection } from '../../e2e-suite/lib/project-store.mjs'
 
 const task = {
   methods: [{ id: 'pay.mjs#pay' }],
@@ -138,4 +144,31 @@ test('TAP 多行断言仅从错误消息首行读取带标记的输入', () => {
   assert.deepEqual(extract(tap)[0].args,[173,420])
   assert.deepEqual(extract(tap.replace('e2e-input=', '')),[])
   assert.deepEqual(extract(tap.replace('    e2e-input=', '    other error\n    e2e-input=')),[])
+})
+
+test('fault-history: newest commit expectation shadows older commit regardless of SHA hex order', t => {
+  const root = tmpProject({ 'calc.mjs': 'export const f = x => x\n', 'tests/t.test.mjs': 'test("a", () => {})\n' })
+  t.after(() => cleanup(root))
+  commitFixture(root)
+  const baseSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim()
+  publishProtection(root, { commit: baseSha, runner: 'node-test', cases: ['a'], failing: [], total: 1, skipped: 0 })
+  const blobOf = rel => execFileSync('git', ['hash-object', rel], { cwd: root, encoding: 'utf8' }).trim()
+
+  // Uncommitted test file v1 verified at baseSha, then committed in c2.
+  fs.writeFileSync(path.join(root, 'tests/t.test.mjs'), 'test("a", () => { /* v1 */ })\n')
+  const b1 = blobOf('tests/t.test.mjs')
+  recordFaultInputs(root, 'b1', baseSha, [{ method: 'calc.mjs#f', entry: 'f', args: [1], expected: 100, failedRun: 'f1', file: 'tests/t.test.mjs', blobs: [b1] }], 'r1')
+  commitFixture(root, 'c2')
+  const sha2 = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim()
+
+  // Uncommitted test file v2 verified at sha2, then committed in c3 (HEAD).
+  fs.writeFileSync(path.join(root, 'tests/t.test.mjs'), 'test("a", () => { /* v2 */ })\n')
+  const b2 = blobOf('tests/t.test.mjs')
+  recordFaultInputs(root, 'b1', sha2, [{ method: 'calc.mjs#f', entry: 'f', args: [1], expected: 200, failedRun: 'f2', file: 'tests/t.test.mjs', blobs: [b2] }], 'r2')
+  commitFixture(root, 'c3')
+  const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim()
+
+  const faults = inheritedFaults(root, { id: 'b1', commit: baseSha }, head)
+  assert.equal(faults.length, 1)
+  assert.equal(faults[0].expected, 200)
 })

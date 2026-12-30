@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { parseParamNames, classifyDiffText, extractDiffCandidates } from '../../e2e-suite/lib/diff-inputs.mjs'
 import { variants, maskNonCode } from '../../e2e-suite/lib/behavior-probe.mjs'
-import { combinations } from '../../e2e-suite/lib/behavior-plan.mjs'
+import { combinations, samplingPlan } from '../../e2e-suite/lib/behavior-plan.mjs'
 
 test('差异输入饱和时保留关系、历史点、两端边界和精确联合输入', () => {
   const rule = { domains: [[0,100000]], expect: '$0', anchors: [[17]],
@@ -110,4 +110,19 @@ test('behavior-probe maskNonCode 与 variants 在注释及字符串后继续扫�
   const pyList = variants(py, { definition: { line: 1 } }, true)
   assert.ok(pyList.some(v => v.line === 4 && v.from === '>=' && py.split('\n')[3].slice(v.column, v.column + 2) === '>='))
   assert.equal(maskNonCode('a + "x+y" // z', false).length, 'a + "x+y" // z'.length)
+})
+
+test('diff-inputs + behavior-plan: strict inequality generates TRUE witness and samplingPlan avoids 3000ms cliff', () => {
+  const cands = extractDiffCandidates(
+    ['export function f(x, y) {', '  if (x > 10 && y < 20) return 99', '  return 0', '}'],
+    ['x', 'y'],
+    [[0, 100], [0, 100]],
+    64,
+    false,
+  )
+  // Must include the satisfying witness (11, 19) where x > 10 && y < 20 is TRUE.
+  assert.ok(cands.some(row => row[0] === 11 && row[1] === 19), `expected [11,19] in ${JSON.stringify(cands)}`)
+
+  const sp = samplingPlan(2500, false, 100)
+  assert.ok(sp.sampleLimit > 64, `expected smooth budget > 64 at 2500ms, got ${sp.sampleLimit}`)
 })
