@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
   "root": "e2e-suite",
-  "version": "1.6.0",
-  "tag": "v1.6.0",
-  "generatedAt": "2026-12-30T02:16:22.558Z",
-  "notes": "### 提交前 / 推送前门禁（`PreToolUse`）\n- **双宿主事前把关**：Antigravity（`run_command`）与 ZCode（`Bash`）接入共享 `git-command-guard.mjs`（基于 Vendored MIT `shell-quote` + PowerShell 前置适配），精准识别 `git commit`（含 `--amend`）/ `git push`、`cd` / `Set-Location` / `git -C` 目标目录与部分暂存（`git add -p` 错位拦截）。\n- **防绕过与零重跑闭环**：拒绝对 `--no-verify` / `-n` 放行（仅豁免 `--dry-run` 与 `TEST_GATE_SKIP=1`），并在 `commit → push → Stop` 全链路共享只读树指纹 CAS 快照实现 0 秒放行。\n\n### 精准 CAS 缓存与消除重复全量\n- **树内容寻址脱钩 `commit SHA`**：`workspaceEnvKey` 移除易变的 `commit SHA` 与基线 UUID，改绑只读 `computeTreeDigest`（`git ls-files --stage -z` / `git ls-tree -r -z` + 无 `-w` 的 `git hash-object`）。\n- **消除 `shared-config` / `shared-code` 全绿死循环**：`FULL_PASSED_DELIVERY_ESCALATIONS` 补齐 `shared-config` 与 `shared-code`，确保全量跑绿后正确清理 `dirty` 与 `pending-edit.json` 并固化复用快照。\n- **`package.json` 语义哈希与杂文件隔离**：仅对运行时关键字段求哈希（改 `version` / `description` 等纯元数据不废缓存、不升档全量），支持 Monorepo 子包作用域隔离；忽略无关未跟踪工具元文件；修复外层 `NODE_V8_COVERAGE` 隔离与 `effectiveBudgeted` 缩放问题。\n\n### 自动基线推进、并发锁与分支隔离\n- **提交后自动 Carryforward 推进**：提交落盘并验证通过后，自动以零重跑方式将 `protection.json` 推进至新 `HEAD`；受保护测试发生未批准改动时坚决返回 `frozen-test` 拒绝自动推进。\n- **跨进程锁、分支隔离与召回率监控**：新增 `withFileLock`（`open('wx')` + PID 存活探测 + 过期 TTL 回收）保护共享状态；按 `protection-branches/` 隔离切换分支基线；新增建议性 `selectionRecall` 逃逸率度量（`< 90%` 输出提醒，不篡改门禁判定）。\n\n### 开源组件替换与结构化输出\n- **零依赖 MIT Vendor 库**：引入 `shell-quote`、`picomatch`、`compare-versions`、`parse-diff`（附完整 `LICENSE.*`），替换手搓 glob / semver / diff 解析逻辑。\n- **运行器原生结构化输出与选测委派**：新增 Go `-v -json`、Vitest / Jest JSON、Mocha JSON、pytest JUnit XML 与 .NET TRX 解析；`stripAnsi` 切换为 `util.stripVTControlCharacters`；`discoverTestFiles` 优先使用 `git ls-files` 遵循 `.gitignore`；增强 Vitest `--changed` / Jest `--onlyChanged` / Nx & Turbo `affected` 原生委派。",
+  "version": "1.6.1",
+  "tag": "v1.6.1",
+  "generatedAt": "2026-12-30T02:35:58.649Z",
+  "notes": "### 测试卫生与耦合反馈闭环\n- **Antigravity `Stop` 钩子反馈送达**：`Stop` 阶段将 `hygieneWarnings`、`redundancyWarnings` 及 `couplingMetrics` 中的高扇入（`high-test-fanin`）与大爆炸半径（`high-source-blast`）提示写入 `pending-notices.json`，由下一轮 `PreInvocation` 注入并一次性消费（不改变硬门禁判定）。\n- **MCP 精简输出保留摘要**：`compactRun()` 在 `pass` 运行中按需保留精简 `hygieneWarnings` / `redundancyWarnings`（最多 5 条）及仅含 `high: true` 项的 `couplingMetrics`。\n- **消除临时夹具误报**：`source-text-coupling` 忽略测试里来自 `tmpProject` / `tmpDir` / `mkdtempSync` 等临时目录辅助变量及 `backupDir` 的读取，继续准确检出对真实仓库源码的文本耦合。\n\n### 测试脚本识别与门禁可靠性\n- **显式测试脚本识别与快速失败**：通过 `shell-quote` 精准识别 `package.json` 中的显式测试脚本，支持确定性 `unevaluated` 运行快速失败与 CAS 缓存复用。\n- **竞态修复与安装器同步**：修复 `autoBaseline` 与 `task_start` 竞态，对齐 pytest 集成测试至 `v1.6.0` 契约，并同步安装器中的测试规则文件。\n\n### 核心状态路径解耦\n- **下沉 `stateFor()`**：将 `stateFor()` 移至轻量模块 `project-store.mjs`（`gate-core.mjs` 保持兼容重导出），切断共享测试夹具对 `gate-core.mjs` 及其传递依赖的耦合。",
   "files": {
     ".antigravity-plugin/plugin.json": {
-      "sha256": "4013822a9f0a5343b5767e065dfab3f11704f19cd8d7bb19e37019c3805f9a6d",
+      "sha256": "f1f8e98a71bf8daa0c4d777562ab465e04e4d1431e5d79120324df04372cbbe5",
       "size": 701
     },
     ".codex-plugin/mcp.json": {
@@ -15,7 +15,7 @@
       "size": 187
     },
     ".codex-plugin/plugin.json": {
-      "sha256": "215bb7a10a58ca82e6ed935cd69bb24ea9b61f9c071192f392b2511e85a90224",
+      "sha256": "624166b5af4359f447c8a63491de49970b017a44fc54087884afdc924d2aab44",
       "size": 1364
     },
     ".mcp.json": {
@@ -23,7 +23,7 @@
       "size": 324
     },
     ".zcode-plugin/plugin.json": {
-      "sha256": "039bf78c1d9e18827f930a0fba49aba3d004bd1c932fba0819f622dfa70721fa",
+      "sha256": "912f9c83cc3ea280bed90877502209f12884370bd717bfad00f158b6d17e8f66",
       "size": 2366
     },
     "assets/project-tests.svg": {
@@ -471,15 +471,15 @@
       "size": 19073
     },
     "mcp/project.html": {
-      "sha256": "7e9a2b3e4b820a4e4870c92636f4ae91c09bf6cf02174fc70a15f369895704b7",
+      "sha256": "ceec8707558f2a26552097a15bc4269568aad9c070cfcb0fc05508345d5688c5",
       "size": 345812
     },
     "mcp/project.mjs": {
-      "sha256": "c5ae7bbd9006c50212aba7aae941f59a7c787530795261fa6ba581b371ac4eb6",
+      "sha256": "946699402dc53d931fb82e08a539110e73aa5106a3b751f1675befad6ff70902",
       "size": 41405
     },
     "mcp/runtime.mjs": {
-      "sha256": "02117cb9c60bcd832f43748598f918509322bfcf340e5c8e939b439f2d7aea01",
+      "sha256": "6a359ef8ba8a256b16db572a897550d93f107a4ae3e85b8382cd87517d42d051",
       "size": 24473
     },
     "mcp/server.mjs": {

@@ -3,6 +3,20 @@
 按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 格式，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 记录本插件**对外行为**的变化；内部重构与测试补充不单列。
 
+## 1.6.1 — 2026-12-30
+
+### 测试卫生与耦合反馈闭环
+- **Antigravity `Stop` 钩子反馈送达**：`Stop` 阶段将 `hygieneWarnings`、`redundancyWarnings` 及 `couplingMetrics` 中的高扇入（`high-test-fanin`）与大爆炸半径（`high-source-blast`）提示写入 `pending-notices.json`，由下一轮 `PreInvocation` 注入并一次性消费（不改变硬门禁判定）。
+- **MCP 精简输出保留摘要**：`compactRun()` 在 `pass` 运行中按需保留精简 `hygieneWarnings` / `redundancyWarnings`（最多 5 条）及仅含 `high: true` 项的 `couplingMetrics`。
+- **消除临时夹具误报**：`source-text-coupling` 忽略测试里来自 `tmpProject` / `tmpDir` / `mkdtempSync` 等临时目录辅助变量及 `backupDir` 的读取，继续准确检出对真实仓库源码的文本耦合。
+
+### 测试脚本识别与门禁可靠性
+- **显式测试脚本识别与快速失败**：通过 `shell-quote` 精准识别 `package.json` 中的显式测试脚本，支持确定性 `unevaluated` 运行快速失败与 CAS 缓存复用。
+- **竞态修复与安装器同步**：修复 `autoBaseline` 与 `task_start` 竞态，对齐 pytest 集成测试至 `v1.6.0` 契约，并同步安装器中的测试规则文件。
+
+### 核心状态路径解耦
+- **下沉 `stateFor()`**：将 `stateFor()` 移至轻量模块 `project-store.mjs`（`gate-core.mjs` 保持兼容重导出），切断共享测试夹具对 `gate-core.mjs` 及其传递依赖的耦合。
+
 ## 1.6.0 — 2026-12-29
 
 ### 提交前 / 推送前门禁（`PreToolUse`）
