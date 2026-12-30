@@ -2,35 +2,33 @@ import os from 'node:os'
 import fs from 'node:fs'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
-import { redactDiagnostic } from '../lib/diagnostics.mjs'
 import { recentFailures } from '../lib/history-impact.mjs'
 import { fileURLToPath } from 'node:url'
-import { Worker } from 'node:worker_threads'
 import { callTask, recentTask, recentTaskList, implicitTask } from '../lib/tasks.mjs'
-import { runGate } from '../lib/gate-core.mjs'
 import { detect } from '../lib/runner-detect.mjs'
 import { isProjectAnchor } from '../lib/gate-namespace.mjs'
-import { status, reset } from '../lib/gate-state.mjs'
-import { advanceBaseline, approveBaselineFiles } from '../lib/baseline-advance.mjs'
-import { ensureAutoBaseline, prepareBaselineFromHead, readAutoBaselineState, PROTECTED_RUNNERS } from '../lib/auto-baseline.mjs'
-import { discoverFamily, buildPlan, importSkill, enableSkill, disableSkill, uninstallSkill, applySkillPreset } from '../lib/family.mjs'
-import { modulesConfig, updateModulesConfig } from '../lib/modules-store.mjs'
-import { diagnoseFailure, updateBlindSpots, shouldAutoDeliverBrief, consumeBlindSpotBrief, reviewSkillImport, getQaStatus, suggestRunReview, bulkReviewUnreviewed, summarizeRunReasons } from '../lib/qa-assistant.mjs'
-import { preparePluginUpdate, applyPreparedUpdate } from '../lib/plugin-update-service.mjs'
-import { getCurrentChannel } from '../lib/plugin-channel.mjs'
-import { inventory } from '../lib/task-assets.mjs'
+import { status } from '../lib/gate-state.mjs'
+import { readAutoBaselineState, PROTECTED_RUNNERS, ensureAutoBaseline } from '../lib/auto-baseline.mjs'
+import { discoverFamily, buildPlan } from '../lib/family.mjs'
+import { modulesConfig } from '../lib/modules-store.mjs'
 import { refuse } from '../lib/task-guidance.mjs'
 import { trackTask, taskFlow } from '../lib/task-flow.mjs'
 import { clearDeliveryCache } from '../lib/delivery.mjs'
 import { clearAssetCache } from '../lib/task-assets.mjs'
-import { compactOverview, compactRun, compactTask, conditional } from '../lib/compact.mjs'
-import { gateModelConfig, configureGateModel, testGateModelConnection, analyzeWithGateModel, resetGateModelHealth } from '../lib/gate-model.mjs'
+import { compactOverview, compactTask, conditional } from '../lib/compact.mjs'
+import { gateModelConfig } from '../lib/gate-model.mjs'
 import { detectHost } from '../lib/host-compat.mjs'
-import { capabilities, settingsFor, changeSettings, fields, UNLIMITED_BUDGET_MS, listRuns, runDetail, protectionFor, qualitySummary, reviewRun, listProtectionHistory, protectionDetail, readRunningProgress } from '../lib/project-store.mjs'
+import { capabilities, settingsFor, changeSettings, fields, UNLIMITED_BUDGET_MS, listRuns, runDetail, protectionFor, qualitySummary, reviewRun, readRunningProgress } from '../lib/project-store.mjs'
 import { stateFor, hostSession } from '../lib/store-primitives.mjs'
+import { resourceUri, mimeType, projectTools, projectAppTools } from './tool-schemas.mjs'
+import { handleGlobalModulesManage, handleModulesManage } from './modules-handler.mjs'
+import { getCurrentChannel } from '../lib/plugin-channel.mjs'
+import { listTestCases, testCaseDetail } from './test-cases-view.mjs'
+import { handleQaAssist, handleGateModel } from './qa-model-handler.mjs'
+import { getQaStatus } from '../lib/qa-assistant.mjs'
+import { background, resume, clearBackgroundError, terminateBackground, handleBaselinePrepare, handleProjectRun, handleProjectReset } from './baseline-run-handler.mjs'
 
-export const resourceUri = 'ui://e2e-suite/project.html'
-export const mimeType = 'text/html;profile=mcp-app'
+export { resourceUri, mimeType, projectTools, projectAppTools, clearBackgroundError, terminateBackground, listTestCases, testCaseDetail }
 
 // Identify local builds sharing the same release number. Exclude host data and project files.
 let buildId
@@ -44,256 +42,6 @@ function runtimeBuild() {
     }
   }
   return buildId=digest.digest('hex').slice(0,12)
-}
-const binding = { type: 'string' }
-const scope = { enum: ['project', 'global'], default: 'project' }
-const write = { binding, scope, revision: { type: 'string' }, operationId: { type: 'string' } }
-const wireFields = {
-  ...fields,
-  foregroundBudgetMs: { anyOf: [fields.foregroundBudgetMs, { const: UNLIMITED_BUDGET_MS }] },
-}
-const patchFields = Object.fromEntries(Object.entries(wireFields).map(([k, spec]) => [k, { anyOf: [spec, { type: 'null' }] }]))
-const object = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false })
-function tool(name, description, properties, required, readOnly = false) {
-  if (readOnly && properties.binding) required = required.filter(k=>k!=='binding')
-  if (name.startsWith('task_') || name === 'project_overview' || name === 'project_run') {
-    properties = {...properties,view:name === 'project_overview' ? {enum:['compact','full','projects','folders','tasks']} :
-      name === 'project_run' ? {enum:['compact','full','panel']} :
-      ['task_get','task_verify'].includes(name)?repairView:view}
-  }
-  return { name, description, inputSchema: object(properties, required), annotations: { readOnlyHint: readOnly } }
-}
-
-const text = { type: 'string' }
-const view = { enum:['compact','full'] }
-const repairView = {enum:['compact','full','repair']}
-const ifNoneMatch = { type:'string',pattern:'^[a-f0-9]{32}$' }
-const strings = { type: 'array', items: text }
-const taskRef = { binding, id: text, revision: { type: 'integer' } }
-const check = object({ behavior: text, test: text, pure:{const:true}, examples:{type:'array',maxItems:64,description:'[[args,expected]]'} }, ['behavior', 'test'])
-const method = object({ id: text, purpose: text, output: text, sideEffects: { anyOf: [text, { const: false }] },
-  planned: { type:'boolean' }, cleanup: { type: 'string' }, cleanupNote: text },
-  ['id', 'purpose', 'output', 'sideEffects'])
-export const projectTools = [
-  tool('task_assets', '查资产',
-    { binding, query: text, id: text, offset:{type:'integer',minimum:0}, limit:{type:'integer',minimum:1,maximum:100} }, ['binding'], true),
-  tool('task_start', '建任务(只读验收)',
-    { binding, title: text, readOnly:{type:'boolean'}, files: strings, checks: { type: 'array', items: check }, methods: { type: 'array', items: method } },
-    ['binding', 'title', 'files', 'checks']),
-  tool('task_get', '读任务', { binding, id: text, ifNoneMatch }, ['binding'], true),
-  tool('task_verify', '验收',
-    { ...taskRef, reuseRunId:text, requestId:{type:'string',minLength:1,maxLength:100} }, ['binding']),
-  { ...tool('project_overview', '总览', { binding, ifNoneMatch, refresh:{type:'boolean'} }, [], true),
-    _meta: {
-      ui: { resourceUri, surface: 'project', visibility: ['model', 'app'] },
-      'com.google.antigravity/ui': {
-        entrypoints: [
-          { type: 'aux_pane', title: '测试门禁' },
-          { type: 'global', title: '测试门禁' },
-        ],
-      },
-    } },
-  tool('settings_get', '查配置', { binding }, ['binding'], true),
-  tool('settings_update', '改配置',
-    { ...write, patch: object(patchFields) }, ['binding', 'revision', 'operationId', 'patch']),
-  tool('settings_revert', '撤销', { ...write, changeId: { type: 'string' } },
-    ['binding', 'revision', 'operationId', 'changeId']),
-  tool('runs_list', '查运行', { binding, offset: { type: 'integer' }, limit: { type: 'integer' },
-    module: { type: 'string' }, from: { type: 'integer' }, until: { type: 'integer' },
-    decision: { enum: ['pass', 'block', 'unevaluated'] }, reason: { type: 'string' }, sessionOnly: { type: 'boolean' }, unreviewed: {type:'boolean'} }, ['binding'], true),
-  tool('run_detail', '详情', { binding, id: { type: 'string' } }, ['binding', 'id'], true),
-  tool('project_run', '运行',
-    { binding, requestId:text, feedbackOnly:{type:'boolean'}, delivery:{type:'boolean'} }, ['binding']),
-  tool('baseline_prepare', '基线',
-    { binding, requestId:text, requirement: text, fromHead: { type: 'boolean' }, background: { type: 'boolean' }, advance: { type: 'boolean' }, files: strings, reason: text }, ['binding']),
-  tool('run_review', '复核',
-    { binding, id: { type: 'string' }, verdict: { enum: ['confirmed', 'false-block', 'missed', 'false-green'] },
-      note: { type: 'string', maxLength: 500 } }, ['binding', 'id', 'verdict']),
-  tool('project_resume', '复验',
-    { binding, id: { type: 'string' } }, ['binding', 'id']),
-  tool('gate_model', '模型', {
-    binding, action: { enum: ['get', 'configure', 'test_connection', 'analyze', 'reset_health'] },
-    scope: { enum: ['project', 'global'] }, inherit: strings, enabled: { type: 'boolean' },
-    provider: { enum: ['openai-compatible', 'anthropic', 'gemini', 'custom-bearer'] },
-    authMode: { enum: ['api-key', 'env', 'authorized-host'] },
-    baseUrl: text, model: text, apiKey: text, apiKeyEnv: text, clearApiKey: { type: 'boolean' }, copySecretFrom: { enum: ['project', 'global'] },
-    reasoningEffort: { enum: ['', 'low', 'medium', 'high'] },
-    excludePaths: strings,
-    maxCallsPerDay: { type: 'integer' }, timeoutMs: { type: 'integer' }, maxOutputTokens: { type: 'integer' }, maxInputChars: { type: 'integer' },
-    runId: text, prompt: text,
-  }, ['binding', 'action']),
-]
-
-export const projectAppTools = [
-  { ...tool('project_reset', '重置当前项目的保护基线、绿史、脏标记与抖动隔离区。', { binding }, ['binding']),
-    _meta: { ui: { visibility: ['app'] } } },
-  { ...tool('modules_manage', '管理技能启停/导入/卸载、用例查看、基线历史与插件增量更新。', {
-    binding, id: text,
-    action: { enum: ['get', 'skill_enable', 'skill_disable', 'skill_uninstall', 'skill_preset', 'skill_review', 'skill_import', 'check_update', 'apply_update', 'channel_info', 'baseline_history', 'baseline_detail', 'test_cases', 'test_case_detail', 'run_progress', 'cancel_run'] },
-    scope: { enum: ['project', 'global'] }, channel: { enum: ['stable'] }, planToken: text,
-    name: text, file: text, tier: { enum: ['project', 'global', 'builtin'] }, preset: { enum: ['all', 'backend', 'core'] },
-    content: text, contract: { type: 'object' }, sourceLabel: text, tag: text,
-  }, ['binding', 'action']),
-    _meta: { ui: { visibility: ['app'] } } },
-  { ...tool('qa_assist', '执行失败归因、覆盖盲区提示与运行复核建议（均含本地确定性兜底）。', {
-    binding,
-    action: { enum: ['status', 'diagnose', 'refresh_blind_spots', 'consume_brief', 'dismiss_brief', 'suggest_review', 'bulk_review', 'summarize_runs'] },
-    runId: text,
-  }, ['binding', 'action']),
-    _meta: { ui: { visibility: ['app'] } } },
-]
-
-
-function getChannelInfoAuto() {
-  return { channel: getCurrentChannel() }
-}
-
-function safeProjectRel(root, rel) {
-  if (typeof rel !== 'string' || !rel || rel.includes('\0')) throw Error('文件路径无效')
-  const base = path.resolve(root)
-  const realBase = fs.realpathSync.native(base)
-  const abs = path.resolve(root, rel)
-  const normBase = process.platform === 'win32' ? base.toLowerCase() : base
-  const normAbs = process.platform === 'win32' ? abs.toLowerCase() : abs
-  if (!normAbs.startsWith(normBase + path.sep)) throw Error('文件路径必须在项目目录内')
-  if (fs.existsSync(abs)) {
-    const realAbs = fs.realpathSync.native(abs)
-    const normRealBase = process.platform === 'win32' ? realBase.toLowerCase() : realBase
-    const normRealAbs = process.platform === 'win32' ? realAbs.toLowerCase() : realAbs
-    if (!normRealAbs.startsWith(normRealBase + path.sep)) throw Error('文件路径不能通过符号链接超出项目目录')
-  }
-  return { abs, rel: path.relative(root, abs).replaceAll('\\', '/') }
-}
-
-const TEST_PREVIEW_FILE_RE = /(?:^|\/)(?:tests?|__tests__|spec)\//i
-const TEST_PREVIEW_NAME_RE = /(?:\.(?:test|spec)\.[cm]?[jt]sx?|test_[^/]+\.py|_test\.(?:py|go)|Tests\.cs)$/i
-function isAllowedTestPreviewFile(root, rel, knownFiles) {
-  const norm = rel.replaceAll('\\', '/')
-  if (/(?:^|\/)\.(?:env|git)(?:\/|$|\.)/i.test(norm)) return false
-  if (knownFiles.has(norm)) return true
-  return TEST_PREVIEW_FILE_RE.test(norm) || TEST_PREVIEW_NAME_RE.test(norm)
-}
-
-function collectDynamicTestPatterns(root, tests) {
-  const patterns = []
-  for (const t of (tests || [])) {
-    if (!t?.file || /\.py$/i.test(t.file)) continue
-    let text
-    try { text = fs.readFileSync(path.join(root, t.file), 'utf8') } catch { continue }
-    for (const m of text.matchAll(/\b(?:test|it)\s*\(\s*`([^`]+)`/g)) {
-      const tpl = m[1]
-      const literalChars = tpl.replace(/\$\{[^}]*\}/g, '')
-      if (literalChars.trim().length < 4) continue
-      const reStr = '^' + tpl.split(/\$\{[^}]*\}/).map(seg => seg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*?') + '$'
-      try { patterns.push({ file: t.file, re: new RegExp(reStr), weight: literalChars.length }) } catch {}
-    }
-    // 同时识别 `'固定前缀' + expr` 形式的动态用例名
-    for (const m of text.matchAll(/\b(?:test|it)\s*\(\s*(['"])([^'"]{6,})\1\s*\+/g)) {
-      const prefix = m[2]
-      const reStr = '^' + prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-      try { patterns.push({ file: t.file, re: new RegExp(reStr), weight: prefix.length }) } catch {}
-    }
-  }
-  patterns.sort((a, b) => b.weight - a.weight)
-  return patterns
-}
-
-export function listTestCases(root) {
-  const prot = protectionFor(root)
-  const protectedSet = new Set(prot?.cases || [])
-  const failingSet = new Set(prot?.failing || [])
-  const caseFiles = prot?.caseFiles && typeof prot.caseFiles === 'object' ? prot.caseFiles : {}
-  const map = new Map()
-  const byName = new Map()
-  const addEntry = (key, entry) => {
-    map.set(key, entry)
-    let bucket = byName.get(entry.name)
-    if (!bucket) { bucket = []; byName.set(entry.name, bucket) }
-    bucket.push(entry)
-  }
-  for (const name of protectedSet) {
-    const knownFile = typeof caseFiles[name] === 'string' ? caseFiles[name] : ''
-    addEntry(name + '\0' + knownFile, { name, file: knownFile, protected: true, failing: failingSet.has(name), l5: false, source: '保护基线' })
-  }
-  let assets = null
-  try {
-    assets = inventory(root, undefined, null, { skipMissing: true })
-    for (const t of (assets.tests || [])) {
-      for (const name of (t.names || [])) {
-        const cleanName = String(name)
-        const hit = (byName.get(cleanName) || []).find(x => !x.file || x.file === t.file)
-        if (hit) { hit.file = hit.file || t.file; continue }
-        addEntry(cleanName + '\0' + t.file, { name: cleanName, file: t.file, protected: protectedSet.has(cleanName), failing: failingSet.has(cleanName), l5: false, source: '项目测试' })
-      }
-    }
-  } catch {}
-  // 对静态引号正则未能命中的模板字符串/动态生成用例名，动态扫描测试文件中的 `test(\`...\${...}\`)` 模式定位源文件
-  const unresolved = [...map.values()].filter(x => !x.file)
-  if (unresolved.length && assets?.tests?.length) {
-    const patterns = collectDynamicTestPatterns(root, assets.tests)
-    for (const item of unresolved) {
-      const hit = patterns.find(p => p.re.test(item.name))
-      if (hit) item.file = hit.file
-    }
-  }
-  return [...map.values()].sort((a, b) => (b.protected - a.protected) || a.file.localeCompare(b.file) || a.name.localeCompare(b.name))
-}
-
-export function testCaseDetail(root, file, name) {
-  const prot = protectionFor(root)
-  const allCases = listTestCases(root)
-  const knownFiles = new Set(allCases.map(x => x.file).filter(Boolean))
-  let targetFile = file || ''
-  if (!targetFile && name) {
-    const found = allCases.find(x => x.name === name && x.file)
-    if (found) targetFile = found.file
-    else {
-      // 无基线缓存时也动态扫描测试文件中的模板字符串 / 前缀拼接用例名
-      try {
-        const hit = collectDynamicTestPatterns(root, inventory(root, undefined, null, { skipMissing: true }).tests || []).find(p => p.re.test(name))
-        if (hit) targetFile = hit.file
-      } catch {}
-    }
-  }
-  if (!targetFile) throw Error('找不到该用例对应的测试文件')
-  let { abs, rel } = safeProjectRel(root, targetFile)
-  let text = ''
-  if (!fs.existsSync(abs) && name) {
-    const found = allCases.find(x => x.name === name && x.file)
-    if (found) { ({ abs, rel } = safeProjectRel(root, found.file)) }
-  }
-  if (!isAllowedTestPreviewFile(root, rel, knownFiles)) {
-    throw Error('仅允许预览项目内的测试文件')
-  }
-  try { text = fs.readFileSync(abs, 'utf8') } catch { throw Error('找不到用例所在文件：' + rel) }
-  const lines = text.split('\n')
-  const isPy = /\.py$/i.test(rel)
-  let lineIdx = lines.findIndex(l => isPy
-    ? l.includes('def ' + String(name).split('::').pop() + '(')
-    : (l.includes(`('${name}'`) || l.includes(`("${name}"`) || l.includes(`'${name}'`) || l.includes(`"${name}"`)))
-  if (lineIdx < 0 && !isPy && name) {
-    lineIdx = lines.findIndex(l => {
-      const m = l.match(/\b(?:test|it)\s*\(\s*`([^`]+)`/)
-      if (m) {
-        const tpl = m[1]
-        const literalChars = tpl.replace(/\$\{[^}]*\}/g, '')
-        if (literalChars.trim().length >= 4) {
-          const reStr = '^' + tpl.split(/\$\{[^}]*\}/).map(seg => seg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*?') + '$'
-          try { if (new RegExp(reStr).test(name)) return true } catch {}
-        }
-      }
-      const p = l.match(/\b(?:test|it)\s*\(\s*(['"])([^'"]{6,})\1\s*\+/)
-      if (p && String(name).startsWith(p[2])) return true
-      return false
-    })
-  }
-  if (lineIdx < 0) lineIdx = 0
-  const start = Math.max(0, lineIdx - 3), end = Math.min(lines.length, lineIdx + 25)
-  const snippet = redactDiagnostic(lines.slice(start, end).map((l, i) => `${start + i + 1}: ${l}`).join('\n'))
-  return {
-    name, file: rel, protected: Boolean(prot?.cases?.includes(name)), failing: Boolean(prot?.failing?.includes(name)),
-    runner: prot?.runner || detectPlanRunner(root), startLine: start + 1, snippet,
-  }
 }
 
 function detectPlanRunner(root) {
@@ -309,42 +57,6 @@ export function fromRoots(roots) {
 function legacy(root, file) {
   try { return JSON.parse(fs.readFileSync(path.join(stateFor(root).stateDir, file), 'utf8')) }
   catch { return null }
-}
-
-const background = new Map()
-const bgWorkers = new Set()
-function resume(root, session, id) {
-  const last = listRuns(root, { limit: 1 }).items[0]
-  if (!last || last.id !== id || last.module !== '.' || !last.pending || last.trigger === 'background' ||
-      !/(?:-timeout|^retry-pending)$/.test(last.reason)) throw Error('只能复验最近超时或待复验的项目根目录运行')
-  if (background.get(root)?.active) return background.get(root)
-  const bgBudgetMs = Math.max(600_000, settingsFor(root, session).values.foregroundBudgetMs || 0)
-  const job = { active: true, kind: 'background', parentRunId: id, startedAt: new Date().toISOString(), budgetMs: bgBudgetMs }
-  const worker = new Worker(new URL('../lib/background.mjs', import.meta.url), {
-    workerData: { root, session, id }, execArgv: [] })
-  bgWorkers.add(worker)
-  background.set(root, job)
-  worker.once('message', result => {
-    if (!result.runId) job.error = '后台验证未能生成记录：' + result.reason
-  })
-  worker.once('error', error => { job.error = error.message })
-  worker.once('exit', code => {
-    bgWorkers.delete(worker)
-    job.active = false
-    if (code && !job.error) job.error = '后台验证中断'
-    if (!job.error) background.delete(root)
-  })
-  return job
-}
-export function clearBackgroundError(root) {
-  const job = background.get(root)
-  if (job && !job.active) background.delete(root)
-}
-export function terminateBackground() {
-  for (const w of bgWorkers) {
-    try { w.terminate() } catch {}
-  }
-  bgWorkers.clear()
 }
 
 const ignored = new Set(['node_modules','__pycache__','venv','dist','build','target','vendor','coverage'])
@@ -473,12 +185,7 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
     }
     if (name === 'modules_manage' && args.binding === '__global__' &&
         ['check_update', 'apply_update', 'channel_info'].includes(args.action)) {
-      if (hostOptions.surface === 'mcp-http') {
-        throw Error('远程 HTTP 连接器不允许修改本机插件或全局配置')
-      }
-      if (args.action === 'check_update') return preparePluginUpdate()
-      if (args.action === 'apply_update') return applyPreparedUpdate({ token: args.planToken, hostInfo: hostInfo() })
-      return getChannelInfoAuto()
+      return handleGlobalModulesManage(args, hostInfo, hostOptions.surface)
     }
     if (!project) {
       if (name !== 'project_overview' || args.binding !== undefined) throw Error('工作区绑定已失效，请重新打开控制台')
@@ -507,139 +214,13 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
     if (name === 'run_review') {
       return reviewRun(root, args.id, args.verdict, args.note)
     }
-    if (name === 'modules_manage') {
-      if (hostOptions.surface === 'mcp-http') {
-        if (['check_update', 'apply_update', 'channel_info'].includes(args.action)) {
-          throw Error('远程 HTTP 连接器不允许修改本机插件或全局配置')
-        }
-        if ((args.scope === 'global' || args.tier === 'global') &&
-            ['skill_enable', 'skill_disable', 'skill_uninstall', 'skill_preset', 'skill_import'].includes(args.action)) {
-          throw Error('远程 HTTP 连接器不允许修改本机插件或全局配置')
-        }
-      }
-      if (args.action === 'get') return modulesConfig(root)
-      if (args.action === 'skill_enable') return enableSkill(root, { name: args.name, tier: args.tier, scope: args.scope || 'project' })
-      if (args.action === 'skill_disable') return disableSkill(root, { name: args.name, tier: args.tier, scope: args.scope || 'project' })
-      if (args.action === 'skill_uninstall') return uninstallSkill(root, { name: args.name, tier: args.tier })
-      if (args.action === 'skill_preset') return { members: applySkillPreset(root, args.preset, args.scope || 'project'), modules: modulesConfig(root) }
-      if (args.action === 'skill_review') return reviewSkillImport(root, { name: args.name, content: args.content, scope: args.scope || 'project' })
-      if (args.action === 'skill_import') return importSkill(root, { name: args.name, content: args.content, scope: args.scope || 'project', contract: args.contract || {}, sourceLabel: args.sourceLabel || 'panel' })
-      if (args.action === 'check_update') return preparePluginUpdate()
-      if (args.action === 'apply_update') return applyPreparedUpdate({ token: args.planToken, hostInfo: hostInfo() })
-      if (args.action === 'channel_info') return getChannelInfoAuto()
-      if (args.action === 'baseline_history') return { history: listProtectionHistory(root).map(h => ({ historyId: h.historyId, id: h.id, commit: h.commit, runner: h.runner, total: h.total, failing: h.failing?.length || 0, skipped: h.skipped || 0, at: h.at, archivedAt: h.archivedAt, reason: h.reason, requirement: h.requirement || '' })) }
-      if (args.action === 'baseline_detail') return { detail: protectionDetail(root, args.id || null) }
-      if (args.action === 'test_cases') return { items: listTestCases(root) }
-      if (args.action === 'test_case_detail') return testCaseDetail(root, args.file, args.name)
-      if (args.action === 'run_progress') return { progress: readRunningProgress(root), background: background.get(root) || null }
-      if (args.action === 'cancel_run') return { ok: true, cancelled: false, message: '当前没有正在运行的测试' }
-      throw Error('未知 modules_manage action：' + args.action)
-    }
-    if (name === 'qa_assist') {
-      if (args.action === 'status') return getQaStatus(root)
-      if (args.action === 'diagnose') return diagnoseFailure(root, args.runId)
-      if (args.action === 'refresh_blind_spots') return updateBlindSpots(root, { changedFiles: status(root).dirty || [] }, { preferModel: true })
-      if (args.action === 'consume_brief') return consumeBlindSpotBrief(root, { dismiss: false })
-      if (args.action === 'dismiss_brief') return consumeBlindSpotBrief(root, { dismiss: true })
-      if (args.action === 'suggest_review') return suggestRunReview(root, args.runId)
-      if (args.action === 'bulk_review') return bulkReviewUnreviewed(root)
-      if (args.action === 'summarize_runs') return summarizeRunReasons(root)
-      throw Error('未知 qa_assist action：' + args.action)
-    }
-    if (name === 'gate_model') {
-      if (args.action === 'get') return gateModelConfig(root)
-      if (args.action === 'reset_health') { resetGateModelHealth(root); return gateModelConfig(root) }
-      if (args.copySecretFrom && args.baseUrl !== undefined) {
-        const srcUrl = String(gateModelConfig(root).layers?.[args.copySecretFrom]?.baseUrl || '').replace(/\/+$/, '')
-        const dstUrl = String(args.baseUrl || '').trim().replace(/\/+$/, '')
-        if (srcUrl && dstUrl && srcUrl !== dstUrl) {
-          throw Error('跨地址复制密钥已被拒绝：目标 baseUrl 与来源作用域不一致，请显式输入新密钥')
-        }
-      }
-      if (args.action === 'configure') {
-        const { binding: _b, action: _a, ...patch } = args
-        return configureGateModel(root, patch)
-      }
-      if (args.action === 'test_connection') {
-        const draft = {}
-        for (const key of ['scope', 'inherit', 'provider', 'authMode', 'baseUrl', 'model', 'apiKey', 'apiKeyEnv', 'timeoutMs', 'maxOutputTokens', 'maxInputChars', 'reasoningEffort', 'copySecretFrom']) {
-          if (args[key] !== undefined) draft[key] = args[key]
-        }
-        const secOpts = hostOptions.surface === 'mcp-http' ? { forbidCrossUrlCopy: true, forbidDraftEnv: true } : {}
-        return testGateModelConnection(root, { ...(Object.keys(draft).length ? { draft } : {}), ...secOpts })
-      }
-      if (args.action === 'analyze') return analyzeWithGateModel(root, { runId: args.runId, prompt: args.prompt })
-      throw Error('未知 gate_model action：' + args.action)
-    }
+    if (name === 'modules_manage') return handleModulesManage(root, args, { hostInfo, surface: hostOptions.surface, background })
+    if (name === 'qa_assist') return handleQaAssist(root, args)
+    if (name === 'gate_model') return handleGateModel(root, args, { surface: hostOptions.surface })
     if (name === 'project_resume') return resume(root, session, args.id)
-    if (name === 'project_reset') {
-      clearBackgroundError(root)
-      const removed = reset(root).removed
-      let page
-      try { page = invoke('project_overview', { binding: project.binding, view: 'full' }) }
-      catch { /* keep reset result even if refresh fails */ }
-      return { project, removed, ...(page ? { page } : {}) }
-    }
-    if (name === 'baseline_prepare') {
-      if (Array.isArray(args.files) && args.files.length > 0) {
-        return approveBaselineFiles(root, {
-          session,
-          files: args.files,
-          reason: args.reason,
-          budgetMs: settingsFor(root, session).values.foregroundBudgetMs,
-        })
-      }
-      if (args.advance === true) {
-        return advanceBaseline(root, {
-          session,
-          requirement: args.requirement,
-          reason: args.reason,
-          budgetMs: settingsFor(root, session).values.foregroundBudgetMs,
-        })
-      }
-      if (args.background === true) {
-        const res = ensureAutoBaseline(root, { session, requirement: args.requirement, force: true })
-        const ab = readAutoBaselineState(root)
-        return {
-          decision: 'pass',
-          reason: res.status === 'ready' ? 'already-prepared' : res.triggered || res.status === 'running' ? 'auto-baseline-started' : res.reason || res.status,
-          autoBaseline: ab,
-          messages: [
-            res.status === 'ready' ? '已有保护基线，未覆盖。'
-              : res.triggered || res.status === 'running' ? '已启动后台基于干净 HEAD 建立保护基线。'
-              : '未能启动自动基线：' + (res.reason || res.status),
-          ],
-        }
-      }
-      if (args.fromHead === true) {
-        return prepareBaselineFromHead(root, {
-          session,
-          requirement: args.requirement,
-          trigger: 'prepare',
-          budgetMs: settingsFor(root, session).values.foregroundBudgetMs,
-        })
-      }
-      return runGate(root, { prepare: true, session, requirement: args.requirement })
-    }
-    if (name === 'project_run') {
-      if (args.feedbackOnly !== undefined && typeof args.feedbackOnly !== 'boolean') throw Error('feedbackOnly 必须是布尔值')
-      if (args.delivery !== undefined && typeof args.delivery !== 'boolean') throw Error('delivery 必须是布尔值')
-      if (args.delivery && args.feedbackOnly) throw Error('交付与局部反馈不能同时请求')
-      const result = runGate(root, { force:true, full:!args.feedbackOnly && !args.delivery, feedbackOnly:args.feedbackOnly, delivery:args.delivery, session })
-      if (result.runId) clearBackgroundError(root)
-      // 非阻塞确定性盲区与目标偏离评估，绝不改判 result.decision。
-      let blindSpotBrief = null
-      try {
-        if (result.runId && !args.feedbackOnly) blindSpotBrief = shouldAutoDeliverBrief(root, { ...runDetail(root,result.runId), explicitDelivery: args.delivery === true })
-      } catch { /* 辅助模块异常不阻断主流程 */ }
-      if (args.view === 'panel') {
-        // A failed refresh must never cause the UI to repeat a completed run.
-        try { return { ...result, ...(blindSpotBrief ? { blindSpotBrief } : {}), page:invoke('project_overview',{binding:project.binding,view:'full'}) } }
-        catch { return { ...result, ...(blindSpotBrief ? { blindSpotBrief } : {}) } }
-      }
-      const out = compact ? compactRun(result) : result
-      return blindSpotBrief ? { ...out, blindSpotBrief: { digest: blindSpotBrief.digest, oneShotPrompt: blindSpotBrief.oneShotPrompt, count: blindSpotBrief.items.length } } : out
-    }
+    if (name === 'project_reset') return handleProjectReset(root, project, () => invoke('project_overview', { binding: project.binding, view: 'full' }))
+    if (name === 'baseline_prepare') return handleBaselinePrepare(root, session, args)
+    if (name === 'project_run') return handleProjectRun(root, session, args, { compact, refreshPage: () => invoke('project_overview', { binding: project.binding, view: 'full' }) })
 
     let change
     if (name === 'settings_update' || name === 'settings_revert') change = changeSettings(root, session, args)
@@ -723,7 +304,7 @@ export function createProjectService(session = hostSession(), {defaultView = 'fu
       timeline: window.items.map(({id,at,decision,testResult,pending,durationMs}) => ({id,at,decision,testResult,pending,durationMs})), taskFlow: taskFlow(root),
       gateModel, gateStatus, family, modules, qa,
       channelInfo: { channel: getCurrentChannel() },
-      host: hostInfo(), buildId:runtimeBuild(), serverVersion: '1.6.2', recentFailures:recentFailures(observed,baseline?.id),
+      host: hostInfo(), buildId:runtimeBuild(), serverVersion: '1.6.3', recentFailures:recentFailures(observed,baseline?.id),
       protection, background: activeBackground, liveProgress: readRunningProgress(root), autoBaseline, task,
       lastRun: runs.items[0] || legacy(root, 'last-run.json'),
       message: change ? '设置已保存，下次调度生效。' : warnings.join('；') }

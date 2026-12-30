@@ -3,6 +3,17 @@
 按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 格式，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 记录本插件**对外行为**的变化；内部重构与测试补充不单列。
 
+## 1.6.3 — 2026-12-30
+
+### 规则合理性优化
+- **`frozen-test` 纯追加行为测试豁免**：在 `delivery.mjs` 新增 fail-closed 的 `isPureAdditiveTestEdit()`，当受保护测试文件严格保留原文前缀且仅在末尾追加包含非恒真断言的新用例（拒绝注释修改、既有断言改动、`.only`/`.skip`、`beforeEach`、任意顶层代码及 `assert.equal(1, 1)` 类恒真断言）时，豁免人工阻塞并归类为 `additive-tests-only` 自动运行通过。
+- **非显式交付全量通过正常放行**：非 `explicitDelivery` 的全量通过运行在 `no-current-delta` / `docs-only`（及 `additive-tests-only`）场景下直接返回 `pass` / `green`，避免纯元数据或文档变更全绿仍被标记为 `unevaluated`；显式交付语义保持不变。
+- **消除 re-export 导出误报**：`qa-assistant.mjs` 的 `captureQaFacts()` 同时识别单行与多行 `export { ... }` / `export { ... } from` 重导出（含 `as` 别名与注释），避免拆分文件后误报公开导出丢失。
+
+### 编排核心模块化拆分
+- **拆分 `gate-core.mjs`**：抽离 `gate-exports.mjs`（导出检查、里程碑规划、人工决策提示）、`gate-preflight.mjs`（脏路径/预期测试/卫生预检）与 `gate-verdict.mjs`（覆盖率/严格/标准判定），核心文件由 2,169 行精简至 1,515 行，保持 100% 向后兼容导出。
+- **拆分 `mcp/project.mjs`**：按领域抽离 `tool-schemas.mjs`、`test-cases-view.mjs`、`modules-handler.mjs`、`qa-model-handler.mjs` 与 `baseline-run-handler.mjs`，路由文件由 737 行精简至 318 行；全仓保持 0 循环依赖。
+
 ## 1.6.2 — 2026-12-30
 
 ### 核心架构分层解耦

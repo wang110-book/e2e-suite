@@ -1179,9 +1179,23 @@ export function getQaStatus(root) {
 // Derive immutable facts once. Raw patches stay in memory and never enter the run log.
 export function captureQaFacts(root, changedFiles) {
   const diff = changedFiles.length ? safeGit(root,['diff','HEAD','--no-ext-diff','--no-textconv','--unified=1','--','.'],18000) : ''
-  const exportsOf = re => new Set([...diff.matchAll(re)].map(m=>m[1]))
-  const removed = exportsOf(/^-\s*export\s+(?:async\s+)?(?:function|const|class)\s+(\w+)/gm)
-  const added = exportsOf(/^\+\s*export\s+(?:async\s+)?(?:function|const|class)\s+(\w+)/gm)
+  const declRe = /^[+-]\s*export\s+(?:default\s+)?(?:declare\s+)?(?:async\s+)?(?:function\*?|const|let|var|class)\s+([A-Za-z_$][\w$]*)/gm
+  const removed = new Set()
+  const added = new Set()
+  for (const m of diff.matchAll(declRe)) {
+    if (m[0].startsWith('-')) removed.add(m[1])
+    else added.add(m[1])
+  }
+  const addedText = diff.split(/\r?\n/).filter(l => l.startsWith('+') && !l.startsWith('+++')).map(l => l.slice(1)).join('\n')
+  for (const m of addedText.matchAll(/\bexport\s*\{([^}]+)\}/g)) {
+    const body = m[1].replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '')
+    for (const part of body.split(',')) {
+      const cleaned = part.trim().replace(/^type\s+/, '')
+      if (!cleaned) continue
+      const name = cleaned.split(/\s+as\s+/i).pop()?.trim()
+      if (name && /^[A-Za-z_$][\w$]*$/.test(name)) added.add(name)
+    }
+  }
   const dropped = [...removed].filter(name=>!added.has(name)).slice(0,4)
   const stat = JSON.stringify({changed:changedFiles.length,addedLines:(diff.match(/^\+(?!\+\+)/gm)||[]).length,
     removedLines:(diff.match(/^-(?!--)/gm)||[]).length,partial:true})

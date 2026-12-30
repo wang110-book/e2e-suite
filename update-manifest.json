@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
   "root": "e2e-suite",
-  "version": "1.6.2",
-  "tag": "v1.6.2",
-  "generatedAt": "2026-12-30T04:16:48.540Z",
-  "notes": "### 核心架构分层解耦\n- **抽离 5 个无环轻量底层模块**：从 `task-assets.mjs`、`project-store.mjs`、`gate-core.mjs` 抽离 `gate-namespace.mjs`（0 依赖）、`fs-utils.mjs`（1 依赖）、`store-primitives.mjs`（1 依赖）、`runner-detect.mjs` 与 `gate-state.mjs`；原入口保持 100% 向后兼容重导出，`gate-core.mjs` 从 3,304 行精简至 2,169 行（-34%），`task-assets.mjs` 源码直接引用方从 30 降至 9（-70%）。\n- **消除循环依赖**：通过 `registerRunGate()` 解除 `gate-core ↔ baseline-advance` 双向引用，全仓静态循环依赖清零。\n\n### 测试解耦与架构守护\n- **单测高扇出清零**：完成全部高扇出单测拆分与集成用例归位，`high-import-fanout` 警告从 16 降至 0（单测最大本地导入数 16 → 4），CI 引用路径全部原位保留。\n- **长期架构守卫**：新增 `tests/unit/decoupled-layers.test.mjs` 守护公开契约、模块层级边界与无环约束；托管清单更新至 132 个文件。",
+  "version": "1.6.3",
+  "tag": "v1.6.3",
+  "generatedAt": "2026-12-30T05:12:46.739Z",
+  "notes": "### 规则合理性优化\n- **`frozen-test` 纯追加行为测试豁免**：在 `delivery.mjs` 新增 fail-closed 的 `isPureAdditiveTestEdit()`，当受保护测试文件严格保留原文前缀且仅在末尾追加包含非恒真断言的新用例（拒绝注释修改、既有断言改动、`.only`/`.skip`、`beforeEach`、任意顶层代码及 `assert.equal(1, 1)` 类恒真断言）时，豁免人工阻塞并归类为 `additive-tests-only` 自动运行通过。\n- **非显式交付全量通过正常放行**：非 `explicitDelivery` 的全量通过运行在 `no-current-delta` / `docs-only`（及 `additive-tests-only`）场景下直接返回 `pass` / `green`，避免纯元数据或文档变更全绿仍被标记为 `unevaluated`；显式交付语义保持不变。\n- **消除 re-export 导出误报**：`qa-assistant.mjs` 的 `captureQaFacts()` 同时识别单行与多行 `export { ... }` / `export { ... } from` 重导出（含 `as` 别名与注释），避免拆分文件后误报公开导出丢失。\n\n### 编排核心模块化拆分\n- **拆分 `gate-core.mjs`**：抽离 `gate-exports.mjs`（导出检查、里程碑规划、人工决策提示）、`gate-preflight.mjs`（脏路径/预期测试/卫生预检）与 `gate-verdict.mjs`（覆盖率/严格/标准判定），核心文件由 2,169 行精简至 1,515 行，保持 100% 向后兼容导出。\n- **拆分 `mcp/project.mjs`**：按领域抽离 `tool-schemas.mjs`、`test-cases-view.mjs`、`modules-handler.mjs`、`qa-model-handler.mjs` 与 `baseline-run-handler.mjs`，路由文件由 737 行精简至 318 行；全仓保持 0 循环依赖。",
   "files": {
     ".antigravity-plugin/plugin.json": {
-      "sha256": "aabcbd2586f024c466de6b372a8b21ee3511cea04299cc6b5fca05a757fb1dc2",
+      "sha256": "de7d5bd74d84d467a5d03b323e47832d2a7711e3349c31ab45015935ddb8d0fa",
       "size": 701
     },
     ".codex-plugin/mcp.json": {
@@ -15,7 +15,7 @@
       "size": 187
     },
     ".codex-plugin/plugin.json": {
-      "sha256": "a897a2414bc4fe64cf35a78f0d33c5d1e64b9239630bcc8dbfbed9bdb272a627",
+      "sha256": "86aba7aae68aa0ddbad2e827ff6a1d3e43ebda7beb0badb9b369daaa41263702",
       "size": 1364
     },
     ".mcp.json": {
@@ -23,7 +23,7 @@
       "size": 324
     },
     ".zcode-plugin/plugin.json": {
-      "sha256": "f79fe889d5c6439503c7a90ac33c2ecffcaa897f4cdf44c10bb36bc2053fe12c",
+      "sha256": "404565767d9f3e7860bd973c5ec2002fe9e2f472bcec9b0b808b1a7c1a9e3346",
       "size": 2366
     },
     "assets/project-tests.svg": {
@@ -219,8 +219,8 @@
       "size": 12341
     },
     "lib/delivery.mjs": {
-      "sha256": "eba5a229de54e45eaabf88b0473e3bfa238cc9c8dd9b60f37ba48ad83b40f7d1",
-      "size": 6181
+      "sha256": "8f8e74c34a3b5612fe595c2c2b2cb397387afb4544950b9d8189ff82ec7d2b43",
+      "size": 16846
     },
     "lib/diagnostics.mjs": {
       "sha256": "deab7fd64f7e7f6e9881b60ab5f856579d6ccb03ad7ecc8b713ff2f0cbcf142d",
@@ -291,8 +291,12 @@
       "size": 11700
     },
     "lib/gate-core.mjs": {
-      "sha256": "f38b5eb07e5f16537dc4f422a79c7f2358c7799ede993598a27b5fd757b2b9d1",
-      "size": 123456
+      "sha256": "d9ea953596aec392b7e792198cfc7c7faa30c5aab17d321ba1b0db1e0c4cfc30",
+      "size": 88933
+    },
+    "lib/gate-exports.mjs": {
+      "sha256": "4c703db6191bf0c1fbf1e275a1fad5d509c83842cc06f6d767cccbc0fe6d0e74",
+      "size": 13319
     },
     "lib/gate-model.mjs": {
       "sha256": "698fc97a33766d1802cb1f02dd839fd8fb724b9bf172347bf3b59bb5ccd53bc5",
@@ -302,9 +306,17 @@
       "sha256": "bebb78eb43d8d3c40085936eb9acff274ff4b4e6217c7eb57ebe7322c13a5f2d",
       "size": 7759
     },
+    "lib/gate-preflight.mjs": {
+      "sha256": "d28dc571ebfc76daea88fb886d623a1f4ce19235de70ef52507ee4bfa0afd1f9",
+      "size": 5432
+    },
     "lib/gate-state.mjs": {
       "sha256": "b5eaa2cff881e25a4faa6492567bb3c73d83f1c3c4fae9d9da57fbfabc234bf1",
       "size": 14013
+    },
+    "lib/gate-verdict.mjs": {
+      "sha256": "ba4082c09b6cb3bec766d2a8fa61515c8a0e8f0233a59ac5c9bdb34f0d8e1533",
+      "size": 19747
     },
     "lib/git_guard/sitecustomize.py": {
       "sha256": "7024dca542109f9f2f7cc9b99a97cbcd4e0b559e6e96fb0efcd58d6617b17e5d",
@@ -367,8 +379,8 @@
       "size": 30753
     },
     "lib/qa-assistant.mjs": {
-      "sha256": "e262bbd6b7e067034b803ee66aba895fcf088bade6206c547a8900dd1db8da34",
-      "size": 63556
+      "sha256": "9291f2c99820f91b695ebde7f8b06bce0e4d71929f0c3a9a16ce63006cbdd3cb",
+      "size": 64154
     },
     "lib/qa-event.mjs": {
       "sha256": "d99c48f0a65876189fc4af0e1850e7cf38d28eae577fa7b973c851c85def6888",
@@ -391,8 +403,8 @@
       "size": 10764
     },
     "lib/smart-schedule.mjs": {
-      "sha256": "5100b1027e4d940ee570301fbfc0e098ab81a5232559afe4ddec545cee900e08",
-      "size": 30491
+      "sha256": "013d25d27e8221d5e94804a67c8b82fb6d02b28906b6cd8ef624935b72ee48b9",
+      "size": 30516
     },
     "lib/store-primitives.mjs": {
       "sha256": "02a7d498d6b8f9cb9b1b156bea753082bef5532e5c61b89018895d6b7d1215dc",
@@ -482,6 +494,10 @@
       "sha256": "17f944429ad104f45b35ba00864ba3f61ee4a1dc7918468d87d0ee2f6517ca6d",
       "size": 2201
     },
+    "mcp/baseline-run-handler.mjs": {
+      "sha256": "ae5187dbf80012c3cf7a0530481a80e01b4d54014f68f89eef49ad9eca9f6723",
+      "size": 5609
+    },
     "mcp/folder-picker.mjs": {
       "sha256": "5ce6c9af4ad8a24d8e0cde91c12c30dd6ddd93b0e1083c94cf341e52373ade8a",
       "size": 2046
@@ -490,21 +506,37 @@
       "sha256": "c8ae5b28697b5f094454419e0d7660f5a697d2e9096e333cad7dd7795fde43c1",
       "size": 19073
     },
+    "mcp/modules-handler.mjs": {
+      "sha256": "420b01fb761d4d1ca9d7dd815844b6e5db849c802eddea8b1c927601e24b3b0e",
+      "size": 3858
+    },
     "mcp/project.html": {
-      "sha256": "a7e8e7904acf249cef5bad4992248c22cb64d07319b7f798e8663bee8d8b7f3f",
+      "sha256": "32213d668e5d40e5bd15495fcfce89d752cce3f318f208ca145c76cf2dbc1d00",
       "size": 345812
     },
     "mcp/project.mjs": {
-      "sha256": "363694c2c24f248592ea60cf99a48b6c8a9e5dc34fa795a5f25ad526ad54eb4e",
-      "size": 41572
+      "sha256": "40f9e3828cf0247c9cacbe5169e96b9e630329ee3bf2f200a8269f9a99572daa",
+      "size": 17505
+    },
+    "mcp/qa-model-handler.mjs": {
+      "sha256": "93a0335c644bf0465ac51f1aefddd7739ce1f451b0d88cde4054f54543f1447d",
+      "size": 2789
     },
     "mcp/runtime.mjs": {
-      "sha256": "6a31103fc78080f8ab16df721e35e1013db539032f958fcb89951211933a72c9",
+      "sha256": "f4695dbb10e7b32fe0d2d6a9839280bd3c09d5f0af3a366c9204c117e03983af",
       "size": 24562
     },
     "mcp/server.mjs": {
       "sha256": "155de7c30dc537f569c9c843f75e10878ac79556277a5850472f878353126810",
       "size": 1767
+    },
+    "mcp/test-cases-view.mjs": {
+      "sha256": "5694ea2c3eb66b8c2e51feb18b635559fec4a513445a267db6b2bdb7fcac5557",
+      "size": 7572
+    },
+    "mcp/tool-schemas.mjs": {
+      "sha256": "8495b1bd6870c03408b574dc2b708c0e3cb308989cc7589b7d506597e89b3fa4",
+      "size": 6862
     },
     "mcp/tool-worker.mjs": {
       "sha256": "e03b6b09a9593d2aac46f00ab8adab85f99213f0d42f7630d0a07e6b7225514f",

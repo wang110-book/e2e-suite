@@ -250,8 +250,9 @@ test('project.html declares strict CSP meta and hooks include expectation-confli
   assert.match(zc, /'expectation-conflict'/)
 
   const core = fs.readFileSync(path.resolve('e2e-suite/lib/gate-core.mjs'), 'utf8')
+  const verdict = fs.readFileSync(path.resolve('e2e-suite/lib/gate-verdict.mjs'), 'utf8')
   assert.match(core, /buildHumanDecisionPrompt\('expectation-conflict'/)
-  assert.match(core, /buildHumanDecisionPrompt\('coverage-reduced'/)
+  assert.match(verdict, /buildHumanDecisionPrompt\('coverage-reduced'/)
 })
 
 test('GitHub stable updater formats rate-limit and missing-manifest errors clearly without requiring signature', async t => {

@@ -1,9 +1,11 @@
 import fs from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import { inventory } from './task-assets.mjs'
 import { git, hash, isTest, localFile } from './fs-utils.mjs'
 import { methodTargets, methodWasCalled } from './method-evidence.mjs'
 import { protectionFor } from './project-store.mjs'
 import { getGitStatusSync, invalidateGitStatusCache } from './git-status-cache.mjs'
+import { parseJsAst, analyzeJsFile, analyzePyFile } from './code-ast.mjs'
 
 // 仅在自动交付时使用。只读当前 Git 模块，不运行项目脚本或写入测试文件。
 const inTests = f => isTest(f) || /(^|\/)(tests?|spec|__tests__|fixtures|mocks|harness|testdata)\//i.test(f)
@@ -36,6 +38,238 @@ function isApprovedFrozenFile(root, baseline, rel) {
   }
 }
 
+const FORBIDDEN_ADDITIVE_TAIL_RE = /\.(?:only|skip|todo)\s*\(|\b(?:fit|fdescribe|xit|xdescribe|xtest|ftest)\s*\(|\b(?:before|after|beforeEach|afterEach|beforeAll|afterAll)\s*\(|\b(?:pytest\.mark\.skip|pytest\.mark\.xfail|unittest\.skip|skipTest)\b|\b(?:process\.exit|mock\.method)\s*\(/
+const ALLOWED_TOP_TEST_CALLEES = new Set(['test', 'it', 'describe', 'suite'])
+const JS_TEST_CALLEES = new Set(['test', 'it'])
+const JS_SUITE_CALLEES = new Set(['describe', 'suite'])
+const JS_EQ_ASSERT_METHODS = new Set(['equal', 'strictEqual', 'deepEqual', 'deepStrictEqual'])
+const JS_EQ_EXPECT_MATCHERS = new Set(['toBe', 'toEqual', 'toStrictEqual'])
+const JS_TRUTH_EXPECT_MATCHERS = new Set(['toBeTruthy', 'toBeFalsy', 'toBeDefined', 'toBeNull'])
+
+function isLiteralOrUnaryLiteral(node) {
+  if (!node) return false
+  if (node.type === 'Literal') return true
+  if (node.type === 'UnaryExpression' && (node.operator === '-' || node.operator === '+' || node.operator === '!') && node.argument?.type === 'Literal') {
+    return true
+  }
+  return false
+}
+
+function isSameIdentifier(a, b) {
+  return Boolean(a && b && a.type === 'Identifier' && b.type === 'Identifier' && a.name === b.name)
+}
+
+function isTautologicalJsPair(a, b) {
+  if (!a || !b) return true
+  if (isLiteralOrUnaryLiteral(a) && isLiteralOrUnaryLiteral(b)) return true
+  if (isSameIdentifier(a, b)) return true
+  return false
+}
+
+function walkJsNode(node, visitor) {
+  if (!node || typeof node !== 'object') return
+  if (Array.isArray(node)) {
+    for (const item of node) walkJsNode(item, visitor)
+    return
+  }
+  if (typeof node.type !== 'string') return
+  visitor(node)
+  for (const key of Object.keys(node)) {
+    if (key === 'loc' || key === 'range' || key === 'start' || key === 'end') continue
+    const val = node[key]
+    if (val && typeof val === 'object') walkJsNode(val, visitor)
+  }
+}
+
+function hasNonTautologicalJsAssertion(fnBody) {
+  let found = false
+  walkJsNode(fnBody, node => {
+    if (found || node.type !== 'CallExpression') return
+    const callee = node.callee
+    const args = node.arguments || []
+    // assert(x)
+    if (callee?.type === 'Identifier' && callee.name === 'assert') {
+      if (args.length >= 1 && !isLiteralOrUnaryLiteral(args[0])) found = true
+      return
+    }
+    // assert.<method>(...)
+    if (callee?.type === 'MemberExpression' && !callee.computed &&
+        callee.object?.type === 'Identifier' && callee.object.name === 'assert' &&
+        callee.property?.type === 'Identifier') {
+      const method = callee.property.name
+      if (method === 'ok') {
+        if (args.length >= 1 && !isLiteralOrUnaryLiteral(args[0])) found = true
+        return
+      }
+      if (JS_EQ_ASSERT_METHODS.has(method)) {
+        if (args.length >= 2 && !isTautologicalJsPair(args[0], args[1])) found = true
+        return
+      }
+      found = true
+      return
+    }
+    // expect(a)[.not|.resolves|.rejects].<matcher>(b?)
+    if (callee?.type === 'MemberExpression' && !callee.computed && callee.property?.type === 'Identifier') {
+      const matcher = callee.property.name
+      let cur = callee.object
+      while (cur?.type === 'MemberExpression' && !cur.computed &&
+             cur.property?.type === 'Identifier' &&
+             (cur.property.name === 'not' || cur.property.name === 'resolves' || cur.property.name === 'rejects')) {
+        cur = cur.object
+      }
+      if (cur?.type === 'CallExpression' && cur.callee?.type === 'Identifier' && cur.callee.name === 'expect') {
+        const subject = cur.arguments?.[0]
+        if (JS_EQ_EXPECT_MATCHERS.has(matcher)) {
+          if (subject && args.length >= 1 && !isTautologicalJsPair(subject, args[0])) found = true
+        } else if (JS_TRUTH_EXPECT_MATCHERS.has(matcher)) {
+          if (subject && !isLiteralOrUnaryLiteral(subject)) found = true
+        } else {
+          found = true
+        }
+      }
+    }
+  })
+  return found
+}
+
+function validateTailStatements(stmts, stats) {
+  for (const stmt of stmts) {
+    if (stmt.type !== 'ExpressionStatement' || stmt.expression?.type !== 'CallExpression') return false
+    const call = stmt.expression
+    if (call.callee?.type !== 'Identifier' || !ALLOWED_TOP_TEST_CALLEES.has(call.callee.name)) return false
+    const kind = call.callee.name
+    const fn = [...(call.arguments || [])].reverse().find(a => a && (a.type === 'ArrowFunctionExpression' || a.type === 'FunctionExpression'))
+    if (!fn || !fn.body) return false
+    if (JS_SUITE_CALLEES.has(kind)) {
+      if (fn.body.type !== 'BlockStatement' || !Array.isArray(fn.body.body) || fn.body.body.length === 0) return false
+      if (!validateTailStatements(fn.body.body, stats)) return false
+    } else if (JS_TEST_CALLEES.has(kind)) {
+      stats.testCount += 1
+      if (!hasNonTautologicalJsAssertion(fn.body)) return false
+    }
+  }
+  return true
+}
+
+function sameAssertionArrays(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
+function isTautologicalPyAssertionLine(line) {
+  const s = line.trim()
+  if (/^assert\s+(?:True|1|\d+|"[^"]+"|'[^']+')\s*(?:,.*)?$/.test(s)) return true
+  const eq = /^assert\s+([^,=]+?)\s*==\s*([^,=]+?)\s*(?:,.*)?$/.exec(s)
+  if (eq) {
+    const l = eq[1].trim(), r = eq[2].trim()
+    if (l === r) return true
+    const litRe = /^(?:-?\d+(?:\.\d+)?|True|False|None|"[^"]*"|'[^']*')$/
+    if (litRe.test(l) && litRe.test(r)) return true
+  }
+  const ue = /^self\.assert(?:Equal|Is)\s*\(\s*([^,]+?)\s*,\s*([^,)]+?)\s*(?:,.*)?\)/.exec(s)
+  if (ue) {
+    const l = ue[1].trim(), r = ue[2].trim()
+    if (l === r) return true
+    const litRe = /^(?:-?\d+(?:\.\d+)?|True|False|None|"[^"]*"|'[^']*')$/
+    if (litRe.test(l) && litRe.test(r)) return true
+  }
+  if (/^self\.assertTrue\s*\(\s*(?:True|-?[1-9]\d*|"[^"]+"|'[^']+')\s*(?:,.*)?\)/.test(s)) return true
+  return false
+}
+
+export function isPureAdditiveTestEdit(root, baseline, rel) {
+  try {
+    if (!baseline?.commit || !/^(?:[a-f\d]{40}|[a-f\d]{64})$/i.test(baseline.commit)) return false
+    if (typeof rel !== 'string' || !/\.(?:[cm]?[jt]sx?|py)$/i.test(rel)) return false
+    const show = spawnSync('git', ['--no-optional-locks', 'show', `${baseline.commit}:${rel}`], {
+      cwd: root, encoding: 'utf8', timeout: 5000, maxBuffer: 2 * 1024 * 1024, windowsHide: true,
+    })
+    if (show.status !== 0 || !show.stdout) return false
+    const abs = localFile(root, rel)
+    const stat = fs.statSync(abs, { throwIfNoEntry: false })
+    if (!stat || !stat.isFile() || stat.size > 1024 * 1024) return false
+    const oldNorm = show.stdout.replace(/\r\n/g, '\n')
+    const newNorm = fs.readFileSync(abs, 'utf8').replace(/\r\n/g, '\n')
+    const oldTrimmed = oldNorm.trimEnd()
+    if (!oldTrimmed || !newNorm.startsWith(oldTrimmed)) return false
+    const tail = newNorm.slice(oldTrimmed.length).trim()
+    if (!tail) return false
+    if (FORBIDDEN_ADDITIVE_TAIL_RE.test(tail)) return false
+
+    const baselineCaseSet = new Set(Array.isArray(baseline.cases) ? baseline.cases : [])
+    if (/\.py$/i.test(rel)) {
+      const tailLines = tail.split('\n')
+      const addedBlocks = []
+      let current = null
+      for (const line of tailLines) {
+        const trimmed = line.trim()
+        if (!trimmed || trimmed.startsWith('#')) continue
+        const isZeroIndent = /^[^\s]/.test(line)
+        if (isZeroIndent) {
+          if (!/^(?:async\s+)?def\s+test_\w+\s*\(/.test(trimmed)) return false
+          current = []
+          addedBlocks.push(current)
+        } else if (current) {
+          current.push(trimmed)
+        } else {
+          return false
+        }
+      }
+      if (!addedBlocks.length) return false
+      for (const block of addedBlocks) {
+        const asserts = block.filter(l => /^assert\b|^self\.assert\w+\s*\(/.test(l))
+        if (!asserts.length || !asserts.some(l => !isTautologicalPyAssertionLine(l))) return false
+      }
+      const oldAst = analyzePyFile(rel, oldNorm)
+      const newAst = analyzePyFile(rel, newNorm)
+      if (!oldAst?.ok || !newAst?.ok) return false
+      const oldSet = new Set(oldAst.testNames || [])
+      const newList = newAst.testNames || []
+      const newSet = new Set(newList)
+      for (const name of oldSet) {
+        if (!newSet.has(name)) return false
+        if (!sameAssertionArrays(oldAst.assertionsByTest?.[name] || [], newAst.assertionsByTest?.[name] || [])) return false
+      }
+      const addedNames = newList.filter(n => !oldSet.has(n))
+      if (!addedNames.length || new Set(addedNames).size !== addedNames.length) return false
+      for (const name of addedNames) {
+        if (baselineCaseSet.has(name)) return false
+        if ((newAst.assertionsByTest?.[name] || []).length < 1) return false
+      }
+      return true
+    }
+
+    let tailAst = null
+    try { tailAst = parseJsAst(tail, { filename: rel }) } catch { return false }
+    if (!tailAst || !Array.isArray(tailAst.body) || tailAst.body.length === 0) return false
+    const stats = { testCount: 0 }
+    if (!validateTailStatements(tailAst.body, stats) || stats.testCount < 1) return false
+
+    const oldAst = analyzeJsFile(rel, oldNorm)
+    const newAst = analyzeJsFile(rel, newNorm)
+    if (!oldAst?.ok || !newAst?.ok) return false
+    const oldSet = new Set(oldAst.testNames || [])
+    const newList = newAst.testNames || []
+    const newSet = new Set(newList)
+    for (const name of oldSet) {
+      if (!newSet.has(name)) return false
+      if (!sameAssertionArrays(oldAst.assertionsByTest?.[name] || [], newAst.assertionsByTest?.[name] || [])) return false
+    }
+    const addedNames = newList.filter(n => !oldSet.has(n))
+    if (!addedNames.length || new Set(addedNames).size !== addedNames.length) return false
+    for (const name of addedNames) {
+      if (baselineCaseSet.has(name)) return false
+      if ((newAst.assertionsByTest?.[name] || []).length < 1) return false
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+
 export function clearDeliveryCache() { trees.clear(); invalidateGitStatusCache() }
 
 function snapshot(root, baseline, head, risk, gitSnap = null) {
@@ -54,18 +288,30 @@ function snapshot(root, baseline, head, risk, gitSnap = null) {
   const tracked = pathsAt(root,head)
   const original = split(git(root,'diff','--name-only','--relative','--no-renames','-z',baseline.commit,'--','.'))
   const originalFiles = pathsAt(root,baseline.commit)
+  const additiveCache = new Map()
+  const isAdditiveMemo = f => {
+    if (!additiveCache.has(f)) additiveCache.set(f, isPureAdditiveTestEdit(root, baseline, f))
+    return additiveCache.get(f)
+  }
+  const isExemptFrozen = f => isApprovedFrozenFile(root, baseline, f) || isAdditiveMemo(f)
   const frozenFiles = [...new Set([
-    ...changed.filter(f => isProtectedTestFile(f) && tracked.has(f) && !isApprovedFrozenFile(root, baseline, f)),
-    ...original.filter(f => isProtectedTestFile(f) && originalFiles.has(f) && !isApprovedFrozenFile(root, baseline, f)),
+    ...changed.filter(f => isProtectedTestFile(f) && tracked.has(f) && !isExemptFrozen(f)),
+    ...original.filter(f => isProtectedTestFile(f) && originalFiles.has(f) && !isExemptFrozen(f)),
   ])]
   if (frozenFiles.length) return { issue:'frozen-test', file:frozenFiles[0], frozenFiles }
+  const additiveFrozenFiles = changed.filter(f =>
+    isProtectedTestFile(f) && tracked.has(f) && !isApprovedFrozenFile(root, baseline, f) && isAdditiveMemo(f)
+  )
+  if (additiveFrozenFiles.length > 0 && changed.every(f => additiveFrozenFiles.includes(f) || (isTest(f) && !tracked.has(f)))) {
+    return { issue: 'additive-tests-only', additiveFiles: additiveFrozenFiles }
+  }
   if (risk || entries.some(s=>!/^(\?\?| M|M |MM|A |AM)/.test(s)) ||
       changed.some(f=>!/\.[cm]?js$/.test(f) || sensitive.test(f))) return { issue:risk || 'sensitive-change' }
   const graph = new Map()
   const assets = inventory(root, graph, snap)
   const tests = new Set(assets.tests.map(t=>t.file))
   if (changed.some(f=>!graph.has(f) || graph.get(f).uncertain || graph.get(f).imports.some(p=>!graph.has(p)))) return { issue:'unknown-dependency' }
-  const frozenTracked = changed.filter(f=>tests.has(f) && tracked.has(f) && !isApprovedFrozenFile(root, baseline, f))
+  const frozenTracked = changed.filter(f=>tests.has(f) && tracked.has(f) && !isExemptFrozen(f))
   if (frozenTracked.length) return {issue:'frozen-test', file:frozenTracked[0], frozenFiles:frozenTracked}
   const implementation = changed.filter(f=>!tests.has(f))
   if (implementation.length !== 1 || inTests(implementation[0])) return { issue:'complex-scope' }

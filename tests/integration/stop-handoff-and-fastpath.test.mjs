@@ -250,8 +250,13 @@ test('重型全量测试移交原生后台卡（background-handoff）且 gate-cl
     windowsHide: true,
   })
   let killOut = ''
-  killer.stdout.on('data', d => { killOut += d.toString('utf8') })
-  await new Promise(resolve => setTimeout(resolve, 600))
+  await new Promise(resolve => {
+    const timer = setTimeout(resolve, 8000)
+    killer.stdout.on('data', d => {
+      killOut += d.toString('utf8')
+      if (/后台全量测试已启动/.test(killOut)) { clearTimeout(timer); resolve() }
+    })
+  })
   killer.kill('SIGTERM')
   const killCode = await new Promise(resolve => killer.on('close', c => resolve(c)))
   assert.notEqual(killCode, 0)

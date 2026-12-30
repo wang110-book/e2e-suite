@@ -10,6 +10,7 @@ import { getGitStatusSync } from './git-status-cache.mjs'
 export const FULL_PASSED_DELIVERY_ESCALATIONS = new Set([
   'no-current-delta',
   'docs-only',
+  'additive-tests-only',
   'sensitive-change',
   'complex-scope',
   'large-change',

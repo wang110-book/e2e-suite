@@ -53,6 +53,12 @@ test('architectural layer boundaries remain acyclic and decoupled', () => {
   assert.equal(gsImps.includes('e2e-suite/lib/qa-assistant.mjs'), false)
   assert.equal(gsImps.includes('e2e-suite/lib/diff-coverage.mjs'), false)
 
+  for (const phaseMod of ['e2e-suite/lib/gate-exports.mjs', 'e2e-suite/lib/gate-preflight.mjs', 'e2e-suite/lib/gate-verdict.mjs']) {
+    assert.equal(localImportsOf(phaseMod).includes('e2e-suite/lib/gate-core.mjs'), false, `${phaseMod} must not import gate-core.mjs`)
+  }
+  assert.deepEqual(localImportsOf('e2e-suite/mcp/tool-schemas.mjs'), ['e2e-suite/lib/project-store.mjs'])
+  assert.equal(localImportsOf('e2e-suite/mcp/project.mjs').includes('e2e-suite/lib/gate-core.mjs'), false)
+
   assert.deepEqual(localImportsOf('tests/harness/project.mjs'), ['e2e-suite/lib/store-primitives.mjs'])
 
   // Enforce zero circular static imports across e2e-suite/
