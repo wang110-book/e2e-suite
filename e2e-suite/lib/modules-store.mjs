@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { projectDir, atomicWriteJson } from './project-store.mjs'
+import { projectDir, atomicWriteJson } from './store-primitives.mjs'
 
 function homeDir() {
   const dir = process.env.E2E_SUITE_HOME || path.join(os.homedir(), '.e2e-suite')

@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
-import { localFile } from './task-assets.mjs'
+import { localFile } from './fs-utils.mjs'
 
 const probeDir = path.dirname(fileURLToPath(import.meta.url))
 // v1 的整文件时间窗口和惰性函数恢复记录不能作为当前测试执行证明。

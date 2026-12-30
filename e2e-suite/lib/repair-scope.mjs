@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { git, ignoredFiles, isTest, localFile } from './task-assets.mjs'
+import { git, ignoredFiles, isTest, localFile } from './fs-utils.mjs'
 
 export function changedFiles(task, current) {
   const previous = task.snapshot.hashes

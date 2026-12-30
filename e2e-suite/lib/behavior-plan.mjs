@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import {isDeepStrictEqual} from 'node:util'
-import {git,hash,localFile} from './task-assets.mjs'
+import { isDeepStrictEqual} from 'node:util'
+import { git, hash, localFile } from './fs-utils.mjs'
 import {requirementRange} from './behavior.mjs'
 
 // 声明式整数表达式。禁止代码、属性访问、任意函数与非安全整数。

@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { maskNonCode } from './behavior-probe.mjs'
 import { classifyDiffText, parseParamNames } from './diff-inputs.mjs'
-import { git, localFile } from './task-assets.mjs'
+import { git, localFile } from './fs-utils.mjs'
 
 const METHOD_RE = /^(?:export\s+)?(?:async\s+)?(?:(?:def|function)\s+([a-zA-Z_]\w*)\s*\(([^)]*)\)|(?:const|let)\s+([a-zA-Z_]\w*)\s*=\s*(?:async\s*)?\(([^)]*)\)\s*=>)/gm
 const MAX_FILE_BYTES = 512 * 1024

@@ -1,5 +1,5 @@
 // 只裁剪返回副本，验收始终使用完整的任务、运行与冻结清单。
-import { hash } from './task-assets.mjs'
+import { hash } from './fs-utils.mjs'
 
 const take = (obj, keys) => Object.fromEntries(keys.filter(k => obj?.[k] !== undefined).map(k => [k,obj[k]]))
 function bounded(obj, keys, max = 10) {

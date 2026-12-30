@@ -1,5 +1,6 @@
 import { createProjectService } from './project.mjs'
-import { runGate, status } from '../lib/gate-core.mjs'
+import { runGate } from '../lib/gate-core.mjs'
+import { status } from '../lib/gate-state.mjs'
 
 async function runPayload(payload) {
   const { name, args, project, root, session, hostOptions, defaultView, isGateRun } = payload

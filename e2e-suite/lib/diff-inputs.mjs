@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import { maskNonCode } from './behavior-probe.mjs'
-import { git, localFile } from './task-assets.mjs'
+import { git, localFile } from './fs-utils.mjs'
 
 const MONEY_OR_STOCK = /金额|折扣|计费|计价|运费|积分|配额|库存|支付|入账|price|charge|quota|stock|pay|ledger|discount/i
 

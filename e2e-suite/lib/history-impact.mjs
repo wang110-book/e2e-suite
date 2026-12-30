@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import {localFile} from './task-assets.mjs'
+import { localFile } from './fs-utils.mjs'
 import {analyzeJsFile,analyzePyFiles} from './code-ast.mjs'
 
 // Historical tests have just been replayed by the full gate. Do not execute

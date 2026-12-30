@@ -8,7 +8,6 @@ import { tmpProject, cleanup, commitFixture } from '../harness/project.mjs'
 import * as GC from '../../e2e-suite/lib/gate-core.mjs'
 import * as PS from '../../e2e-suite/lib/project-store.mjs'
 import { createProjectService } from '../../e2e-suite/mcp/project.mjs'
-import { gateModelConfig, configureGateModel } from '../../e2e-suite/lib/gate-model.mjs'
 
 const cleanEnv = (extra = {}) => {
   const env = { ...process.env }
@@ -156,13 +155,6 @@ test('测试用例资产接口：返回保护基线/项目用例合并列表，�
 })
 
 // ── 模型配置 recentAnalyses 不暴露给前端；后端 analyze 保留给冻结测试 ──
-test('分析模型：gateModelConfig 默认不再附带 recentAnalyses 噪音字段，后端 analyze 工具仍可用', t => {
-  const root = tmpProject({ 'package.json': '{"scripts":{"test":"node --test"}}' })
-  t.after(() => cleanup(root))
-  configureGateModel(root, { scope: 'project', enabled: true, provider: 'openai-compatible', authMode: 'api-key', baseUrl: 'https://api.example.com/v1', model: 'm1', apiKey: 'sk-test-key-12345' })
-  const cfg = gateModelConfig(root)
-  assert.equal('recentAnalyses' in cfg, false, `gateModelConfig 不应再返回 recentAnalyses：${Object.keys(cfg).join(',')}`)
-})
 
 // ── 面板 UI 契约静态断言（对应第十章/十一章/十二章） ──
 test('面板 UI 契约：25 根柱图自适应、真分页、L0-L5 点击切换、基线弹窗、模型入口收敛、任务方案 A、全局 .fold-main/.fold-sub', () => {

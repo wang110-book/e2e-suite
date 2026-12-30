@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import {git,hash,isTest,localFile} from './task-assets.mjs'
+import { git, hash, isTest, localFile } from './fs-utils.mjs'
 import {analyzeJsFile,analyzePyFile} from './code-ast.mjs'
 
 const tsTestFile = /\.(?:[cm]?ts|[jt]sx)$/

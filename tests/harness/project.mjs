@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { stateFor } from '../../e2e-suite/lib/project-store.mjs'
+import { stateFor } from '../../e2e-suite/lib/store-primitives.mjs'
 import { after } from 'node:test'
 import { execFileSync } from 'node:child_process'
 

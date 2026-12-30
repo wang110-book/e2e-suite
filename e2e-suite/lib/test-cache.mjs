@@ -16,7 +16,7 @@ import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { atomicWriteFile, projectDir, withFileLock } from './project-store.mjs'
+import { atomicWriteFile, projectDir, withFileLock } from './store-primitives.mjs'
 
 export const CACHE_VERSION = 1
 const MAX_HASH_BYTES = 16 * 1024 * 1024

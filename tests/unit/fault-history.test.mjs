@@ -5,7 +5,7 @@ import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { tmpProject, cleanup, commitFixture } from '../harness/project.mjs'
 import { extractFaultEvidence, recordFaultInputs, inheritedFaults } from '../../e2e-suite/lib/fault-history.mjs'
-import { hash } from '../../e2e-suite/lib/task-assets.mjs'
+import { hash } from '../../e2e-suite/lib/fs-utils.mjs'
 import { publishProtection } from '../../e2e-suite/lib/project-store.mjs'
 
 const task = {

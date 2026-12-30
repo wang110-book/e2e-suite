@@ -9,7 +9,6 @@ import {
 } from '../../e2e-suite/lib/gate-model.mjs'
 import { reviewRun, runDetail } from '../../e2e-suite/lib/project-store.mjs'
 import { appendRun } from '../../e2e-suite/lib/project-store.mjs'
-import { createProjectService } from '../../e2e-suite/mcp/project.mjs'
 import * as QA from '../../e2e-suite/lib/qa-assistant.mjs'
 
 test('QA 模块提供复核建议、自动复核与原因汇总入口', () => {
@@ -197,36 +196,6 @@ test('分析模型复核建议预填 + 仅模型来源复核允许人工二次�
   assert.equal(safeAuto.applied, true)
   assert.equal(runDetail(root, autoRun2.id).review.verdict, 'confirmed')
   assert.equal(runDetail(root, autoRun2.id).review.source, 'gate-model')
-})
-
-test('MCP 层支持 reason 过滤运行记录与 qa_assist 复核建议/原因汇总入口', async t => {
-  const root = tmpProject({
-    'package.json': '{"scripts":{"test":"node --test"}}',
-    'tests/a.test.mjs': "import test from 'node:test'; test('a', () => {})\n",
-  })
-  t.after(() => cleanup(root))
-  commitFixture(root)
-  const service = createProjectService('sess-r', { defaultView: 'full' })
-  service.bind([root])
-  const overview = service.call('project_overview')
-  const binding = overview.project.binding
-
-  // 造几条不同 reason 的运行记录
-  appendRun(root, 'sess-r', { decision: 'unevaluated', reason: 'test-timeout', testResult: 'unknown', scope: 'full', module: '.', runner: 'node-test' })
-  appendRun(root, 'sess-r', { decision: 'unevaluated', reason: 'test-timeout', testResult: 'unknown', scope: 'full', module: '.', runner: 'node-test' })
-  appendRun(root, 'sess-r', { decision: 'block', reason: 'frozen-test', testResult: 'passed', scope: 'full', module: '.', runner: 'node-test' })
-
-  const timeoutRuns = service.call('runs_list', { binding, reason: 'test-timeout' })
-  assert.equal(timeoutRuns.items.length, 2, JSON.stringify(timeoutRuns))
-
-  const ov2 = service.call('project_overview')
-  assert.ok(Array.isArray(ov2.reasonBreakdown), 'project_overview 应提供 reasonBreakdown')
-  const timeoutGroup = ov2.reasonBreakdown.find(g => g.reason === 'test-timeout')
-  assert.ok(timeoutGroup && timeoutGroup.count === 2, JSON.stringify(ov2.reasonBreakdown))
-
-  // qa_assist 汇总原因：模型未开启时返回本地分组与降级说明，不报错
-  const summary = await service.call('qa_assist', { binding, action: 'summarize_runs' })
-  assert.ok(summary && (summary.summary || Array.isArray(summary.groups)), JSON.stringify(summary))
 })
 
 test('分析模型默认值、推理截断诊断与 Route A 真实证据分流', async t => {

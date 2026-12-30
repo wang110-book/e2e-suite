@@ -3,40 +3,8 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { tmpProject, cleanup } from '../harness/project.mjs'
-import { baselineAssertions, changedAssertions } from '../../e2e-suite/lib/assertion-history.mjs'
 import { requirementRange } from '../../e2e-suite/lib/behavior.mjs'
 import { repairBrief } from '../../e2e-suite/lib/repair.mjs'
-import { projectTools } from '../../e2e-suite/mcp/project.mjs'
-
-test('assertion-history 保护 JS/TS Vitest 与 Jest expect 断言链及重复次数', t => {
-  const file = 'tests/pricing.test.ts'
-  const old = [
-    "import { it, expect } from 'vitest'",
-    "it('pricing', async () => {",
-    '  expect(calc(10)).toBe(20)',
-    '  expect(calc(10)).toBe(20)',
-    '  await expect(fetchFee(5)).resolves.toEqual({ fee: 5 })',
-    '  expect(() => calc(-1)).toThrow()',
-    '})',
-    '',
-  ].join('\n')
-  const root = tmpProject({ [file]: old })
-  t.after(() => cleanup(root))
-  const records = baselineAssertions(root, ['pricing'], [file])
-  assert.equal(records.length, 1)
-  assert.equal(records[0].marks[0][1].length, 4)
-
-  const check = next => {
-    fs.writeFileSync(path.join(root, file), next)
-    return changedAssertions(root, records)
-  }
-  // 删掉重复断言、弱化 matcher、修改期望值均须触发复核
-  assert.deepEqual(check(old.replace('  expect(calc(10)).toBe(20)\n', '')), ['pricing'])
-  assert.deepEqual(check(old.replace('.toBe(20)', '.toBeTruthy()')), ['pricing'])
-  assert.deepEqual(check(old.replace('{ fee: 5 }', '{ fee: 6 }')), ['pricing'])
-  // 新增断言、注释和空白调整不误报
-  assert.deepEqual(check(old.replace('toBe(20)', 'toBe( 20 )').replace('\n})', '\n  expect(calc(0)).toBe(0)\n})') + '// note\n'), [])
-})
 
 test('requirementRange 支持中英文通用分段与迁移表述，拒绝优惠/例外/缺段', () => {
   const method = 'shipping.mjs#freight'
@@ -89,15 +57,4 @@ test('repairBrief 对多方法非 sameAs 修复任务给出结构化提示，不
   assert.equal(singleBrief.testHint, undefined)
   const sameAsBrief = repairBrief({ ...baseTask, testPlan: [{ test: 'sync2', sameAs: 'sync' }] }, 'b', { level: 4, limit: 3 }, assets, {})
   assert.equal(sameAsBrief.testHint, undefined)
-})
-
-test('MCP projectTools 精简后体积低于 13.5 KiB 且保留全部 15 个只读核心工具与绑定约束', () => {
-  assert.equal(projectTools.length, 15)
-  const bytes = Buffer.byteLength(JSON.stringify(projectTools))
-  assert.ok(bytes < 13500, `expected < 13500 bytes, got ${bytes}`)
-  for (const t of projectTools) {
-    if (t.inputSchema.properties.binding) {
-      assert.equal(t.inputSchema.required.includes('binding'), !t.annotations.readOnlyHint, t.name)
-    }
-  }
 })

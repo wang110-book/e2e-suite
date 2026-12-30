@@ -14,9 +14,8 @@ import {
   getGitStatusCacheStats,
   resetGitStatusCacheStats,
 } from '../../e2e-suite/lib/git-status-cache.mjs'
-import { headRevision, markEdit, status } from '../../e2e-suite/lib/gate-core.mjs'
+import { headRevision, markEdit, status } from '../../e2e-suite/lib/gate-state.mjs'
 import { inventory, clearAssetCache } from '../../e2e-suite/lib/task-assets.mjs'
-import { writeSecret, readSecret, clearSecretCache } from '../../e2e-suite/lib/secret-store.mjs'
 
 const tmpDir = prefix => fs.mkdtempSync(path.join(os.tmpdir(), prefix))
 
@@ -172,21 +171,6 @@ test('headRevision fast path matches git rev-parse HEAD across branch, detached 
   execFileSync('git', ['checkout', '--detach', expected], { cwd: repo, windowsHide: true })
   assert.equal(headRevision(repo), expected)
   assert.ok(getGitStatusCacheStats().fastHeads >= 2)
-})
-
-test('macKeychainWrite falls back to file-0600 when security exits 0 with non-empty stderr', t => {
-  const dir = tmpDir('e2e-mac-stderr-')
-  t.after(() => {
-    clearSecretCache()
-    fs.rmSync(dir, { recursive: true, force: true })
-  })
-  const secretFile = path.join(dir, 'mac.secret.json')
-  const failingExec = () => ({ status: 0, stdout: '', stderr: 'security: SecKeychainItemCreateFromContent: User interaction is not allowed.\n' })
-  const written = writeSecret(secretFile, 'sk-headless-mac-test', { platform: 'darwin', exec: failingExec, env: {} })
-  assert.equal(written.backend, 'file-0600')
-  const read = readSecret(secretFile, { platform: 'darwin', exec: failingExec, env: {} })
-  assert.equal(read.apiKey, 'sk-headless-mac-test')
-  assert.equal(read.backend, 'file-0600')
 })
 
 test('inventory reuses cached tracked ls-files with valid git-status-cache and still throws on deleted file', t => {

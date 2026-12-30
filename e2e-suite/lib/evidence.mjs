@@ -10,7 +10,7 @@ const pyDiffCovSrc = fileURLToPath(new URL('./e2e_py_diff_cov.py', import.meta.u
 const VIRTUAL_FILE_RE = /^\[.+\]$/
 
 // 保留项目自己的包管理器、参数、测试范围。默认 Node 隔离模式下每个文件有独立工作进程。
-import { safeRmSync } from './project-store.mjs'
+import { safeRmSync } from './store-primitives.mjs'
 import { computeV8DiffCoverage, computePyDiffCoverage, compactDiffCoverage } from './diff-coverage.mjs'
 import { parseGoJson, parseVitestJson, parseJestJson, parseMochaJson, parseJunitXml, parseDotnetTrx } from './structured-parsers.mjs'
 

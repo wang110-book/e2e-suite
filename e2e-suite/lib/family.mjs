@@ -15,7 +15,7 @@ import path from 'node:path'
 import os from 'node:os'
 import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
-import { atomicWriteFile, atomicWriteJson, safeRmSync } from './project-store.mjs'
+import { atomicWriteFile, atomicWriteJson, safeRmSync } from './store-primitives.mjs'
 import { e2eHomeDir, modulesConfig, updateModulesConfig } from './modules-store.mjs'
 
 export const PHASE_ORDER = ['env', 'design', 'exec', 'assert', 'report']

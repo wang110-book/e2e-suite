@@ -5,14 +5,9 @@ import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import http from 'node:http'
-import { tmpProject, cleanup } from '../harness/project.mjs'
+import { tmpProject, cleanup, commitFixture } from '../harness/project.mjs'
 import * as UPD from '../../e2e-suite/lib/plugin-update.mjs'
 import { writeSecret, readSecret, deleteSecret, clearSecretCache, secretBackendLabel } from '../../e2e-suite/lib/secret-store.mjs'
-import { configureGateModel, gateModelConfig, invokeStructuredModel } from '../../e2e-suite/lib/gate-model.mjs'
-import { suggestRunReview } from '../../e2e-suite/lib/qa-assistant.mjs'
-import { appendRun, writeRunningProgress, readRunningProgress, clearRunningProgress } from '../../e2e-suite/lib/project-store.mjs'
-import { execFileSync } from 'node:child_process'
-import { commitFixture } from '../harness/project.mjs'
 import { startHttpServer } from '../../e2e-suite/mcp/http-server.mjs'
 
 const sha = s => crypto.createHash('sha256').update(s).digest('hex')
@@ -131,18 +126,6 @@ test('secret-store encrypts on Windows DPAPI, migrates legacy plaintext, and cac
     assert.ok(!fs.readFileSync(legacyFile, 'utf8').includes('sk-legacy-123456'))
   }
 
-  // gate-model integration exposes backend & label
-  const proj = tmpProject({ 'package.json': JSON.stringify({ scripts: { test: 'node --test' } }) })
-  t.after(() => cleanup(proj))
-  configureGateModel(proj, {
-    scope: 'project', enabled: false, provider: 'openai-compatible', authMode: 'api-key',
-    baseUrl: 'https://api.example.com/v1', model: 'm1', apiKey: 'sk-proj-secret-9999',
-  })
-  const cfg = gateModelConfig(proj)
-  assert.equal(cfg.hasApiKey, true)
-  assert.equal(cfg.secretBackend, written.backend)
-  assert.equal(cfg.secretBackendLabel, secretBackendLabel(written.backend))
-  assert.equal(cfg.secrets.project.backend, written.backend)
 })
 
 test('secret-store macOS Keychain & Linux Secret Service pass secrets via stdin and fall back safely', t => {
@@ -295,112 +278,6 @@ test('GitHub stable updater formats rate-limit and missing-manifest errors clear
   assert.match(missingManifest.error, /update-manifest\.json/)
 })
 
-test('gate-model timeout defaults to 15m, allows up to 60m, and reports request-timeout', async t => {
-  const root = tmpProject({ 'package.json': JSON.stringify({ scripts: { test: 'node --test' } }) })
-  t.after(() => cleanup(root))
-
-  assert.equal(gateModelConfig(root).timeoutMs, 900000)
-  assert.equal(configureGateModel(root, { timeoutMs: 1800000 }).timeoutMs, 1800000)
-  assert.equal(configureGateModel(root, { timeoutMs: 3600000 }).timeoutMs, 3600000)
-  assert.throws(() => configureGateModel(root, { timeoutMs: 500 }))
-  assert.throws(() => configureGateModel(root, { timeoutMs: 3600001 }))
-
-  configureGateModel(root, {
-    enabled: true, provider: 'openai-compatible', authMode: 'api-key',
-    baseUrl: 'https://example.invalid/v1', model: 'm1', apiKey: 'sk-timeout-test', timeoutMs: 12000,
-  })
-  const res = await invokeStructuredModel(root, {
-    prompt: 'hello',
-    schemaSpec: { fields: { verdict: { type: 'string', required: true } } },
-    fetchImpl: async () => {
-      const err = new Error('The operation was aborted due to timeout')
-      err.name = 'TimeoutError'
-      throw err
-    },
-  })
-  assert.equal(res.ok, false)
-  assert.equal(res.reason, 'request-timeout')
-  assert.equal(res.timeoutSec, 12)
-})
-
-test('suggestRunReview reviews prepare baseline runs via anchored commit diff', async t => {
-  const root = tmpProject({
-    'package.json': JSON.stringify({ scripts: { test: 'node --test' } }),
-    'calc.mjs': 'export const f = x => x\n',
-  })
-  t.after(() => cleanup(root))
-  commitFixture(root)
-  fs.writeFileSync(path.join(root, 'calc.mjs'), 'export const f = x => x + 1\n')
-  execFileSync('git', ['add', 'calc.mjs'], { cwd: root, windowsHide: true })
-  execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-m', 'update calc'], { cwd: root, windowsHide: true })
-  const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8', windowsHide: true }).trim()
-
-  configureGateModel(root, {
-    enabled: true, provider: 'openai-compatible', authMode: 'api-key',
-    baseUrl: 'https://example.invalid/v1', model: 'm1', apiKey: 'sk-prepare-test',
-  })
-  const prepRun = appendRun(root, null, {
-    decision: 'pass', reason: 'green', testResult: 'passed',
-    scope: 'full', trigger: 'prepare', durationMs: 1000, module: '.', runner: 'node-test',
-    commit: head, changedFiles: [],
-  })
-  const prompts = []
-  const res = await suggestRunReview(root, prepRun.id, {
-    fetchImpl: async (_, init) => {
-      prompts.push(JSON.parse(init.body).messages.at(-1).content)
-      return { ok: true, status: 200, body: null, text: async () => JSON.stringify({ choices: [{ message: { content: '{"verdict":"confirmed","note":"已核对基线提交改动"}' } }] }) }
-    },
-  })
-  assert.equal(res.ok, true, JSON.stringify(res))
-  assert.equal(res.source, 'model')
-  assert.deepEqual(res.evidenceUsed, ['commit-diff'])
-  assert.match(prompts[0], /\+export const f = x => x \+ 1/)
-})
-
-test('project.html eliminates user-visible ms units and labels timeout in seconds', () => {
-  const html = fs.readFileSync(path.resolve('e2e-suite/mcp/project.html'), 'utf8')
-  const visibleMsLines = html.split('\n')
-    .filter(l => /['"`]\s*ms\b|\+\s*['"`]\s*ms\b|毫秒|（ms）/.test(l) && !/animation-duration|transition-duration/.test(l))
-  assert.deepEqual(visibleMsLines, [], `found unexpected visible ms strings:\n${visibleMsLines.join('\n')}`)
-  assert.match(html, /单次超时（秒，默认 900）/)
-  assert.match(html, /request-timeout/)
-  assert.match(html, /function isRuleDeterminedRun\(run\)/)
-  assert.match(html, /verdictShortLabel\(r\.review\.verdict, r\)/)
-  assert.doesNotMatch(html, /verdicts\[r\.review\.verdict\]/)
-  assert.match(html, /pill\('门禁已判'\)/)
-  assert.doesNotMatch(html, /无需复核|规则已定性/)
-  assert.match(html, /pill\('待复核', 'warn'\)/)
-  assert.match(html, /record-dur/)
-  assert.match(html, /record-note/)
-  assert.match(html, /pre\s*\{[\s\S]*?max-height:\s*260px[\s\S]*?white-space:\s*pre-wrap[\s\S]*?overflow:\s*auto/)
-  assert.doesNotMatch(html, /无需人工复核或调用分析模型/)
-  assert.match(html, /if \(lp && lp\.total > 0\)/)
-  assert.match(html, /value\.background\?\.active\) \{ startLiveProgressPolling\(\) \}/)
-  assert.doesNotMatch(html, /historyWindowUntil|args\.until\s*=\s*lastAt/)
-  assert.match(html, /historyOffsetStack/)
-})
-
-test('readRunningProgress reports 0% determinate progress when expectedTotal is known', t => {
-  const root = tmpProject({ 'package.json': JSON.stringify({ scripts: { test: 'node --test' } }) })
-  t.after(() => {
-    clearRunningProgress(root)
-    cleanup(root)
-  })
-  writeRunningProgress(root, {
-    active: true,
-    startedAt: new Date().toISOString(),
-    runner: 'node-test',
-    scope: 'full',
-    expectedTotal: 120,
-    cancellable: false,
-  })
-  const p = readRunningProgress(root)
-  assert.equal(p.active, true)
-  assert.equal(p.total, 120)
-  assert.equal(p.completed, 0)
-  assert.equal(p.percent, 0)
-})
-
 test('HTTP MCP unauthenticated loopback server blocks non-loopback Host header (DNS rebinding)', async t => {
   const root = tmpProject({ 'package.json': JSON.stringify({ scripts: { test: 'node --test' } }) })
   const srv = await startHttpServer({ host: '127.0.0.1', port: 0, roots: [root] })
@@ -436,4 +313,19 @@ test('HTTP MCP unauthenticated loopback server blocks non-loopback Host header (
   assert.notEqual(okIp.status, 403)
   const okLocal = await reqWithHost(`localhost:${srv.port}`)
   assert.notEqual(okLocal.status, 403)
+})
+
+test('macKeychainWrite falls back to file-0600 when security exits 0 with non-empty stderr', t => {
+  const dir = tmpDir('e2e-mac-stderr-')
+  t.after(() => {
+    clearSecretCache()
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+  const secretFile = path.join(dir, 'mac.secret.json')
+  const failingExec = () => ({ status: 0, stdout: '', stderr: 'security: SecKeychainItemCreateFromContent: User interaction is not allowed.\n' })
+  const written = writeSecret(secretFile, 'sk-headless-mac-test', { platform: 'darwin', exec: failingExec, env: {} })
+  assert.equal(written.backend, 'file-0600')
+  const read = readSecret(secretFile, { platform: 'darwin', exec: failingExec, env: {} })
+  assert.equal(read.apiKey, 'sk-headless-mac-test')
+  assert.equal(read.backend, 'file-0600')
 })

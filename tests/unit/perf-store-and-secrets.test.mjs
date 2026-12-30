@@ -5,57 +5,10 @@ import os from 'node:os'
 import path from 'node:path'
 import { tmpProject, cleanup, commitFixture } from '../harness/project.mjs'
 import { writeSecret, readSecret, readSecretMeta, clearSecretCache, maskKeyPreview } from '../../e2e-suite/lib/secret-store.mjs'
-import { configureGateModel, gateModelConfig } from '../../e2e-suite/lib/gate-model.mjs'
 import { appendRun, listRuns, reviewRun, writeRunningProgress, readRunningProgress, clearRunningProgress } from '../../e2e-suite/lib/project-store.mjs'
-import { inspectTests } from '../../e2e-suite/lib/test-safety.mjs'
 import { createProjectService } from '../../e2e-suite/mcp/project.mjs'
 
 const tmpDir = prefix => fs.mkdtempSync(path.join(os.tmpdir(), prefix))
-
-test('readSecretMeta returns masked metadata with zero OS subprocess spawns', t => {
-  const dir = tmpDir('e2e-meta-')
-  const prevHome = process.env.E2E_SUITE_HOME
-  process.env.E2E_SUITE_HOME = path.join(dir, 'home')
-  t.after(() => {
-    if (prevHome === undefined) delete process.env.E2E_SUITE_HOME
-    else process.env.E2E_SUITE_HOME = prevHome
-    clearSecretCache()
-    fs.rmSync(dir, { recursive: true, force: true })
-  })
-
-  let execCount = 0
-  const fakeExec = (cmd, args, opts) => {
-    execCount++
-    if (args[0] === '-i') return { status: 0, stdout: '' }
-    if (args[0] === 'find-generic-password') {
-      return { status: 0, stdout: Buffer.from('sk-meta-1234567890').toString('base64') + '\n' }
-    }
-    return { status: 0, stdout: '' }
-  }
-  const secretFile = path.join(dir, 'gate-model.secret.json')
-  writeSecret(secretFile, 'sk-meta-1234567890', { platform: 'darwin', exec: fakeExec, env: {} })
-  assert.equal(execCount, 1)
-
-  const meta = readSecretMeta(secretFile, { platform: 'darwin', exec: fakeExec, env: {} })
-  assert.equal(execCount, 1, 'readSecretMeta must NOT spawn OS credential helper when preview exists')
-  assert.equal(meta.hasApiKey, true)
-  assert.equal(meta.apiKeyPreview, maskKeyPreview('sk-meta-1234567890'))
-  assert.equal(meta.backend, 'macos-keychain')
-
-  // gateModelConfig must preserve exact masked preview and backend metadata without exposing raw key
-  const root = tmpProject({ 'package.json': JSON.stringify({ scripts: { test: 'node --test' } }) })
-  t.after(() => cleanup(root))
-  configureGateModel(root, {
-    scope: 'project', enabled: false, provider: 'openai-compatible', authMode: 'api-key',
-    baseUrl: 'https://api.example.com/v1', model: 'm1', apiKey: 'sk-proj-abcdefghij',
-  })
-  const cfg = gateModelConfig(root)
-  assert.equal(cfg.hasApiKey, true)
-  assert.equal(cfg.apiKeyPreview, 'sk-***ghij')
-  assert.equal(cfg.secrets.project.hasApiKey, true)
-  assert.ok(!JSON.stringify(cfg).includes('sk-proj-abcdefghij'))
-  assert.equal(readSecret(secretFile, { platform: 'darwin', exec: fakeExec, env: {} }).apiKey, 'sk-meta-1234567890')
-})
 
 test('readRunningProgress tails JSONL incrementally across appends, partials, and truncations', t => {
   const root = tmpProject({ 'package.json': JSON.stringify({ scripts: { test: 'node --test' } }) })
@@ -138,23 +91,4 @@ test('listRuns caches runs, skips tail redaction, batches review lookups, and pr
   const ov = svc.call('project_overview', { view: 'full' })
   assert.equal(ov.runs.items.length, 10)
   assert.equal(ov.runs.next, 10)
-})
-
-test('inspectTests pre-filter and cache detect newly added git-internal IO after edit', t => {
-  const root = tmpProject({
-    'package.json': JSON.stringify({ scripts: { test: 'node --test' } }),
-    'tests/safe.test.mjs': "import test from 'node:test'\ntest('safe', () => {})\n",
-  })
-  t.after(() => cleanup(root))
-  assert.deepEqual(inspectTests(root), [])
-  assert.deepEqual(inspectTests(root), [])
-
-  // Modify file content (bump size and mtime) to inject unsafe .git write
-  const target = path.join(root, 'tests/safe.test.mjs')
-  const future = new Date(Date.now() + 2000)
-  fs.writeFileSync(target, "import fs from 'node:fs'\nfs.writeFileSync('.git/HEAD', 'ref: refs/heads/evil')\n")
-  fs.utimesSync(target, future, future)
-  const findings = inspectTests(root)
-  assert.equal(findings.length, 1)
-  assert.equal(findings[0].kind, 'git-internal')
 })

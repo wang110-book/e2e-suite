@@ -1,5 +1,5 @@
 import fs from 'node:fs'
-import { git, hash, localFile, testNames } from './task-assets.mjs'
+import { git, hash, localFile, testNames } from './fs-utils.mjs'
 
 // 名称和文本差异只用于诊断。即使是末尾追加也可能注册钩子或修改共享状态。
 function difference(from, to) {

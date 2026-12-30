@@ -1,5 +1,6 @@
 import fs from 'node:fs'
-import { git, hash, inventory, isTest, localFile } from './task-assets.mjs'
+import { inventory } from './task-assets.mjs'
+import { git, hash, isTest, localFile } from './fs-utils.mjs'
 import { methodTargets, methodWasCalled } from './method-evidence.mjs'
 import { protectionFor } from './project-store.mjs'
 import { getGitStatusSync, invalidateGitStatusCache } from './git-status-cache.mjs'

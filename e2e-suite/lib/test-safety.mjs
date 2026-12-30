@@ -3,7 +3,7 @@ import path from 'node:path'
 import os from 'node:os'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { localFile } from './task-assets.mjs'
+import { localFile } from './fs-utils.mjs'
 
 const isTest = /(?:^|\/)(?:tests?|__tests__|spec)\/|(?:^|\/)(?:test_|[^/]+(?:_test\.py|\.(?:test|spec)\.))/i
 const probe = /^(?:_+tmp|tmp_|_?r\d+[_-].*(?:probe|diag|dump)|_+probe|_+scratch)/i

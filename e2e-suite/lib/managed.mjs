@@ -1,7 +1,8 @@
-import { settingsFor, projectIdentity } from './project-store.mjs'
+import { settingsFor } from './project-store.mjs'
+import { projectIdentity } from './store-primitives.mjs'
 import { callTask, recentTask, resumable } from './tasks.mjs'
 import { trackTask } from './task-flow.mjs'
-import { hash } from './task-assets.mjs'
+import { hash } from './fs-utils.mjs'
 import { runGate } from './gate-core.mjs'
 
 // 同一模块、同一提交、同一会话的显式任务优先。收工只允许复验，不替用户修复。

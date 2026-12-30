@@ -15,11 +15,14 @@ import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { baselineAssertions } from './assertion-history.mjs'
 import { observeNode, observeUnittest, observePytest } from './evidence.mjs'
-import { runGate, stateFor, detect } from './gate-core.mjs'
+let defaultRunGate = null
+export function registerRunGate(fn) { defaultRunGate = fn }
+import { detect } from './runner-detect.mjs'
 import { getGitStatusSync } from './git-status-cache.mjs'
 import { protectionFor, publishProtection, listRuns, runDetail } from './project-store.mjs'
+import { stateFor } from './store-primitives.mjs'
 import { runtimeKey, isSafeNodeSubsetEntry, isIgnorableUntrackedFile, computeTreeDigest, FULL_PASSED_DELIVERY_ESCALATIONS } from './smart-schedule.mjs'
-import { git, hash, localFile, testNames } from './task-assets.mjs'
+import { git, hash, localFile, testNames } from './fs-utils.mjs'
 import {
   computeTrackedConfigHash,
   discoverTestFiles,
@@ -257,8 +260,10 @@ export function advanceBaseline(projectRoot, options = {}) {
   try { existing = protectionFor(root) } catch (err) {
     return { decision: 'unevaluated', reason: 'invalid-protection', messages: [err.message] }
   }
+  const execGate = options.runGateFn || defaultRunGate
   if (!existing) {
-    return runGate(root, { prepare: true, session: options.session, requirement: options.requirement })
+    if (!execGate) return { decision: 'unevaluated', reason: 'run-gate-unavailable', messages: ['未注册门禁执行器，无法建立保护基线。'] }
+    return execGate(root, { prepare: true, session: options.session, requirement: options.requirement })
   }
 
   const head = headRevision(root)
@@ -290,7 +295,8 @@ export function advanceBaseline(projectRoot, options = {}) {
   }
 
   if (!SUPPORTED_RUNNERS.has(plan.runner) || (plan.runner === 'node-test' && !isSafeNodeSubsetEntry(root))) {
-    const r = runGate(root, { force: true, full: true, session: options.session })
+    if (!execGate) return { decision: 'unevaluated', reason: 'run-gate-unavailable', messages: ['未注册门禁执行器，无法推进保护基线。'] }
+    const r = execGate(root, { force: true, full: true, session: options.session })
     if (r.decision === 'pass' && r.testResult === 'passed' && cleanRevision(root, st) === head && r.passed?.length) {
       const cases = [...new Set(r.passed)]
       const total = r.evidence?.total ?? cases.length

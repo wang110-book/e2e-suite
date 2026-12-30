@@ -83,65 +83,6 @@ function makeUnittestFixture(t) {
   return root
 }
 
-test('纯 Python unittest 项目：自动识别、基线采集、TIA 选测与真实回归拦截', t => {
-  const root = makeUnittestFixture(t)
-  const plan = detect(root)
-  assert.equal(plan?.runner, 'unittest')
-  assert.equal(typeof plan.select, 'function')
-
-  // Clean prepare records every case with stable file::class::method id
-  const prep = runGate(root, { prepare: true, session: SESSION, requirement: 'unittest baseline' })
-  assert.equal(prep.decision, 'pass', JSON.stringify(prep))
-  changeSettings(root, SESSION, {
-    revision: settingsFor(root, SESSION).revision,
-    operationId: 'unittest-std',
-    patch: { gateMode: 'standard' },
-  })
-  assert.equal(prep.runner, 'unittest')
-  const base = protectionFor(root)
-  assert.ok(base, 'protection baseline should exist')
-  assert.equal(base.runner, 'unittest')
-  assert.equal(base.total, 2)
-  assert.ok(base.cases.some(c => c.startsWith('tests/test_calc.py::CalcTest::test_add')))
-  assert.ok(base.cases.some(c => c.startsWith('tests/test_other.py::OtherTest::test_mul')))
-
-  // Modifying calc.py selects only tests/test_calc.py
-  fs.writeFileSync(path.join(root, 'calc.py'), 'def add(a, b):\n    return a + b  # ok\n')
-  const subset = runGate(root, { session: SESSION })
-  assert.equal(subset.decision, 'pass')
-  assert.equal(subset.reason, 'subset-green')
-  assert.equal(subset.scope, 'subset')
-  assert.deepEqual(runDetail(root, subset.runId).attempts?.[0]?.targets, ['tests/test_calc.py'])
-
-  // Breaking calc.py triggers block (regression-after-green when baseline had 0 failures)
-  fs.writeFileSync(path.join(root, 'calc.py'), 'def add(a, b):\n    return a - b\n')
-  const reg = runGate(root, { session: SESSION })
-  assert.equal(reg.decision, 'block')
-  assert.equal(reg.reason, 'regression-after-green')
-  assert.ok(reg.failing.some(n => n.includes('CalcTest::test_add')))
-})
-
-test('unrecognized-test-stack 与 no-test-stack 区分，且 !plan 仍返回 nsWarnings', t => {
-  const empty = tmpProject({ 'README.md': '# empty\n', 'src/app.rb': 'puts 1\n' })
-  t.after(() => cleanup(empty))
-  fs.mkdirSync(stateFor(empty).stateDir, { recursive: true })
-  const rEmpty = runGate(empty, { session: SESSION, force: true })
-  assert.equal(rEmpty.reason, 'no-test-stack')
-
-  const unrec = tmpProject({
-    'src/helper.test.mjs': "import test from 'node:test'\ntest('x', () => {})\n",
-    'notes.txt': 'x\n',
-  })
-  t.after(() => cleanup(unrec))
-  fs.mkdirSync(stateFor(unrec).stateDir, { recursive: true })
-  fs.writeFileSync(stateFor(unrec).markerPath, 'src/helper.test.mjs\n')
-  const rUnrec = runGate(unrec, { session: SESSION })
-  assert.equal(rUnrec.reason, 'unrecognized-test-stack')
-  assert.equal(rUnrec.testResult, 'not-run')
-  assert.ok(rUnrec.unrecognizedTests?.includes('src/helper.test.mjs'))
-  assert.ok(rUnrec.nsWarnings?.some(w => w.code === 'test-outside-namespace' && w.file === 'src/helper.test.mjs'))
-})
-
 test('已通过但需人工确认的 block（frozen-test）在工作区未变化时复用缓存，纯问答 Stop 不循环重跑', t => {
   const root = tmpProject({
     'package.json': JSON.stringify({ scripts: { test: 'node --test' } }),
@@ -361,28 +302,6 @@ test('background-card 全量通过后，即使宿主/Shell 环境变量不同且
   assert.equal(listRuns(root).items.length, runsAfterBg.length, 'should reuse verified-unchanged with zero re-run')
 })
 
-test('extractFailureTail：超过 20KB 的 TAP 输出中精准保留靠前的失败报错块', () => {
-  const failingBlock = [
-    '# Subtest: manifest hash check',
-    'not ok 2 - manifest hash check',
-    '  ---',
-    '  duration_ms: 12.34',
-    '  error: \'expected manifest hash abc, got def\'',
-    '  failureType: \'testCodeFailure\'',
-    '  ...',
-  ].join('\n')
-  const filler = Array.from({ length: 240 }, (_, i) =>
-    `# Subtest: passing test number ${i + 3} with extra padding text\nok ${i + 3} - passing test number ${i + 3} with extra padding text\n  ---\n  duration_ms: 1.0\n  ...`
-  ).join('\n')
-  const fullTap = `TAP version 13\nok 1 - first ok\n${failingBlock}\n${filler}\n1..242\n# tests 242\n# pass 241\n# fail 1\n`
-  assert.ok(fullTap.length > 20_000)
-
-  const extracted = extractFailureTail(fullTap, ['manifest hash check'], 3000)
-  assert.ok(extracted.length <= 3000, `expected <= 3000 chars, got ${extracted.length}`)
-  assert.match(extracted, /expected manifest hash abc, got def/)
-  assert.match(extracted, /# tests 242/)
-})
-
 test('rerun-failed 快路径：慢套件大改动仅 1 个测试文件失败时，只改数据文件优先快验失败文件，改共享代码则安全回退', t => {
   const files = {
     'package.json': JSON.stringify({ scripts: { test: 'node --test' } }),
@@ -490,25 +409,42 @@ test('smart-hub-smoke：慢套件改动被大量集成测试引用的核心模�
   assert.equal(runDetail(root, r.runId).attempts?.[0]?.targets?.[0], 'tests/unit/hub.test.mjs')
 })
 
-test('delivery：tests/harness 等共享辅助目录豁免 frozen-test，真实测试文件修改仍拦截', t => {
-  const root = tmpProject({
-    'package.json': JSON.stringify({ scripts: { test: 'node --test' } }),
-    'fee.mjs': 'export const fee = x => x * 2\n',
-    'tests/harness/helper.mjs': 'export const helper = () => 1\n',
-    'tests/old.test.mjs': "import test from 'node:test'; import assert from 'node:assert/strict'; import { fee } from '../fee.mjs'; test('old', () => assert.equal(fee(2), 4))\n",
+test('纯 Python unittest 项目：自动识别、基线采集、TIA 选测与真实回归拦截', t => {
+  const root = makeUnittestFixture(t)
+  const plan = detect(root)
+  assert.equal(plan?.runner, 'unittest')
+  assert.equal(typeof plan.select, 'function')
+
+  // Clean prepare records every case with stable file::class::method id
+  const prep = runGate(root, { prepare: true, session: SESSION, requirement: 'unittest baseline' })
+  assert.equal(prep.decision, 'pass', JSON.stringify(prep))
+  changeSettings(root, SESSION, {
+    revision: settingsFor(root, SESSION).revision,
+    operationId: 'unittest-std',
+    patch: { gateMode: 'standard' },
   })
-  t.after(() => cleanup(root))
-  const head = commitFixture(root)
-  const baseline = { runner: 'node-test', commit: head, failing: [], skipped: 0, cases: ['old'] }
+  assert.equal(prep.runner, 'unittest')
+  const base = protectionFor(root)
+  assert.ok(base, 'protection baseline should exist')
+  assert.equal(base.runner, 'unittest')
+  assert.equal(base.total, 2)
+  assert.ok(base.cases.some(c => c.startsWith('tests/test_calc.py::CalcTest::test_add')))
+  assert.ok(base.cases.some(c => c.startsWith('tests/test_other.py::OtherTest::test_mul')))
 
-  fs.writeFileSync(path.join(root, 'tests/harness/helper.mjs'), 'export const helper = () => 2\n')
-  const harnessCheck = inspectDelivery(root, baseline, head)
-  assert.notEqual(harnessCheck.issue, 'frozen-test')
+  // Modifying calc.py selects only tests/test_calc.py
+  fs.writeFileSync(path.join(root, 'calc.py'), 'def add(a, b):\n    return a + b  # ok\n')
+  const subset = runGate(root, { session: SESSION })
+  assert.equal(subset.decision, 'pass')
+  assert.equal(subset.reason, 'subset-green')
+  assert.equal(subset.scope, 'subset')
+  assert.deepEqual(runDetail(root, subset.runId).attempts?.[0]?.targets, ['tests/test_calc.py'])
 
-  fs.writeFileSync(path.join(root, 'tests/old.test.mjs'), "import test from 'node:test'; import assert from 'node:assert/strict'; import { fee } from '../fee.mjs'; test('old', () => assert.equal(fee(2), 4)) // edit\n")
-  const realTestCheck = inspectDelivery(root, baseline, head)
-  assert.equal(realTestCheck.issue, 'frozen-test')
-  assert.equal(realTestCheck.file, 'tests/old.test.mjs')
+  // Breaking calc.py triggers block (regression-after-green when baseline had 0 failures)
+  fs.writeFileSync(path.join(root, 'calc.py'), 'def add(a, b):\n    return a - b\n')
+  const reg = runGate(root, { session: SESSION })
+  assert.equal(reg.decision, 'block')
+  assert.equal(reg.reason, 'regression-after-green')
+  assert.ok(reg.failing.some(n => n.includes('CalcTest::test_add')))
 })
 
 test('isNewTestsOnly 支持 unittest：仅新增测试文件时只快跑新用例', t => {

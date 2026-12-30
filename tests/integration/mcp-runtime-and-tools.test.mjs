@@ -10,7 +10,7 @@ import { pathToFileURL } from 'node:url'
 import { tmpProject, cleanup, commitFixture } from '../harness/project.mjs'
 import { createProjectService, projectTools } from '../../e2e-suite/mcp/project.mjs'
 import { createMcpRuntime } from '../../e2e-suite/mcp/runtime.mjs'
-import { projectDir, publishProtection, resetProtection } from '../../e2e-suite/lib/project-store.mjs'
+import { appendRun, projectDir, publishProtection, resetProtection } from '../../e2e-suite/lib/project-store.mjs'
 
 const REPO = path.resolve(import.meta.dirname, '..', '..')
 const SERVER_PATH = path.resolve('e2e-suite/mcp/server.mjs')
@@ -408,4 +408,45 @@ test('F-11: 同一项目并发 Worker 工具调用串行执行，不互相踩踏
   const [r1, r2] = await Promise.all([call(2), call(3)])
   assert.notEqual(r1.result?.isError, true, JSON.stringify(r1))
   assert.notEqual(r2.result?.isError, true, JSON.stringify(r2))
+})
+
+test('MCP 层支持 reason 过滤运行记录与 qa_assist 复核建议/原因汇总入口', async t => {
+  const root = tmpProject({
+    'package.json': '{"scripts":{"test":"node --test"}}',
+    'tests/a.test.mjs': "import test from 'node:test'; test('a', () => {})\n",
+  })
+  t.after(() => cleanup(root))
+  commitFixture(root)
+  const service = createProjectService('sess-r', { defaultView: 'full' })
+  service.bind([root])
+  const overview = service.call('project_overview')
+  const binding = overview.project.binding
+
+  // 造几条不同 reason 的运行记录
+  appendRun(root, 'sess-r', { decision: 'unevaluated', reason: 'test-timeout', testResult: 'unknown', scope: 'full', module: '.', runner: 'node-test' })
+  appendRun(root, 'sess-r', { decision: 'unevaluated', reason: 'test-timeout', testResult: 'unknown', scope: 'full', module: '.', runner: 'node-test' })
+  appendRun(root, 'sess-r', { decision: 'block', reason: 'frozen-test', testResult: 'passed', scope: 'full', module: '.', runner: 'node-test' })
+
+  const timeoutRuns = service.call('runs_list', { binding, reason: 'test-timeout' })
+  assert.equal(timeoutRuns.items.length, 2, JSON.stringify(timeoutRuns))
+
+  const ov2 = service.call('project_overview')
+  assert.ok(Array.isArray(ov2.reasonBreakdown), 'project_overview 应提供 reasonBreakdown')
+  const timeoutGroup = ov2.reasonBreakdown.find(g => g.reason === 'test-timeout')
+  assert.ok(timeoutGroup && timeoutGroup.count === 2, JSON.stringify(ov2.reasonBreakdown))
+
+  // qa_assist 汇总原因：模型未开启时返回本地分组与降级说明，不报错
+  const summary = await service.call('qa_assist', { binding, action: 'summarize_runs' })
+  assert.ok(summary && (summary.summary || Array.isArray(summary.groups)), JSON.stringify(summary))
+})
+
+test('MCP projectTools 精简后体积低于 13.5 KiB 且保留全部 15 个只读核心工具与绑定约束', () => {
+  assert.equal(projectTools.length, 15)
+  const bytes = Buffer.byteLength(JSON.stringify(projectTools))
+  assert.ok(bytes < 13500, `expected < 13500 bytes, got ${bytes}`)
+  for (const t of projectTools) {
+    if (t.inputSchema.properties.binding) {
+      assert.equal(t.inputSchema.required.includes('binding'), !t.annotations.readOnlyHint, t.name)
+    }
+  }
 })

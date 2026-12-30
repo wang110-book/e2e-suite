@@ -1,7 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {compareTest, describeTestChange} from '../../e2e-suite/lib/frozen-delta.mjs'
-import {hash} from '../../e2e-suite/lib/task-assets.mjs'
+import { hash } from '../../e2e-suite/lib/fs-utils.mjs'
 import {tmpProject, cleanup, commitFixture} from '../harness/project.mjs'
 
 test('名称比较保留重复次数，改写断言不能凭同名获得等价判断', () => {

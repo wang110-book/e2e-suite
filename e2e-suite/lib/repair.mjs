@@ -1,4 +1,4 @@
-import {hash} from './task-assets.mjs'
+import { hash } from './fs-utils.mjs'
 import {refuse} from './task-guidance.mjs'
 
 // 只比较有证据的结果。缺失、超时或工作区不一致时不能推断失败已消失。

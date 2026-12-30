@@ -31,7 +31,7 @@ try {
     if (!cmdLine) process.exit(0)
     try {
       const [{ hostSession }, { evaluateGitCommandGate }] = await Promise.all([
-        import('../lib/project-store.mjs'),
+        import('../lib/store-primitives.mjs'),
         import('../lib/git-command-guard.mjs'),
       ])
       const cwd = input.cwd || process.env.ZCODE_PROJECT_DIR || process.env.CLAUDE_PROJECT_DIR || process.cwd()
@@ -60,7 +60,7 @@ try {
         const [{ hostSession, settingsFor }, { parseGitIntent }, { findRoot }, { maybeAutoAdvanceBaseline }] = await Promise.all([
           import('../lib/project-store.mjs'),
           import('../lib/git-command-guard.mjs'),
-          import('../lib/gate-core.mjs'),
+          import('../lib/gate-namespace.mjs'),
           import('../lib/baseline-advance.mjs'),
         ])
         const cwd = input.cwd || process.env.ZCODE_PROJECT_DIR || process.env.CLAUDE_PROJECT_DIR || process.cwd()
@@ -78,9 +78,10 @@ try {
     const fp = input?.tool_input?.file_path || input?.tool_input?.notebook_path || ''
     if (!fp) process.exit(0)
     try {
-      const [{ hostSession, settingsFor }, { findRoot, markEdit }, { ensureAutoBaseline }] = await Promise.all([
+      const [{ hostSession, settingsFor }, { findRoot }, { markEdit }, { ensureAutoBaseline }] = await Promise.all([
         import('../lib/project-store.mjs'),
-        import('../lib/gate-core.mjs'),
+        import('../lib/gate-namespace.mjs'),
+        import('../lib/gate-state.mjs'),
         import('../lib/auto-baseline.mjs'),
       ])
       const projectRoot = findRoot(input.cwd || process.env.ZCODE_PROJECT_DIR || process.env.CLAUDE_PROJECT_DIR || process.cwd())
@@ -108,7 +109,12 @@ try {
   }
 
   if (event === 'Stop') {
-    const { findRoot, runGate, log, stateFor, shouldBlockFakeGreen } = await import('../lib/gate-core.mjs')
+    const [{ findRoot, shouldBlockFakeGreen }, { runGate }, { log }, { stateFor }] = await Promise.all([
+      import('../lib/gate-namespace.mjs'),
+      import('../lib/gate-core.mjs'),
+      import('../lib/gate-state.mjs'),
+      import('../lib/store-primitives.mjs'),
+    ])
     const projectRoot = findRoot(input.cwd || process.env.ZCODE_PROJECT_DIR || process.env.CLAUDE_PROJECT_DIR || process.cwd())
     const st = stateFor(projectRoot)
     if (process.env.TEST_GATE_SKIP === '1') {

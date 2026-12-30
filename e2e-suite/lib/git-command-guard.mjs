@@ -14,13 +14,11 @@ import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { parse as parseShell } from './vendor/shell-quote.mjs'
 import {
-  computeTreeDigest,
-  FULL_PASSED_DELIVERY_ESCALATIONS,
-  isIgnorableUntrackedFile,
-  backgroundHandoffThresholdMs,
-  typicalFullDurationMs,
-} from './smart-schedule.mjs'
-import { findRoot, runGate, detect, headRevision } from './gate-core.mjs'
+  computeTreeDigest, FULL_PASSED_DELIVERY_ESCALATIONS, isIgnorableUntrackedFile, backgroundHandoffThresholdMs, typicalFullDurationMs, } from './smart-schedule.mjs'
+import { runGate } from './gate-core.mjs'
+import { findRoot } from './gate-namespace.mjs'
+import { detect } from './runner-detect.mjs'
+import { headRevision } from './gate-state.mjs'
 import { protectionFor, settingsFor, listRuns, runDetail } from './project-store.mjs'
 
 const CLI_PATH = fileURLToPath(new URL('./gate-cli.mjs', import.meta.url))

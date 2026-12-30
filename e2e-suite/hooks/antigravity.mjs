@@ -30,7 +30,7 @@ const MAX_NOTICES_PER_CONV = 6
 async function queueNotices(root, conversationId, items) {
   if (!conversationId || !Array.isArray(items) || !items.length) return
   try {
-    const { stateFor } = await import('../lib/gate-core.mjs')
+    const { stateFor } = await import('../lib/store-primitives.mjs')
     const st = stateFor(root)
     const file = path.join(st.stateDir, 'pending-notices.json')
     const now = Date.now()
@@ -62,7 +62,7 @@ async function queueNotices(root, conversationId, items) {
       })
     }
     data[conversationId] = existing.slice(-MAX_NOTICES_PER_CONV)
-    const { atomicWriteJson } = await import('../lib/project-store.mjs')
+    const { atomicWriteJson } = await import('../lib/store-primitives.mjs')
     atomicWriteJson(file, data, { mode: 0o600 })
   } catch {}
 }
@@ -71,10 +71,7 @@ async function drainNotices(roots, conversationId) {
   if (!conversationId || !roots.length) return []
   const out = []
   try {
-    const [{ stateFor }, { atomicWriteJson }] = await Promise.all([
-      import('../lib/gate-core.mjs'),
-      import('../lib/project-store.mjs'),
-    ])
+    const { stateFor, atomicWriteJson } = await import('../lib/store-primitives.mjs')
     const now = Date.now()
     for (const root of roots) {
       try {
@@ -130,7 +127,7 @@ async function onEdit(input, roots, session, conversation) {
   if (!root) return
   const [{ settingsFor }, { markEdit }, { ensureAutoBaseline }] = await Promise.all([
     import('../lib/project-store.mjs'),
-    import('../lib/gate-core.mjs'),
+    import('../lib/gate-state.mjs'),
     import('../lib/auto-baseline.mjs'),
   ])
   const {values} = settingsFor(root,session)
@@ -153,7 +150,7 @@ async function onEdit(input, roots, session, conversation) {
 }
 
 async function check(root, session, conversation = '') {
-  const { log, runGate, stateFor, shouldBlockFakeGreen } = await import('../lib/gate-core.mjs')
+  const [{ runGate }, { log }, { stateFor }, { shouldBlockFakeGreen }] = await Promise.all([import('../lib/gate-core.mjs'), import('../lib/gate-state.mjs'), import('../lib/store-primitives.mjs'), import('../lib/gate-namespace.mjs')])
   const st = stateFor(root)
   if (process.env.TEST_GATE_SKIP === '1') {
     fs.rmSync(st.markerPath,{force:true})
@@ -296,7 +293,7 @@ async function handle(input) {
       const [{ hostSession, settingsFor }, { parseGitIntent }, { findRoot }, { maybeAutoAdvanceBaseline }] = await Promise.all([
         import('../lib/project-store.mjs'),
         import('../lib/git-command-guard.mjs'),
-        import('../lib/gate-core.mjs'),
+        import('../lib/gate-namespace.mjs'),
         import('../lib/baseline-advance.mjs'),
       ])
       const session = hostSession() || (typeof conversation === 'string' && conversation ? conversation : undefined)

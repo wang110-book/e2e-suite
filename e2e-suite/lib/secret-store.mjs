@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { atomicWriteFile } from './project-store.mjs'
+import { atomicWriteFile } from './store-primitives.mjs'
 
 const KEYCHAIN_SERVICE = 'e2e-suite.gate-model'
 const EXEC_TIMEOUT_MS = 10_000

@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
 import { tmpProject, cleanup } from '../harness/project.mjs'
-import { configureGateModel, testGateModelConnection, gateModelConfig, isAllowedModelEnvVar, parseTolerantJson, analyzeWithGateModel } from '../../e2e-suite/lib/gate-model.mjs'
+import { configureGateModel, testGateModelConnection, gateModelConfig, isAllowedModelEnvVar, parseTolerantJson, analyzeWithGateModel, invokeStructuredModel } from '../../e2e-suite/lib/gate-model.mjs'
 import { createProjectService } from '../../e2e-suite/mcp/project.mjs'
 
 test('gate-model: parseTolerantJson skips prose brackets and preserves commas inside strings', () => {
@@ -110,4 +110,40 @@ test('gate-model 拒绝 URL 内嵌凭据、强制 redirect:error 并限制响应
   assert.equal(seenRedirect, 'error')
   assert.equal(oversized.ok, false)
   assert.match(oversized.error, /响应体过大/)
+})
+
+test('gate-model timeout defaults to 15m, allows up to 60m, and reports request-timeout', async t => {
+  const root = tmpProject({ 'package.json': JSON.stringify({ scripts: { test: 'node --test' } }) })
+  t.after(() => cleanup(root))
+
+  assert.equal(gateModelConfig(root).timeoutMs, 900000)
+  assert.equal(configureGateModel(root, { timeoutMs: 1800000 }).timeoutMs, 1800000)
+  assert.equal(configureGateModel(root, { timeoutMs: 3600000 }).timeoutMs, 3600000)
+  assert.throws(() => configureGateModel(root, { timeoutMs: 500 }))
+  assert.throws(() => configureGateModel(root, { timeoutMs: 3600001 }))
+
+  configureGateModel(root, {
+    enabled: true, provider: 'openai-compatible', authMode: 'api-key',
+    baseUrl: 'https://example.invalid/v1', model: 'm1', apiKey: 'sk-timeout-test', timeoutMs: 12000,
+  })
+  const res = await invokeStructuredModel(root, {
+    prompt: 'hello',
+    schemaSpec: { fields: { verdict: { type: 'string', required: true } } },
+    fetchImpl: async () => {
+      const err = new Error('The operation was aborted due to timeout')
+      err.name = 'TimeoutError'
+      throw err
+    },
+  })
+  assert.equal(res.ok, false)
+  assert.equal(res.reason, 'request-timeout')
+  assert.equal(res.timeoutSec, 12)
+})
+
+test('分析模型：gateModelConfig 默认不再附带 recentAnalyses 噪音字段，后端 analyze 工具仍可用', t => {
+  const root = tmpProject({ 'package.json': '{"scripts":{"test":"node --test"}}' })
+  t.after(() => cleanup(root))
+  configureGateModel(root, { scope: 'project', enabled: true, provider: 'openai-compatible', authMode: 'api-key', baseUrl: 'https://api.example.com/v1', model: 'm1', apiKey: 'sk-test-key-12345' })
+  const cfg = gateModelConfig(root)
+  assert.equal('recentAnalyses' in cfg, false, `gateModelConfig 不应再返回 recentAnalyses：${Object.keys(cfg).join(',')}`)
 })

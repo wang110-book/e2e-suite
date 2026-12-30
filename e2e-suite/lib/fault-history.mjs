@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { git, hash } from './task-assets.mjs'
-import { projectDir, publish } from './project-store.mjs'
+import { git, hash } from './fs-utils.mjs'
+import { projectDir, publish } from './store-primitives.mjs'
 import { expected } from './behavior-plan.mjs'
 
 const clean = s => s.replace(/\x1B\[[0-9;]*[A-Za-z]/g, '')

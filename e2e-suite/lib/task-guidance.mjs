@@ -1,5 +1,6 @@
 import path from 'node:path'
-import { hash, ignoredFiles, newTestFile, templateFile, templateMethod } from './task-assets.mjs'
+import { newTestFile, templateFile, templateMethod } from './task-assets.mjs'
+import { hash, ignoredFiles } from './fs-utils.mjs'
 
 export function refuse(code, message, action, tool, fields = {}, retryable = true) {
   const error = Error(message)

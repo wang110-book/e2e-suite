@@ -5,7 +5,8 @@ import { randomUUID } from 'node:crypto'
 import { tmpProject, cleanup, commitFixture } from './project.mjs'
 import { callTask } from '../../e2e-suite/lib/tasks.mjs'
 import { hash } from '../../e2e-suite/lib/task-assets.mjs'
-import { changeSettings, settingsFor, projectDir, runDetail } from '../../e2e-suite/lib/project-store.mjs'
+import { changeSettings, settingsFor, runDetail } from '../../e2e-suite/lib/project-store.mjs'
+import { projectDir } from '../../e2e-suite/lib/store-primitives.mjs'
 
 const session = 'method-evidence-regression'
 const nodeHeader = "import test from 'node:test'\nimport assert from 'node:assert/strict'\n"

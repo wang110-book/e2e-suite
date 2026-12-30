@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { projectDir, sessionKey, atomicWriteFile } from './project-store.mjs'
-import { hash } from './task-assets.mjs'
+import { projectDir, sessionKey, atomicWriteFile } from './store-primitives.mjs'
+import { hash } from './fs-utils.mjs'
 import { profile } from './task-cost.mjs'
 
 const operations = new Set(['task_start','task_verify'])

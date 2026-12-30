@@ -4,10 +4,11 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
-import { hash, localFile, git, testNames } from './task-assets.mjs'
+import { hash, localFile, git, testNames } from './fs-utils.mjs'
 import { expandBehavior, requirementRange } from './behavior.mjs'
 import { expected } from './behavior-plan.mjs'
-import { projectDir, protectionFor, publish, runDetail } from './project-store.mjs'
+import { protectionFor, runDetail } from './project-store.mjs'
+import { projectDir, publish } from './store-primitives.mjs'
 
 // Public examples must arrive before the implementation, independently of model-generated tests.
 export function bindExamples(task, checks) {

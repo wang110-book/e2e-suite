@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { checkEvidence, passedNames } from '../../e2e-suite/lib/evidence.mjs'
-import { detect } from '../../e2e-suite/lib/gate-core.mjs'
+import { detect } from '../../e2e-suite/lib/runner-detect.mjs'
 import { detectHost, hostCompatibilityMatrix } from '../../e2e-suite/lib/host-compat.mjs'
 import { tmpProject, cleanup } from '../harness/project.mjs'
 

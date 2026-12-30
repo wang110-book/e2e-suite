@@ -1,5 +1,6 @@
 import fs from 'node:fs'
-import { atomicWriteJson, protectionFor } from './project-store.mjs'
+import { protectionFor } from './project-store.mjs'
+import { atomicWriteJson } from './store-primitives.mjs'
 import { runGate } from './gate-core.mjs'
 import { loadFileCache } from './test-cache.mjs'
 import { autoBaselineStatePath, prepareBaselineFromHead, readAutoBaselineState } from './auto-baseline.mjs'
