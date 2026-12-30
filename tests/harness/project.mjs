@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import * as CORE from '../../e2e-suite/lib/gate-core.mjs'
+import { stateFor } from '../../e2e-suite/lib/project-store.mjs'
 import { after } from 'node:test'
 import { execFileSync } from 'node:child_process'
 
@@ -25,7 +25,7 @@ export function tmpProject(files = {}) {
   return dir
 }
 export function cleanup(dir) {
-  const st = CORE.stateFor(dir)
+  const st = stateFor(dir)
   try { fs.rmSync(st.stateDir, { recursive: true, force: true }) } catch {}
   try { fs.rmSync(dir, { recursive: true, force: true }) } catch {}
 }

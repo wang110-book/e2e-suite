@@ -152,7 +152,7 @@ async function onEdit(input, roots, session, conversation) {
   }
 }
 
-async function check(root, session) {
+async function check(root, session, conversation = '') {
   const { log, runGate, stateFor, shouldBlockFakeGreen } = await import('../lib/gate-core.mjs')
   const st = stateFor(root)
   if (process.env.TEST_GATE_SKIP === '1') {
@@ -186,6 +186,32 @@ async function check(root, session) {
   ]
   if (highCoupling.length) {
     warn(`[coupling] 高耦合/大爆炸半径提示：${highCoupling.slice(0, 3).join('、')}`)
+  }
+  if (values.namespaceWarnings !== false && conversation) {
+    const stopNotices = []
+    for (const w of result.hygieneWarnings || []) {
+      stopNotices.push({ code: w.code || 'hygiene', file: w.file || '', msg: w.msg, fix: w.fix })
+    }
+    for (const w of result.redundancyWarnings || []) {
+      stopNotices.push({ code: w.code || 'redundancy', file: w.file || '', msg: w.msg, fix: w.fix })
+    }
+    for (const x of (result.couplingMetrics?.testFanIn || []).filter(x => x.high).slice(0, 3)) {
+      stopNotices.push({
+        code: 'high-test-fanin',
+        file: x.file || '',
+        msg: `测试依赖扇入偏高：${x.file}（传递依赖 ${x.depCount} 个文件）`,
+        fix: '尽量拆分共享夹具或缩小单测导入面。',
+      })
+    }
+    for (const x of (result.couplingMetrics?.sourceBlast || []).filter(x => x.high).slice(0, 3)) {
+      stopNotices.push({
+        code: 'high-source-blast',
+        file: x.file || '',
+        msg: `源码变更爆炸半径偏大：${x.file}（波及 ${x.affectedTests}/${x.totalTests} 个测试）`,
+        fix: '检查是否存在被测试广泛导入的共享超级 Hub，按需解耦。',
+      })
+    }
+    if (stopNotices.length) await queueNotices(root, conversation, stopNotices)
   }
   if (result.reason === 'run-in-progress') {
     return
@@ -309,10 +335,11 @@ async function handle(input) {
   }
   // Each mounted root keeps its own settings, baseline and history. The gate
   // checks native edit markers and Git changes before it launches any tests.
+  const convKey = typeof conversation === 'string' && conversation ? conversation : ''
   const failures = []
   for (const root of roots) {
     try {
-      const failure = await check(root,session)
+      const failure = await check(root,session,convKey)
       if (failure) failures.push(failure)
     } catch (e) {
       warn('收工检查异常，本次未验证。'+e.message)

@@ -67,7 +67,7 @@ import {
   isNewTestsOnly,
   collectSmartNodeTargets,
 } from './smart-schedule.mjs'
-import { appendRun, hostSession, projectIdentity, projectDir, settingsFor, protectionFor, resolveProtectionForHead, publishProtection, capabilities as available,
+import { appendRun, hostSession, projectIdentity, projectDir, stateFor, settingsFor, protectionFor, resolveProtectionForHead, publishProtection, capabilities as available,
   recordRecoveries, resetProtection, listRuns, runDetail, listProtectionHistory, atomicWriteFile, atomicWriteJson, withFileLock,
   findActiveRun, writeRunningProgress, clearRunningProgress } from './project-store.mjs'
 import { maybeAutoAdvanceBaseline } from './baseline-advance.mjs'
@@ -119,27 +119,7 @@ export function findRoot(start) {
   return path.resolve(start)
 }
 
-export function stateFor(projectRoot) {
-  const normalized = projectIdentity(projectRoot)
-  const key = crypto.createHash('sha1').update(normalized).digest('hex').slice(0, 12)
-  let stateDir
-  try { stateDir = path.join(projectDir(projectRoot), 'gate-state') }
-  catch {
-    const uid = typeof process.getuid === 'function' ? process.getuid() : 'user'
-    stateDir = path.join(os.tmpdir(), 'e2e-suite-gate-' + uid, key)
-  }
-  return {
-    key, stateDir,
-    markerPath: path.join(stateDir, 'dirty'),
-    obligationPath: path.join(stateDir, 'pending-edit.json'),
-    markerHeadPath: path.join(stateDir, 'dirty.head'),
-    baselinePath: path.join(stateDir, 'baseline.json'),
-    everGreenPath: path.join(stateDir, 'ever-green'),
-    quarantinePath: path.join(stateDir, 'quarantine.json'),
-    logPath: path.join(stateDir, 'gate.log'),
-    lastRunPath: path.join(stateDir, 'last-run.json'),
-  }
-}
+export { stateFor }
 
 export function log(st, msg) {
   try {

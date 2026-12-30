@@ -451,13 +451,42 @@ function isTautologyCall(node) {
   return false
 }
 
-function extractPathArgFromCall(node) {
+const TEMP_DIR_FN_RE = /^(?:tmpProject|tmpDir|tempDir|mkdtemp(?:Sync)?|tmpdir|makeTemp|createTemp|mkTmp|mkTemp)$/i
+const TEMP_DIR_VAR_RE = /^(?:tmp|temp|backup|sandbox|fixture)/i
+const TEMP_DIR_PROP_RE = /(?:tmp|temp|backup|sandbox|fixture)dir$/i
+
+function isTempDirExpr(node) {
+  if (!node || typeof node !== 'object') return false
+  let found = false
+  const visit = n => {
+    if (found || !n || typeof n !== 'object') return
+    if (n.type === 'CallExpression') {
+      const c = n.callee
+      if (c?.type === 'Identifier' && TEMP_DIR_FN_RE.test(c.name)) { found = true; return }
+      if (c?.type === 'MemberExpression' && !c.computed && c.property?.type === 'Identifier' && TEMP_DIR_FN_RE.test(c.property.name)) {
+        found = true; return
+      }
+    }
+    for (const key of Object.keys(n)) {
+      if (key === 'loc' || key === 'range' || key === 'start' || key === 'end' || key === 'parent') continue
+      const val = n[key]
+      if (val && typeof val === 'object') visit(val)
+    }
+  }
+  visit(node)
+  return found
+}
+
+function extractPathArgFromCall(node, tempDirVars = null) {
   if (!node) return null
   const direct = staticStr(node)
   if (direct) return direct
   if (node.type === 'CallExpression' && node.callee?.type === 'MemberExpression' &&
       !node.callee.computed && node.callee.property?.type === 'Identifier' &&
       (node.callee.property.name === 'join' || node.callee.property.name === 'resolve')) {
+    const first = node.arguments?.[0]
+    if (first?.type === 'Identifier' && (tempDirVars?.has(first.name) || TEMP_DIR_VAR_RE.test(first.name))) return null
+    if (first?.type === 'MemberExpression' && !first.computed && first.property?.type === 'Identifier' && TEMP_DIR_PROP_RE.test(first.property.name)) return null
     const parts = (node.arguments || []).map(staticStr).filter(Boolean)
     if (parts.length) return parts.join('/')
   }
@@ -481,8 +510,15 @@ function checkJsTestSmells(r, content) {
   const focused = []
   const assertionless = []
   const tautologies = []
+  const tempDirVars = new Set()
   let readsSourceFile = ''
   let hasTextAssertion = false
+
+  walkEstree(ast, node => {
+    if (node.type === 'VariableDeclarator' && node.id?.type === 'Identifier' && isTempDirExpr(node.init)) {
+      tempDirVars.add(node.id.name)
+    }
+  })
 
   walkEstree(ast, node => {
     const f = isFocusedCall(node)
@@ -509,7 +545,7 @@ function checkJsTestSmells(r, content) {
       const id = c?.type === 'Identifier' ? c.name : ''
       const obj = c?.type === 'MemberExpression' && c.object?.type === 'Identifier' ? c.object.name : ''
       if (!readsSourceFile && (prop === 'readFileSync' || prop === 'readFile' || id === 'readFileSync' || id === 'readFile')) {
-        const target = extractPathArgFromCall(node.arguments?.[0])
+        const target = extractPathArgFromCall(node.arguments?.[0], tempDirVars)
         if (isBusinessSourcePath(target)) readsSourceFile = target.replace(/\\/g, '/')
       }
       if ((obj === 'assert' && prop === 'match') || prop === 'toMatch' || prop === 'includes' || prop === 'match') {

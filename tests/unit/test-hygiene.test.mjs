@@ -260,3 +260,57 @@ test('project.html renders advisory hygiene, redundancy, and coupling section se
   assert.match(html, /run\.couplingMetrics\?\.testFanIn/)
   assert.match(html, /run\.couplingMetrics\?\.sourceBlast/)
 })
+
+test('checkTestSmells ignores temp fixture reads while still flagging repo source text coupling', () => {
+  const tempFixtureTest = `
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+
+test('reads temp fixtures', () => {
+  const root = tmpProject({ 'lib/a.mjs': 'export const a = 1\\n' })
+  const dir = tmpDir('e2e-temp-')
+  const raw1 = fs.readFileSync(path.join(root, 'lib/a.mjs'), 'utf8')
+  const raw2 = fs.readFileSync(path.join(dir, 'lib/b.mjs'), 'utf8')
+  const raw3 = fs.readFileSync(path.join(result.backupDir, 'lib/c.mjs'), 'utf8')
+  assert.match(raw1, /export/)
+  assert.ok(raw2.includes('b'))
+  assert.ok(raw3.includes('c'))
+})
+`
+  assert.deepEqual(
+    checkTestSmells('/tmp', 'tests/unit/fixture-reader.test.mjs', tempFixtureTest).filter(w => w.code === 'source-text-coupling'),
+    [],
+  )
+
+  const realSourceViaCwd = `
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+
+test('matches repo source via cwd', () => {
+  const src = fs.readFileSync(path.join(process.cwd(), 'src/app.js'), 'utf8')
+  assert.match(src, /foo/)
+})
+`
+  assert.ok(
+    checkTestSmells('/tmp', 'tests/unit/repo-reader-cwd.test.mjs', realSourceViaCwd).some(w => w.code === 'source-text-coupling'),
+  )
+
+  const realSourceViaResolve = `
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+
+test('matches repo source via resolve', () => {
+  const src = fs.readFileSync(path.resolve('src/app.js'), 'utf8')
+  assert.match(src, /foo/)
+})
+`
+  assert.ok(
+    checkTestSmells('/tmp', 'tests/unit/repo-reader-resolve.test.mjs', realSourceViaResolve).some(w => w.code === 'source-text-coupling'),
+  )
+})

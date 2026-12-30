@@ -76,6 +76,27 @@ export const home = () => {
   return dir
 }
 export const projectDir = root => path.join(home(), 'projects', digest(projectIdentity(root)))
+export function stateFor(projectRoot) {
+  const normalized = projectIdentity(projectRoot)
+  const key = createHash('sha1').update(normalized).digest('hex').slice(0, 12)
+  let stateDir
+  try { stateDir = path.join(projectDir(projectRoot), 'gate-state') }
+  catch {
+    const uid = typeof process.getuid === 'function' ? process.getuid() : 'user'
+    stateDir = path.join(os.tmpdir(), 'e2e-suite-gate-' + uid, key)
+  }
+  return {
+    key, stateDir,
+    markerPath: path.join(stateDir, 'dirty'),
+    obligationPath: path.join(stateDir, 'pending-edit.json'),
+    markerHeadPath: path.join(stateDir, 'dirty.head'),
+    baselinePath: path.join(stateDir, 'baseline.json'),
+    everGreenPath: path.join(stateDir, 'ever-green'),
+    quarantinePath: path.join(stateDir, 'quarantine.json'),
+    logPath: path.join(stateDir, 'gate.log'),
+    lastRunPath: path.join(stateDir, 'last-run.json'),
+  }
+}
 export const sessionKey = id => id ? digest(id) : null
 export const hostSession = () => process.env.E2E_SUITE_SESSION_ID || undefined
 

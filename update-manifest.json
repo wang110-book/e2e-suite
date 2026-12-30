@@ -3,7 +3,7 @@
   "root": "e2e-suite",
   "version": "1.6.0",
   "tag": "v1.6.0",
-  "generatedAt": "2026-12-30T01:22:54.436Z",
+  "generatedAt": "2026-12-30T02:16:22.558Z",
   "notes": "### 提交前 / 推送前门禁（`PreToolUse`）\n- **双宿主事前把关**：Antigravity（`run_command`）与 ZCode（`Bash`）接入共享 `git-command-guard.mjs`（基于 Vendored MIT `shell-quote` + PowerShell 前置适配），精准识别 `git commit`（含 `--amend`）/ `git push`、`cd` / `Set-Location` / `git -C` 目标目录与部分暂存（`git add -p` 错位拦截）。\n- **防绕过与零重跑闭环**：拒绝对 `--no-verify` / `-n` 放行（仅豁免 `--dry-run` 与 `TEST_GATE_SKIP=1`），并在 `commit → push → Stop` 全链路共享只读树指纹 CAS 快照实现 0 秒放行。\n\n### 精准 CAS 缓存与消除重复全量\n- **树内容寻址脱钩 `commit SHA`**：`workspaceEnvKey` 移除易变的 `commit SHA` 与基线 UUID，改绑只读 `computeTreeDigest`（`git ls-files --stage -z` / `git ls-tree -r -z` + 无 `-w` 的 `git hash-object`）。\n- **消除 `shared-config` / `shared-code` 全绿死循环**：`FULL_PASSED_DELIVERY_ESCALATIONS` 补齐 `shared-config` 与 `shared-code`，确保全量跑绿后正确清理 `dirty` 与 `pending-edit.json` 并固化复用快照。\n- **`package.json` 语义哈希与杂文件隔离**：仅对运行时关键字段求哈希（改 `version` / `description` 等纯元数据不废缓存、不升档全量），支持 Monorepo 子包作用域隔离；忽略无关未跟踪工具元文件；修复外层 `NODE_V8_COVERAGE` 隔离与 `effectiveBudgeted` 缩放问题。\n\n### 自动基线推进、并发锁与分支隔离\n- **提交后自动 Carryforward 推进**：提交落盘并验证通过后，自动以零重跑方式将 `protection.json` 推进至新 `HEAD`；受保护测试发生未批准改动时坚决返回 `frozen-test` 拒绝自动推进。\n- **跨进程锁、分支隔离与召回率监控**：新增 `withFileLock`（`open('wx')` + PID 存活探测 + 过期 TTL 回收）保护共享状态；按 `protection-branches/` 隔离切换分支基线；新增建议性 `selectionRecall` 逃逸率度量（`< 90%` 输出提醒，不篡改门禁判定）。\n\n### 开源组件替换与结构化输出\n- **零依赖 MIT Vendor 库**：引入 `shell-quote`、`picomatch`、`compare-versions`、`parse-diff`（附完整 `LICENSE.*`），替换手搓 glob / semver / diff 解析逻辑。\n- **运行器原生结构化输出与选测委派**：新增 Go `-v -json`、Vitest / Jest JSON、Mocha JSON、pytest JUnit XML 与 .NET TRX 解析；`stripAnsi` 切换为 `util.stripVTControlCharacters`；`discoverTestFiles` 优先使用 `git ls-files` 遵循 `.gitignore`；增强 Vitest `--changed` / Jest `--onlyChanged` / Nx & Turbo `affected` 原生委派。",
   "files": {
     ".antigravity-plugin/plugin.json": {
@@ -155,8 +155,8 @@
       "size": 891
     },
     "hooks/antigravity.mjs": {
-      "sha256": "aa69fc8cf7422c02a5a581cc02e67c747a833d9b0bab145f651f354b51a6a935",
-      "size": 16597
+      "sha256": "908144ae3f648f4edba04f926a812a2127234ae925204a45dbba05a7c9f20ea8",
+      "size": 17972
     },
     "hooks/gate-hook.mjs": {
       "sha256": "9787e738c7fa2604387cd0d00fb0bd3d847e06643794e8525fe327f11cb32bf1",
@@ -211,8 +211,8 @@
       "size": 20414
     },
     "lib/compact.mjs": {
-      "sha256": "3b44587a87ab0c339f6495ae249ea1a9644e6a1406b92fcb7af0c03aac0a5bac",
-      "size": 8281
+      "sha256": "e1cee9184eab20cc341428e21c359aa0c00b48bc454337bc4ccaa59705e669d1",
+      "size": 9240
     },
     "lib/continuity.mjs": {
       "sha256": "3e66557cdcbcabe4fca7f4c545da7a20f96b9647fb27a28182b6d82b19fb3e3c",
@@ -287,8 +287,8 @@
       "size": 11591
     },
     "lib/gate-core.mjs": {
-      "sha256": "b79e73912b7cde32d2c935cb3d8205ad06e5ad82a5293f4f8661e54ea206a127",
-      "size": 177892
+      "sha256": "d734010719fd04ea4924b4896c04212b3f96b3cf32d4dd738402ab9007f62a1d",
+      "size": 177028
     },
     "lib/gate-model.mjs": {
       "sha256": "c85d905f867a555f45819f3d1c77d5bc00cdbaecc9efabcec9c2956b3149fd62",
@@ -351,8 +351,8 @@
       "size": 23311
     },
     "lib/project-store.mjs": {
-      "sha256": "bd97d3c6bcd2926b3ab3111605a310947acde77b607b395e341f2c72cbd75ffe",
-      "size": 35007
+      "sha256": "45927d73ffa56b502f98c95adf9445736b03d7c1ca1719f9e085846802eee760",
+      "size": 35894
     },
     "lib/qa-assistant.mjs": {
       "sha256": "2eaeeb6c16810c8268d0872e51b5f5a7a2e3df66eb9298973beff5548763dbe7",
@@ -407,8 +407,8 @@
       "size": 28187
     },
     "lib/test-hygiene.mjs": {
-      "sha256": "e4842db3914cea11a7dcc271f970afaed8840082e58c9e0b9fba56dc187fa98b",
-      "size": 35341
+      "sha256": "212098d1916d0250e9ce2f949c26a7f0e8a5fc130570aab7e76453d9b671bab4",
+      "size": 36943
     },
     "lib/test-safety.mjs": {
       "sha256": "e75b56a2fb19836cadb1eee11dac214c5bff86229f03482084bd4620848e9280",

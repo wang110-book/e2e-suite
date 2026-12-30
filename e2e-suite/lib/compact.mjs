@@ -155,9 +155,31 @@ export function compactOverview(page) {
     background,message:page.message || undefined}
 }
 
+function compactHygiene(list) {
+  if (!Array.isArray(list) || !list.length) return undefined
+  return list.slice(0, 5).map(w => take(w, ['code', 'file', 'msg']))
+}
+
+function compactCoupling(cm) {
+  if (!cm || typeof cm !== 'object') return undefined
+  const highFanIn = (cm.testFanIn || []).filter(x => x?.high).slice(0, 5)
+  const highBlast = (cm.sourceBlast || []).filter(x => x?.high).slice(0, 5)
+  if (!highFanIn.length && !highBlast.length) return undefined
+  return {
+    ...(highFanIn.length ? { testFanIn: highFanIn } : {}),
+    ...(highBlast.length ? { sourceBlast: highBlast } : {}),
+  }
+}
+
 export function compactRun(run) {
   if (run.decision !== 'pass' || run.testResult !== 'passed' || run.pending) return run
+  const hygieneWarnings = compactHygiene(run.hygieneWarnings)
+  const redundancyWarnings = compactHygiene(run.redundancyWarnings)
+  const couplingMetrics = compactCoupling(run.couplingMetrics)
   return {...take(run,['runId','runner','decision','reason','scope','testResult','durationMs']),
     ...(run.schedule?.delivery ? {delivery:run.schedule.delivery} : {}),
-    evidence:take(run.evidence,['total','skipped'])}
+    evidence:take(run.evidence,['total','skipped']),
+    ...(hygieneWarnings ? { hygieneWarnings } : {}),
+    ...(redundancyWarnings ? { redundancyWarnings } : {}),
+    ...(couplingMetrics ? { couplingMetrics } : {})}
 }
