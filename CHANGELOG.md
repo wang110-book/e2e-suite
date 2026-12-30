@@ -3,6 +3,12 @@
 按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 格式，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 记录本插件**对外行为**的变化；内部重构与测试补充不单列。
 
+## 1.6.4 — 2026-12-30
+
+### 修复与边界测试
+- **修复 Python 纯追加测试豁免判定与缓存优化**：`delivery.mjs` 的 `isPureAdditiveTestEdit()` Python 分支兼容读取 `analyzePyFile()` 返回的 `tests[].id`（而非不存在的 `testNames`），并为 `isPureAdditiveTestEdit()` 增加基于内容哈希的有界缓存（最多 64 项）以避免重复 `git show` 与 AST 解析。
+- **补齐 `delivery.mjs` 边界单测**：新增 `tests/unit/delivery-additive-boundaries.test.mjs`，覆盖 SHA/扩展名/空白/CRLF/1 MiB、重名、空套件、嵌套 `describe`、JS/Python 恒真断言、`expect` 链式断言与新测试共存等边界。
+
 ## 1.6.3 — 2026-12-30
 
 ### 规则合理性优化

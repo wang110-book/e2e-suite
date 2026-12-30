@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
   "root": "e2e-suite",
-  "version": "1.6.3",
-  "tag": "v1.6.3",
-  "generatedAt": "2026-12-30T05:12:46.739Z",
-  "notes": "### 规则合理性优化\n- **`frozen-test` 纯追加行为测试豁免**：在 `delivery.mjs` 新增 fail-closed 的 `isPureAdditiveTestEdit()`，当受保护测试文件严格保留原文前缀且仅在末尾追加包含非恒真断言的新用例（拒绝注释修改、既有断言改动、`.only`/`.skip`、`beforeEach`、任意顶层代码及 `assert.equal(1, 1)` 类恒真断言）时，豁免人工阻塞并归类为 `additive-tests-only` 自动运行通过。\n- **非显式交付全量通过正常放行**：非 `explicitDelivery` 的全量通过运行在 `no-current-delta` / `docs-only`（及 `additive-tests-only`）场景下直接返回 `pass` / `green`，避免纯元数据或文档变更全绿仍被标记为 `unevaluated`；显式交付语义保持不变。\n- **消除 re-export 导出误报**：`qa-assistant.mjs` 的 `captureQaFacts()` 同时识别单行与多行 `export { ... }` / `export { ... } from` 重导出（含 `as` 别名与注释），避免拆分文件后误报公开导出丢失。\n\n### 编排核心模块化拆分\n- **拆分 `gate-core.mjs`**：抽离 `gate-exports.mjs`（导出检查、里程碑规划、人工决策提示）、`gate-preflight.mjs`（脏路径/预期测试/卫生预检）与 `gate-verdict.mjs`（覆盖率/严格/标准判定），核心文件由 2,169 行精简至 1,515 行，保持 100% 向后兼容导出。\n- **拆分 `mcp/project.mjs`**：按领域抽离 `tool-schemas.mjs`、`test-cases-view.mjs`、`modules-handler.mjs`、`qa-model-handler.mjs` 与 `baseline-run-handler.mjs`，路由文件由 737 行精简至 318 行；全仓保持 0 循环依赖。",
+  "version": "1.6.4",
+  "tag": "v1.6.4",
+  "generatedAt": "2026-12-30T06:06:37.702Z",
+  "notes": "### 修复与边界测试\n- **修复 Python 纯追加测试豁免判定与缓存优化**：`delivery.mjs` 的 `isPureAdditiveTestEdit()` Python 分支兼容读取 `analyzePyFile()` 返回的 `tests[].id`（而非不存在的 `testNames`），并为 `isPureAdditiveTestEdit()` 增加基于内容哈希的有界缓存（最多 64 项）以避免重复 `git show` 与 AST 解析。\n- **补齐 `delivery.mjs` 边界单测**：新增 `tests/unit/delivery-additive-boundaries.test.mjs`，覆盖 SHA/扩展名/空白/CRLF/1 MiB、重名、空套件、嵌套 `describe`、JS/Python 恒真断言、`expect` 链式断言与新测试共存等边界。",
   "files": {
     ".antigravity-plugin/plugin.json": {
-      "sha256": "de7d5bd74d84d467a5d03b323e47832d2a7711e3349c31ab45015935ddb8d0fa",
+      "sha256": "88c97a1a548773dc1c99609d9725aca7aae3aac92ca4f3e0008c4556f13338e0",
       "size": 701
     },
     ".codex-plugin/mcp.json": {
@@ -15,7 +15,7 @@
       "size": 187
     },
     ".codex-plugin/plugin.json": {
-      "sha256": "86aba7aae68aa0ddbad2e827ff6a1d3e43ebda7beb0badb9b369daaa41263702",
+      "sha256": "2f101a8173bfbf05236b40faac57a5791b50558b07e328bb0c961e19cdd71ed2",
       "size": 1364
     },
     ".mcp.json": {
@@ -23,7 +23,7 @@
       "size": 324
     },
     ".zcode-plugin/plugin.json": {
-      "sha256": "404565767d9f3e7860bd973c5ec2002fe9e2f472bcec9b0b808b1a7c1a9e3346",
+      "sha256": "3eeda9253b981e45a5b83f8e4d2d91b11e78384affa9bbbffcbd0ed835da1d61",
       "size": 2366
     },
     "assets/project-tests.svg": {
@@ -219,8 +219,8 @@
       "size": 12341
     },
     "lib/delivery.mjs": {
-      "sha256": "8f8e74c34a3b5612fe595c2c2b2cb397387afb4544950b9d8189ff82ec7d2b43",
-      "size": 16846
+      "sha256": "9dd8dc77eb17bce13f001c87e25ffa9f37a188961ef5f656cb3d362144f714dd",
+      "size": 17837
     },
     "lib/diagnostics.mjs": {
       "sha256": "deab7fd64f7e7f6e9881b60ab5f856579d6ccb03ad7ecc8b713ff2f0cbcf142d",
@@ -291,8 +291,8 @@
       "size": 11700
     },
     "lib/gate-core.mjs": {
-      "sha256": "d9ea953596aec392b7e792198cfc7c7faa30c5aab17d321ba1b0db1e0c4cfc30",
-      "size": 88933
+      "sha256": "9685cc5fd9f19b308bcfb6f244412966505e22f93532077a354198a88c4b57e8",
+      "size": 88983
     },
     "lib/gate-exports.mjs": {
       "sha256": "4c703db6191bf0c1fbf1e275a1fad5d509c83842cc06f6d767cccbc0fe6d0e74",
@@ -511,11 +511,11 @@
       "size": 3858
     },
     "mcp/project.html": {
-      "sha256": "32213d668e5d40e5bd15495fcfce89d752cce3f318f208ca145c76cf2dbc1d00",
+      "sha256": "dfc5527e9137151e6de8e2e4171bab1765cb6af8a6ece95e025d366f883c609d",
       "size": 345812
     },
     "mcp/project.mjs": {
-      "sha256": "40f9e3828cf0247c9cacbe5169e96b9e630329ee3bf2f200a8269f9a99572daa",
+      "sha256": "3a7efff8535a23580ae3551ef887b8475338f66483fe8dea7c0236dd0ba4bc61",
       "size": 17505
     },
     "mcp/qa-model-handler.mjs": {
@@ -523,7 +523,7 @@
       "size": 2789
     },
     "mcp/runtime.mjs": {
-      "sha256": "f4695dbb10e7b32fe0d2d6a9839280bd3c09d5f0af3a366c9204c117e03983af",
+      "sha256": "ead0738bc611dc9489ce6ff15d1a1543f8af219babec08365252ec2a132a6197",
       "size": 24562
     },
     "mcp/server.mjs": {

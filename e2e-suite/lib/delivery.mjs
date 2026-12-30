@@ -16,6 +16,7 @@ const split = s => s.split('\0').filter(Boolean)
 
 // 只复用已固定提交的路径清单。始终重新检查工作树、基线和内容摘要。
 const trees = new Map()
+const additiveResults = new Map()
 function pathsAt(root,commit) {
   if (!/^(?:[a-f\d]{40}|[a-f\d]{64})$/.test(commit)) throw Error('无效提交')
   const key = JSON.stringify([root,commit])
@@ -184,20 +185,28 @@ export function isPureAdditiveTestEdit(root, baseline, rel) {
   try {
     if (!baseline?.commit || !/^(?:[a-f\d]{40}|[a-f\d]{64})$/i.test(baseline.commit)) return false
     if (typeof rel !== 'string' || !/\.(?:[cm]?[jt]sx?|py)$/i.test(rel)) return false
-    const show = spawnSync('git', ['--no-optional-locks', 'show', `${baseline.commit}:${rel}`], {
-      cwd: root, encoding: 'utf8', timeout: 5000, maxBuffer: 2 * 1024 * 1024, windowsHide: true,
-    })
-    if (show.status !== 0 || !show.stdout) return false
     const abs = localFile(root, rel)
     const stat = fs.statSync(abs, { throwIfNoEntry: false })
     if (!stat || !stat.isFile() || stat.size > 1024 * 1024) return false
+    const raw = fs.readFileSync(abs)
+    const cacheKey = JSON.stringify([root, baseline.commit, baseline.id || hash(JSON.stringify(baseline.cases || [])), rel, hash(raw)])
+    if (additiveResults.has(cacheKey)) return additiveResults.get(cacheKey)
+    const remember = v => {
+      if (additiveResults.size >= 64) additiveResults.delete(additiveResults.keys().next().value)
+      additiveResults.set(cacheKey, v)
+      return v
+    }
+    const show = spawnSync('git', ['--no-optional-locks', 'show', `${baseline.commit}:${rel}`], {
+      cwd: root, encoding: 'utf8', timeout: 5000, maxBuffer: 2 * 1024 * 1024, windowsHide: true,
+    })
+    if (show.status !== 0 || !show.stdout) return remember(false)
     const oldNorm = show.stdout.replace(/\r\n/g, '\n')
-    const newNorm = fs.readFileSync(abs, 'utf8').replace(/\r\n/g, '\n')
+    const newNorm = raw.toString('utf8').replace(/\r\n/g, '\n')
     const oldTrimmed = oldNorm.trimEnd()
-    if (!oldTrimmed || !newNorm.startsWith(oldTrimmed)) return false
+    if (!oldTrimmed || !newNorm.startsWith(oldTrimmed)) return remember(false)
     const tail = newNorm.slice(oldTrimmed.length).trim()
-    if (!tail) return false
-    if (FORBIDDEN_ADDITIVE_TAIL_RE.test(tail)) return false
+    if (!tail) return remember(false)
+    if (FORBIDDEN_ADDITIVE_TAIL_RE.test(tail)) return remember(false)
 
     const baselineCaseSet = new Set(Array.isArray(baseline.cases) ? baseline.cases : [])
     if (/\.py$/i.test(rel)) {
@@ -209,68 +218,71 @@ export function isPureAdditiveTestEdit(root, baseline, rel) {
         if (!trimmed || trimmed.startsWith('#')) continue
         const isZeroIndent = /^[^\s]/.test(line)
         if (isZeroIndent) {
-          if (!/^(?:async\s+)?def\s+test_\w+\s*\(/.test(trimmed)) return false
+          if (!/^(?:async\s+)?def\s+test_\w+\s*\(/.test(trimmed)) return remember(false)
           current = []
           addedBlocks.push(current)
         } else if (current) {
           current.push(trimmed)
         } else {
-          return false
+          return remember(false)
         }
       }
-      if (!addedBlocks.length) return false
+      if (!addedBlocks.length) return remember(false)
       for (const block of addedBlocks) {
         const asserts = block.filter(l => /^assert\b|^self\.assert\w+\s*\(/.test(l))
-        if (!asserts.length || !asserts.some(l => !isTautologicalPyAssertionLine(l))) return false
+        if (!asserts.length || !asserts.some(l => !isTautologicalPyAssertionLine(l))) return remember(false)
       }
       const oldAst = analyzePyFile(rel, oldNorm)
       const newAst = analyzePyFile(rel, newNorm)
-      if (!oldAst?.ok || !newAst?.ok) return false
-      const oldSet = new Set(oldAst.testNames || [])
-      const newList = newAst.testNames || []
+      if (!oldAst?.ok || !newAst?.ok) return remember(false)
+      const pyTestIds = ast => Array.isArray(ast?.testNames)
+        ? ast.testNames
+        : (Array.isArray(ast?.tests) ? ast.tests.map(t => t?.id || t?.name).filter(Boolean) : [])
+      const oldSet = new Set(pyTestIds(oldAst))
+      const newList = pyTestIds(newAst)
       const newSet = new Set(newList)
       for (const name of oldSet) {
-        if (!newSet.has(name)) return false
-        if (!sameAssertionArrays(oldAst.assertionsByTest?.[name] || [], newAst.assertionsByTest?.[name] || [])) return false
+        if (!newSet.has(name)) return remember(false)
+        if (!sameAssertionArrays(oldAst.assertionsByTest?.[name] || [], newAst.assertionsByTest?.[name] || [])) return remember(false)
       }
       const addedNames = newList.filter(n => !oldSet.has(n))
-      if (!addedNames.length || new Set(addedNames).size !== addedNames.length) return false
+      if (!addedNames.length || new Set(addedNames).size !== addedNames.length) return remember(false)
       for (const name of addedNames) {
-        if (baselineCaseSet.has(name)) return false
-        if ((newAst.assertionsByTest?.[name] || []).length < 1) return false
+        if (baselineCaseSet.has(name)) return remember(false)
+        if ((newAst.assertionsByTest?.[name] || []).length < 1) return remember(false)
       }
-      return true
+      return remember(true)
     }
 
     let tailAst = null
-    try { tailAst = parseJsAst(tail, { filename: rel }) } catch { return false }
-    if (!tailAst || !Array.isArray(tailAst.body) || tailAst.body.length === 0) return false
+    try { tailAst = parseJsAst(tail, { filename: rel }) } catch { return remember(false) }
+    if (!tailAst || !Array.isArray(tailAst.body) || tailAst.body.length === 0) return remember(false)
     const stats = { testCount: 0 }
-    if (!validateTailStatements(tailAst.body, stats) || stats.testCount < 1) return false
+    if (!validateTailStatements(tailAst.body, stats) || stats.testCount < 1) return remember(false)
 
     const oldAst = analyzeJsFile(rel, oldNorm)
     const newAst = analyzeJsFile(rel, newNorm)
-    if (!oldAst?.ok || !newAst?.ok) return false
+    if (!oldAst?.ok || !newAst?.ok) return remember(false)
     const oldSet = new Set(oldAst.testNames || [])
     const newList = newAst.testNames || []
     const newSet = new Set(newList)
     for (const name of oldSet) {
-      if (!newSet.has(name)) return false
-      if (!sameAssertionArrays(oldAst.assertionsByTest?.[name] || [], newAst.assertionsByTest?.[name] || [])) return false
+      if (!newSet.has(name)) return remember(false)
+      if (!sameAssertionArrays(oldAst.assertionsByTest?.[name] || [], newAst.assertionsByTest?.[name] || [])) return remember(false)
     }
     const addedNames = newList.filter(n => !oldSet.has(n))
-    if (!addedNames.length || new Set(addedNames).size !== addedNames.length) return false
+    if (!addedNames.length || new Set(addedNames).size !== addedNames.length) return remember(false)
     for (const name of addedNames) {
-      if (baselineCaseSet.has(name)) return false
-      if ((newAst.assertionsByTest?.[name] || []).length < 1) return false
+      if (baselineCaseSet.has(name)) return remember(false)
+      if ((newAst.assertionsByTest?.[name] || []).length < 1) return remember(false)
     }
-    return true
+    return remember(true)
   } catch {
     return false
   }
 }
 
-export function clearDeliveryCache() { trees.clear(); invalidateGitStatusCache() }
+export function clearDeliveryCache() { trees.clear(); additiveResults.clear(); invalidateGitStatusCache() }
 
 function snapshot(root, baseline, head, risk, gitSnap = null) {
   if (!head) return {issue:'missing-revision'}
@@ -286,8 +298,10 @@ function snapshot(root, baseline, head, risk, gitSnap = null) {
   if (!baseline || baseline.runner !== 'node-test') return { issue:'baseline-required' }
   if (baseline.failing.length || baseline.skipped) return { issue:'historical-evidence' }
   const tracked = pathsAt(root,head)
-  const original = split(git(root,'diff','--name-only','--relative','--no-renames','-z',baseline.commit,'--','.'))
-  const originalFiles = pathsAt(root,baseline.commit)
+  const original = baseline.commit === head
+    ? changed
+    : split(git(root,'diff','--name-only','--relative','--no-renames','-z',baseline.commit,'--','.'))
+  const originalFiles = baseline.commit === head ? tracked : pathsAt(root,baseline.commit)
   const additiveCache = new Map()
   const isAdditiveMemo = f => {
     if (!additiveCache.has(f)) additiveCache.set(f, isPureAdditiveTestEdit(root, baseline, f))

@@ -402,7 +402,7 @@ function evaluateGate(projectRoot, context) {
   const dirtyFiles = dirtyPaths(projectRoot, st, context)
   if (obligation && !ci && !context.prepare && !context.taskId) {
     const { since } = JSON.parse(obligation)
-    const head = context.commit || headRevision(projectRoot)
+    const head = context.commit || context.gitSnap?.head || headRevision(projectRoot)
     if (head && head !== since) {
       const delta = spawnSync('git', ['diff', '--name-only', '--relative', '-z', since, head, '--', '.'],
         {cwd:projectRoot, encoding:'utf8', windowsHide:true, timeout:5000})
@@ -426,7 +426,7 @@ function evaluateGate(projectRoot, context) {
     return R('unevaluated', 'git-status-failed', { messages: ['无法读取 Git 改动状态，本次未验证。'] })
   }
   if (!ci && !force && !dirtyFiles.length && !context.delivery) return R('pass', 'clean-turn')
-  context.commit ??= headRevision(projectRoot)
+  context.commit ??= context.gitSnap?.head || headRevision(projectRoot)
   const plan = injectedPlan || detect(projectRoot, { allowEmpty: !!context.bootstrap })
   const riskBaseRef = context.committedEdit && context.obligationSince ? context.obligationSince : 'HEAD'
   const risk = riskReason(dirtyFiles, projectRoot, riskBaseRef)
